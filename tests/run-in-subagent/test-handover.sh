@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# test-handover.sh: the skills that dispatch reviewers hand over to
+# run-in-subagent when they are started in a worker fork, and that skill runs
+# in a subagent type that may dispatch.
+#
+# Offline, and it reads only text: it cannot show that Claude follows the
+# instruction. probe-handover-live.sh does that, in real sessions.
+#
+# Usage: tests/run-in-subagent/test-handover.sh [repository root]
+# Exit:  0 all pass, 1 otherwise.
+
+set -uo pipefail
+
+ROOT=${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
+fails=0
+check() { # check <label> <command...>
+  local label=$1; shift
+  if "$@" >/dev/null 2>&1; then printf 'ok: %s\n' "$label"; else printf 'FAIL: %s\n' "$label"; fails=$((fails + 1)); fi
+}
+frontmatter() { awk 'NR==1 && /^---$/{on=1; next} on && /^---$/{exit} on' "$1"; }
+has_field() { frontmatter "$1" | grep -qx "$2"; }
+lacks_field() { ! frontmatter "$1" | grep -q "$2"; }
+before() { # before <file> <text> <heading>: text first appears above the heading
+  local text heading
+  text=$(grep -nF -m1 -- "$2" "$1" | cut -d: -f1)
+  heading=$(grep -nF -m1 -- "$3" "$1" | cut -d: -f1)
+  [ -n "$text" ] && [ -n "$heading" ] && [ "$text" -lt "$heading" ]
+}
+
+runner="$ROOT/skills/run-in-subagent/SKILL.md"
+check 'the runner starts a new subagent' has_field "$runner" 'context: fork'
+check 'the runner is an ordinary subagent, which may dispatch' has_field "$runner" 'agent: general-purpose'
+check 'the runner is not offered in the / menu' has_field "$runner" 'user-invocable: false'
+# With `background: false` a command it is waiting on is killed when its turn ends.
+check 'the runner stays in the background' lacks_field "$runner" '^background:'
+check 'the runner passes its arguments on' grep -qF "\$ARGUMENTS" "$runner"
+
+section='Precondition: hand the run over when this is a worker fork'
+check 'land-pr has the section the others point to' grep -qxF "## $section" "$ROOT/skills/land-pr/SKILL.md"
+# The backquotes below are the skills' own Markdown.
+# shellcheck disable=SC2016
+for pair in 'land-pr|## Step 0' 'polish-pr|### Base-currency gate' 'validate|## Detect kind'; do
+  name=${pair%%|*} first=${pair#*|} file="$ROOT/skills/${pair%%|*}/SKILL.md"
+  check "$name looks for the fork's own text before its first step" before "$file" '`<fork-boilerplate>`' "$first"
+  check "$name hands over before its first step" before "$file" '`stavxyz:run-in-subagent`' "$first"
+  check "$name describes the handover, or says where it is" grep -qF "$section" "$file"
+done
+for field in 'Directive, word for word:' 'Typed by the user:' 'Constraints:' 'Peers:' 'Work from:'; do
+  check "the handover carries \"$field\"" grep -qF "$field" "$ROOT/skills/land-pr/SKILL.md"
+done
+
+if [ "$fails" -gt 0 ]; then
+  printf '%d failed\n' "$fails"
+  exit 1
+fi
+printf 'ALL PASS\n'

@@ -18,7 +18,7 @@ the flag.
 
 ## Preconditions — verify before doing anything else
 
-**0. In a worker fork, hand the run over.** The reviews below are subagents, and a worker fork is told not to dispatch any. The sign is in your own context: a `<fork-boilerplate>` block saying "Do NOT spawn subagents with the Agent tool" (`/subtask /stavxyz:polish-pr 142` starts a session like that). If there is no such block, go on to the review systems. If there is one, obey it, and do not stop either: before reading the PR or rebasing, invoke `stavxyz:run-in-subagent` through the Skill tool (`run-in-subagent` under a symlink install). It runs this skill in an ordinary subagent, which may dispatch. Give it the arguments that `land-pr` describes in its section "Precondition: hand the run over when this is a worker fork", with `stavxyz:polish-pr <this run's arguments>` as the first line. Then say in one line that the run was handed over, and stop.
+**0. In a worker fork, hand the run over.** The reviews below are subagents, and a worker fork is told not to dispatch any. The sign is in your own context: a `<fork-boilerplate>` block saying "Do NOT spawn subagents with the Agent tool" (`/subtask /stavxyz:polish-pr 142` starts a session like that). If there is no such block, go on to the review systems. If there is one, obey it, and do not stop either: before reading the PR or rebasing, invoke `stavxyz:run-in-subagent` through the Skill tool (`run-in-subagent` under a symlink install). It runs this skill in an ordinary subagent, which may dispatch. Give it the arguments that `land-pr` describes in its section "Precondition: hand the run over when this is a worker fork", with `stavxyz:polish-pr <this run's arguments>` as the first line. Then say in one line that the run was handed over, and stop. Print no verdict line from the fork: the run's one verdict comes at the end of the subagent's report.
 
 This skill REQUIRES both review systems to be installed and available. Before rebasing, before dispatching reviews, before any other work, **verify both**:
 
@@ -33,6 +33,8 @@ This skill REQUIRES both review systems to be installed and available. Before re
 - Exactly which dependency is missing.
 - A pointer to install it (the plugin marketplace, the install command if you know it, or "ask the user where this plugin lives").
 - That polish-pr will not run in degraded mode — a single-reviewer pass gives a false sense of coverage and regularly misses bugs the other reviewer catches.
+
+End that report with the verdict line `polish-pr verdict: NOT BLESSED: <the missing dependency>`, so that a caller reading for a verdict finds one.
 
 The user's standing rule: polish-pr is non-optional before merge AND requires BOTH review systems running in parallel. The two reviewers surface meaningfully different concerns; running only one is worse than skipping polish-pr entirely because it produces unjustified confidence.
 

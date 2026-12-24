@@ -34,6 +34,10 @@ check 'the runner is not offered in the / menu' has_field "$runner" 'user-invoca
 # With `background: false` a command it is waiting on is killed when its turn ends.
 check 'the runner stays in the background' lacks_field "$runner" '^background:'
 check 'the runner passes its arguments on' grep -qF "\$ARGUMENTS" "$runner"
+# land-pr reads polish-pr's last line for a verdict, so a stop needs one too.
+check 'the runner ends a polish-pr it cannot start with a verdict' grep -qF 'polish-pr verdict: NOT BLESSED: no Agent tool' "$runner"
+check 'polish-pr ends a stop for a missing review system with a verdict' \
+  grep -qF 'polish-pr verdict: NOT BLESSED: <the missing dependency>' "$ROOT/skills/polish-pr/SKILL.md"
 
 section='Precondition: hand the run over when this is a worker fork'
 check 'land-pr has the section the others point to' grep -qxF "## $section" "$ROOT/skills/land-pr/SKILL.md"
@@ -45,6 +49,8 @@ for pair in 'land-pr|## Step 0' 'polish-pr|### Base-currency gate' 'validate|## 
   check "$name hands over before its first step" before "$file" '`stavxyz:run-in-subagent`' "$first"
   check "$name describes the handover, or says where it is" grep -qF "$section" "$file"
 done
+check 'land-pr hands a promotion PR over too, before its first step' \
+  before "$ROOT/skills/land-pr/SKILL.md" 'a promotion PR, which step 2 does not polish, is handed over' '## Step 0'
 for field in 'Directive, word for word:' 'Typed by the user:' 'Constraints:' 'Peers:' 'Work from:'; do
   check "the handover carries \"$field\"" grep -qF "$field" "$ROOT/skills/land-pr/SKILL.md"
 done

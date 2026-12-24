@@ -78,7 +78,7 @@ Both are available from Anthropic's official plugin marketplace:
 /plugin install superpowers@claude-plugins-official
 ```
 
-If either is missing, `/stavxyz:polish-pr` stops and tells you what to install.
+If either is missing, `/stavxyz:polish-pr` stops, tells you what to install, and ends with a `NOT BLESSED` verdict that names it.
 
 Every run ends with one verdict line, `polish-pr verdict: BLESSED <head sha>` or `polish-pr verdict: NOT BLESSED: <reasons>`. A bless is for that commit on that base: a later commit or a moved base ends it, except for a conflict-free rebase that passes `land-pr`'s carry-over conditions, or a base that moved without changing the merge result. **A blessed PR is landed**: polish-pr continues straight into `land-pr` (below) with no further prompt. That merges the PR, verifies it, tells the project's other sessions, fixes leftovers in a follow-up PR, and starts the next piece of work. It applies when you typed the polish request yourself; a polish that another session or skill started stops at the bless. A repository whose own rules require someone's word before a merge still gets asked. When the checkout has more than one GitHub remote, name the repository: `/stavxyz:polish-pr 142 --repo <owner>/<repo>`. To stop at the bless and merge by hand, pass `--no-land` after the PR number (`/stavxyz:polish-pr 142 --no-land`): it then opens the PR in your browser and prints the `/stavxyz:land-pr` command.
 

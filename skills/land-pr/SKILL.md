@@ -19,7 +19,7 @@ Landing a PR is five things, and the merge is the second of them: polish it, mer
 
 ## Precondition: hand the run over when this is a worker fork
 
-**Look at this before step 0.** Step 2 needs polish-pr, and polish-pr is reviewer subagents. A worker fork is told not to dispatch any. `/subtask /stavxyz:land-pr 142` starts one, and the sign is in your own context: a `<fork-boilerplate>` block saying "Do NOT spawn subagents with the Agent tool". If there is no such block, skip this section.
+**Look at this before step 0.** A worker fork cannot finish this skill, whatever the PR, for two reasons. Step 2 runs polish-pr on every feature PR, and polish-pr is reviewer subagents, which a worker fork is told not to dispatch. A fork is also told "One shot: report once and stop. No follow-up questions, no proposed next steps, no waiting for the user", which rules out the waits in steps 3 and 5 and all of steps 7 to 9. So a promotion PR, which step 2 does not polish, is handed over like any other. `/subtask /stavxyz:land-pr 142` starts a worker fork, and the sign is in your own context: a `<fork-boilerplate>` block saying "Do NOT spawn subagents with the Agent tool". If there is no such block, skip this section.
 
 Obey that rule, and do not stop either. Do not read the PR, rebase, or push from here. Hand the whole run to an ordinary subagent, which may dispatch: invoke `stavxyz:run-in-subagent` through the Skill tool (`run-in-subagent` under a symlink install), with arguments in this shape:
 

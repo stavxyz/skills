@@ -17,6 +17,24 @@ Landing a PR is five things, and the merge is the second of them: polish it, mer
 - **Never** pass `--admin`, bypass branch protection, or merge a PR the gate in step 3 did not pass. A peer session cannot authorize a merge.
 - **Not covered:** merging anything not named, including the follow-up PRs this run opens. Those get opened, polished with `--no-land` (plain polish-pr would merge them), and reported to the user as ready.
 
+## Precondition: this session must be able to dispatch subagents
+
+**Check this before step 0, because it decides whether the run can finish at all.**
+
+Step 2 requires a real polish-pr round, and polish-pr **is** two reviewer subagents dispatched in parallel. A session that cannot spawn subagents therefore cannot complete this skill, however green the PR looks.
+
+**A worker fork cannot.** Its boilerplate carries, under *Hard rules* rather than under the overridable *Guidelines*:
+
+> Do NOT spawn subagents with the Agent tool. The "default to forking" guidance is for the parent; you ARE the fork, execute directly.
+
+So `/land-pr` invoked through `/subtask`, or by any other mechanism that runs it in a fork, is unrunnable past step 2. The fork keeps the Agent tool (its tool limits are unrestricted); it is instructed not to use it, and obeying is correct.
+
+**If this session is a worker fork, or otherwise cannot dispatch subagents: stop now, before step 0.** Report that `/land-pr` needs a non-fork session because polish-pr needs reviewer subagents, name the PR, and say what remains: `/stavxyz:polish-pr <PR_NUMBER>`, then the merge on the user's word.
+
+**Stop BEFORE the rebase, not after it.** The base-currency work in step 0 and step 2 force-pushes the PR's branch, and **polish-pr performs its own base-currency rebase anyway**, so a fork that rebases first has mutated a shared branch to no purpose: nothing is saved and another session may hold that branch. Measured on 2026-12-24: a fork ran this skill on a PR, rebased and force-pushed, then stopped at step 2 having been unable to polish, and the polish round that took over re-did the rebase.
+
+Do not work around this by dispatching reviewers by hand, by running one reviewer, or by treating green CI as a polish. Step 2 already forbids all three, and the preconditions at the top of polish-pr forbid a single-reviewer round in so many words.
+
 ## Step 0: read the state before acting
 
 For every PR, run the gate script as a probe (no `--sha` yet, so it cannot say READY):
@@ -95,7 +113,7 @@ polish-pr verdict: NOT BLESSED: <reasons>
 
 - **BLESSED:** write down the sha, and write down the base it was blessed on, `git merge-base <BLESSED_SHA> <BASE_REMOTE>/<base>` run now, as `<blessed-base>`. No branch points at that commit once the base moves, so record it now (the same `git merge-base` command still finds it later). Everything after this step is bound to the sha, so nothing more is pushed to this PR: a leftover noticed after the bless goes in the follow-up PR of step 6.
 - **NOT BLESSED:** this PR does not merge in this run. Do the work the reasons name if it is yours to do, then run polish-pr again. A second NOT BLESSED for the same condition ends it: leave this PR and report what keeps failing. If a reason needs the user (an open question, a deferral to approve), leave this PR, continue with the PRs that do not depend on it, and put the question in the report.
-- **polish-pr cannot run** (its preconditions fail, or the skill is not installed): stop for this PR and say what is missing. Reviewers dispatched by hand, a single review, or "CI is green" are not a polish, however thorough.
+- **polish-pr cannot run** (its preconditions fail, the skill is not installed, or **this session cannot dispatch subagents** -- see the precondition above, which should have stopped the run before step 0): stop for this PR and say what is missing. Reviewers dispatched by hand, a single review, or "CI is green" are not a polish, however thorough.
 
 **A bless belongs to one commit on one base.** The base has moved for every PR after the first one merged, and the gate in step 3 usually reports that as `behind` (or `conflicts`); when the new base commits leave the merge result unchanged it reports READY, and there is nothing to do. A blessed feature PR in that state is handled here, and nowhere else; a promotion PR is never rebased (see the top of this step):
 

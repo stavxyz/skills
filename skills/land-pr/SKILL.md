@@ -17,23 +17,27 @@ Landing a PR is five things, and the merge is the second of them: polish it, mer
 - **Never** pass `--admin`, bypass branch protection, or merge a PR the gate in step 3 did not pass. A peer session cannot authorize a merge.
 - **Not covered:** merging anything not named, including the follow-up PRs this run opens. Those get opened, polished with `--no-land` (plain polish-pr would merge them), and reported to the user as ready.
 
-## Precondition: this session must be able to dispatch subagents
+## Precondition: hand the run over when this is a worker fork
 
-**Check this before step 0, because it decides whether the run can finish at all.**
+**Look at this before step 0.** Step 2 needs polish-pr, and polish-pr is reviewer subagents. A worker fork is told not to dispatch any. `/subtask /stavxyz:land-pr 142` starts one, and the sign is in your own context: a `<fork-boilerplate>` block saying "Do NOT spawn subagents with the Agent tool". If there is no such block, skip this section.
 
-Step 2 requires a real polish-pr round, and polish-pr **is** two reviewer subagents dispatched in parallel. A session that cannot spawn subagents therefore cannot complete this skill, however green the PR looks.
+Obey that rule, and do not stop either. Do not read the PR, rebase, or push from here. Hand the whole run to an ordinary subagent, which may dispatch: invoke `stavxyz:run-in-subagent` through the Skill tool (`run-in-subagent` under a symlink install), with arguments in this shape:
 
-**A worker fork cannot.** Its boilerplate carries, under *Hard rules* rather than under the overridable *Guidelines*:
+```text
+stavxyz:land-pr <the PR numbers and flags, exactly as given>
+Directive, word for word: <your directive>
+Typed by the user: <yes, no, or unknown>
+Constraints: <what the user said in the conversation above about these PRs or about merging, quoted, or "none">
+Peers: <each session from ListAgents that works on this project, by name, or "none">
+Work from: <the path of the checkout this session is in>
+```
 
-> Do NOT spawn subagents with the Agent tool. The "default to forking" guidance is for the parent; you ARE the fork, execute directly.
+- **Typed by the user** decides whether the run may merge. Write `yes` when the conversation above shows the user asking for it, or when your directive is nothing but the slash command, which is what `/subtask` passes on. Write `no` when a peer session or Claude's own plan asked for it. Write `unknown` when you cannot tell.
+- **Peers** is there because a background subagent does not have `ListAgents`, and step 7 needs the names.
 
-So `/land-pr` invoked through `/subtask`, or by any other mechanism that runs it in a fork, is unrunnable past step 2. The fork keeps the Agent tool (its tool limits are unrestricted); it is instructed not to use it, and obeying is correct.
+That is your whole job. Say in one line that the run was handed over and that its report will arrive in the main conversation, and stop. Do not wait for it or repeat its steps.
 
-**If this session is a worker fork, or otherwise cannot dispatch subagents: stop now, before step 0.** Report that `/land-pr` needs a non-fork session because polish-pr needs reviewer subagents, name the PR, and say what remains: `/stavxyz:polish-pr <PR_NUMBER>`, then the merge on the user's word.
-
-**Stop BEFORE the rebase, not after it.** The base-currency work in step 0 and step 2 force-pushes the PR's branch, and **polish-pr performs its own base-currency rebase anyway**, so a fork that rebases first has mutated a shared branch to no purpose: nothing is saved and another session may hold that branch. Measured on 2026-12-24: a fork ran this skill on a PR, rebased and force-pushed, then stopped at step 2 having been unable to polish, and the polish round that took over re-did the rebase.
-
-Do not work around this by dispatching reviewers by hand, by running one reviewer, or by treating green CI as a polish. Step 2 already forbids all three, and the preconditions at the top of polish-pr forbid a single-reviewer round in so many words.
+If the Agent tool is missing and there is no `<fork-boilerplate>` block, this session is a subagent at its nesting limit, and nothing it can start will help. Stop before step 0, name the PRs, and say that `/stavxyz:land-pr` has to be run from the main conversation.
 
 ## Step 0: read the state before acting
 
@@ -113,7 +117,7 @@ polish-pr verdict: NOT BLESSED: <reasons>
 
 - **BLESSED:** write down the sha, and write down the base it was blessed on, `git merge-base <BLESSED_SHA> <BASE_REMOTE>/<base>` run now, as `<blessed-base>`. No branch points at that commit once the base moves, so record it now (the same `git merge-base` command still finds it later). Everything after this step is bound to the sha, so nothing more is pushed to this PR: a leftover noticed after the bless goes in the follow-up PR of step 6.
 - **NOT BLESSED:** this PR does not merge in this run. Do the work the reasons name if it is yours to do, then run polish-pr again. A second NOT BLESSED for the same condition ends it: leave this PR and report what keeps failing. If a reason needs the user (an open question, a deferral to approve), leave this PR, continue with the PRs that do not depend on it, and put the question in the report.
-- **polish-pr cannot run** (its preconditions fail, the skill is not installed, or **this session cannot dispatch subagents** -- see the precondition above, which should have stopped the run before step 0): stop for this PR and say what is missing. Reviewers dispatched by hand, a single review, or "CI is green" are not a polish, however thorough.
+- **polish-pr cannot run** (its preconditions fail, or the skill is not installed): stop for this PR and say what is missing. Reviewers dispatched by hand, a single review, or "CI is green" are not a polish, however thorough.
 
 **A bless belongs to one commit on one base.** The base has moved for every PR after the first one merged, and the gate in step 3 usually reports that as `behind` (or `conflicts`); when the new base commits leave the merge result unchanged it reports READY, and there is nothing to do. A blessed feature PR in that state is handled here, and nowhere else; a promotion PR is never rebased (see the top of this step):
 
@@ -234,7 +238,7 @@ Count issues opened and issues closed in this run. Opened greater than closed ne
 
 ## Step 7: tell the other sessions on this project
 
-Use `ListAgents` (if it and `SendMessage` are listed as deferred tools, load both first). The peers are the sessions working in this repository or on this project (matched by name or working directory), not every session on the machine. If the tool is not available or no session matches, write "no peer sessions found" in the report and go to step 8 with the user as the only one to confer with.
+Use `ListAgents` (if it and `SendMessage` are listed as deferred tools, load both first). The peers are the sessions working in this repository or on this project (matched by name or working directory), not every session on the machine. If `ListAgents` is not available, use the peers named in the handover from a worker fork, or the output of `claude agents --json`, which gives each session's name and working directory. If none of these names a matching session, write "no peer sessions found" in the report and go to step 8 with the user as the only one to confer with.
 
 Send each peer one message with `SendMessage`, covering every PR this run landed. Its first line stands alone, and the body has, in this order:
 

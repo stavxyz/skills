@@ -1,6 +1,6 @@
 # stavxyz/skills
 
-A small [Claude Code](https://claude.com/claude-code) plugin marketplace with four skills:
+A small [Claude Code](https://claude.com/claude-code) plugin marketplace with four skills you run, and one they use themselves:
 
 | Skill | Command | What it does |
 | --- | --- | --- |
@@ -8,6 +8,7 @@ A small [Claude Code](https://claude.com/claude-code) plugin marketplace with fo
 | **polish-pr** | `/stavxyz:polish-pr <PR#>` | Rebases a feature PR (it never rewrites a shared branch such as `dev`), runs two independent code reviews in parallel, addresses **every** finding at every severity in-PR, updates docs, runs a test plan, pushes, and hands a blessed PR to `land-pr` to merge (`--no-land` stops before the merge). |
 | **land-pr** | `/stavxyz:land-pr <PR#> [<PR#> ...]` | Takes one or more PRs from open to verified: runs polish-pr on each, merges on the exact commit that was blessed, checks the change where it runs, tells the other Claude Code sessions on the project, and starts the next piece of work. |
 | **reboot-ready** | `/stavxyz:reboot-ready` | Pre-reboot sweep: censuses running Claude Code sessions, dirty worktrees, and unpushed branches, parks dirty checkouts as zero-touch rescue refs, and writes a resume manifest to `~/.claude/reboot-manifest.md` + `.json`. |
+| **run-in-subagent** | none: Claude invokes it | Runs `land-pr`, `polish-pr`, or `validate` in a subagent that may dispatch reviewers, when one of them was started with `/subtask`. |
 
 ## Install
 
@@ -101,6 +102,14 @@ Then, once for the run: leftovers are fixed in a follow-up PR or folded into an 
 
 `land-pr` requires `polish-pr`, and so inherits its two prerequisites.
 
+### Starting a skill in the background
+
+`/subtask /stavxyz:land-pr 142` runs the skill beside your conversation, and its report arrives there. The same works for `polish-pr` and `validate`.
+
+`/subtask` starts a worker fork, which Claude Code tells not to dispatch subagents, and these three skills are built on reviewer subagents. So when one of them finds itself in a worker fork, it hands the request, whether you typed it, and any constraint you gave in the conversation to `run-in-subagent`. That skill declares `context: fork` and `agent: general-purpose`, which Claude Code runs as an ordinary subagent, and an ordinary subagent may dispatch its own, [three layers deep by default](https://code.claude.com/docs/en/sub-agents.md#let-subagents-spawn-their-own-subagents): the fork is the first layer, `run-in-subagent` the second, and the reviewers the third. If you have set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` below 3, run the skill from the main conversation.
+
+A run started this way cannot ask you anything. A question that needs you comes back at the end of its report.
+
 ## Compatibility
 
 These skills target **Claude Code**. Two layers are worth distinguishing:
@@ -121,6 +130,7 @@ git clone https://github.com/stavxyz/skills.git
 ln -s "$PWD/skills/skills/validate"  ~/.claude/skills/validate
 ln -s "$PWD/skills/skills/polish-pr" ~/.claude/skills/polish-pr
 ln -s "$PWD/skills/skills/land-pr"   ~/.claude/skills/land-pr
+ln -s "$PWD/skills/skills/run-in-subagent" ~/.claude/skills/run-in-subagent
 ```
 
 Installed this way they are **user skills**, which are not namespaced — so you invoke them by bare name (`/validate`, `/polish-pr`, `/land-pr`) rather than the `/stavxyz:` prefix used for the plugin install. `validate` resolves its reviewer templates relative to the installed skill directory, so it works under either install method.
@@ -153,9 +163,11 @@ Installed this way they are **user skills**, which are not namespaced — so you
 │   │   ├── SKILL.md
 │   │   ├── merge-gate.sh
 │   │   └── tick-test-plan.py
-│   └── reboot-ready/
-│       ├── SKILL.md
-│       └── census.sh
+│   ├── reboot-ready/
+│   │   ├── SKILL.md
+│   │   └── census.sh
+│   └── run-in-subagent/
+│       └── SKILL.md
 └── tests/                 # dev-only, not part of the installed plugin
     ├── validate/          # automated tests for check-citations.py and check-currency.sh, and probe-currency-live.sh,
     │                      #   which runs check-currency.sh against the real remote (run it after changing the script,
@@ -169,6 +181,11 @@ Installed this way they are **user skills**, which are not namespaced — so you
     ├── land-pr/           # automated tests for merge-gate.sh and tick-test-plan.py, and probe-merge-gate-live.sh,
     │                      #   which runs merge-gate.sh read-only against real PRs (run it after changing the gate,
     │                      #   and with --script <installed copy> after a plugin update)
+    ├── run-in-subagent/   # test-handover.sh checks the handover text of land-pr, polish-pr, and validate, and
+    │                      #   test-probe-cleanup.sh that the live probe removes the sessions it starts;
+    │                      #   probe-handover-live.sh starts each of them with /subtask in a real session and
+    │                      #   checks that it reached a subagent that dispatches (run it after changing that text,
+    │                      #   after a Claude Code update, and with --plugin <installed copy> after a plugin update)
     ├── skill-bodies/      # no skill body may hold a positional token that argument substitution would replace
     └── reboot-ready/      # automated tests for census.sh
 ```

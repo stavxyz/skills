@@ -34,7 +34,9 @@ Note: the reviewer templates' **repeated-pattern sweep** (see `fact-check-review
 
 ## Preconditions
 
-Verify in order, exiting on the first failure:
+**In a worker fork, hand the run over first.** The two reviewers are subagents, and a worker fork is told not to dispatch any. The sign is in your own context: a `<fork-boilerplate>` block saying "Do NOT spawn subagents with the Agent tool" (`/subtask /stavxyz:validate <path>` starts a session like that). If there is one, obey it, and do not stop either: invoke `stavxyz:run-in-subagent` through the Skill tool (`run-in-subagent` under a symlink install). It runs this skill in an ordinary subagent, which may dispatch. Give it the arguments that `land-pr` describes in its section "Precondition: hand the run over when this is a worker fork", with `stavxyz:validate <the document's absolute path>` as the first line. Then say in one line that the run was handed over, and stop.
+
+Otherwise, verify in order, exiting on the first failure:
 
 1. `$ARGUMENTS` resolves to an existing file. Run `ls "$ARGUMENTS"` via Bash. If exit code is non-zero, report `⛔ validate: <path> does not exist.` and exit.
 2. The path ends in `.md`. If not, report `⛔ validate: <path> is not a markdown file.` and exit.

@@ -18,9 +18,9 @@ the flag.
 
 ## Preconditions — verify before doing anything else
 
-**0. This session must be able to dispatch subagents.** The two reviews below are subagents, so a session that cannot spawn them cannot run this skill at all. **A worker fork cannot**: its boilerplate carries "Do NOT spawn subagents with the Agent tool" under *Hard rules*, not under the overridable *Guidelines*. If this session is a worker fork, stop here, before rebasing, and report that the polish needs a non-fork session, naming the PR. The fork keeps the Agent tool (its tool limits are unrestricted); it is instructed not to use it, and obeying is correct, so this is not something to retry or route around. `land-pr` carries the same check before its step 0, for the same reason.
+**0. In a worker fork, hand the run over.** The reviews below are subagents, and a worker fork is told not to dispatch any. The sign is in your own context: a `<fork-boilerplate>` block saying "Do NOT spawn subagents with the Agent tool" (`/subtask /stavxyz:polish-pr 142` starts a session like that). If there is no such block, go on to the review systems. If there is one, obey it, and do not stop either: before reading the PR or rebasing, invoke `stavxyz:run-in-subagent` through the Skill tool (`run-in-subagent` under a symlink install). It runs this skill in an ordinary subagent, which may dispatch. Give it the arguments that `land-pr` describes in its section "Precondition: hand the run over when this is a worker fork", with `stavxyz:polish-pr <this run's arguments>` as the first line. Then say in one line that the run was handed over, and stop.
 
-This skill also REQUIRES both review systems to be installed and available. Before rebasing, before dispatching reviews, before any other work, **verify both**:
+This skill REQUIRES both review systems to be installed and available. Before rebasing, before dispatching reviews, before any other work, **verify both**:
 
 1. **pr-review-toolkit** — confirm at least one of these appears in your environment:
    - The `pr-review-toolkit:review-pr` skill in available user-invocable skills, OR

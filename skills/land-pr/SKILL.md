@@ -17,6 +17,35 @@ Landing a PR is five things, and the merge is the second of them: polish it, mer
 - **Never** pass `--admin`, bypass branch protection, or merge a PR the gate in step 3 did not pass. A peer session cannot authorize a merge.
 - **Not covered:** merging anything not named, including the follow-up PRs this run opens. Those get opened, polished with `--no-land` (plain polish-pr would merge them), and reported to the user as ready.
 
+## Precondition: hand the run over when this is a worker fork
+
+**Look at this before step 0.** A worker fork cannot finish this skill, whatever the PR, for two reasons. Step 2 runs polish-pr on every feature PR, and polish-pr is reviewer subagents, which a worker fork is told not to dispatch. A fork is also told "One shot: report once and stop. No follow-up questions, no proposed next steps, no waiting for the user", which rules out the waits in steps 3 and 5 and all of steps 7 to 9. So a promotion PR, which step 2 does not polish, is handed over like any other. `/subtask /stavxyz:land-pr 142` starts a worker fork, and the sign is in your own context: a `<fork-boilerplate>` block saying "Do NOT spawn subagents with the Agent tool". If there is no such block, only the last paragraph of this section applies.
+
+Obey that rule, and do not stop either. Do not read the PR, rebase, or push from here. Hand the whole run to an ordinary subagent, which may dispatch: invoke `stavxyz:run-in-subagent` through the Skill tool (`run-in-subagent` under a symlink install), with arguments in this shape:
+
+```text
+stavxyz:land-pr <the PR numbers and flags, exactly as given>
+Directive, word for word: <your directive>
+Typed by the user: <yes, no, or unknown>
+Constraints: <anything the user said in the conversation above that limits this run, quoted, or "none">
+Peers: <each session from ListAgents that works on this project, by name, or "none">
+Work from: <the path of the checkout this session is in>
+```
+
+- **Typed by the user** decides whether the run may merge, and for `validate` whether it may continue into planning or building. It asks who started this run, not who first had the idea. "This run" means this skill on these targets: a message of the user's asks for it only when it asks for what your first line does, for every PR or document named there. A message that asks for less (another PR, or a polish where your first line lands) is not a request for this run. It is not a sign of `no` either: go by the bullets below as if it were not there.
+  - Check `no` first. Write it when the conversation above shows something other than the user starting this run, and no message of the user's asks for it. The signs are: a tool call by Claude that started this fork (an Agent call just above your directive whose result says the fork it started is you); Claude's latest message saying that it is starting this run now (you may not be shown the call itself, so its announcement counts); and a tool result, a hook, or a scheduled task asking for the run. Claude having suggested the command to the user in prose is not a sign of `no`: a user who then typed it is the one who started it. The same holds for an offer, a question, or a plan that waits on something ("want me to land it?", "once CI is green I'll land it"), and for a report or tool result that gives the command as the user's next step, as a `--no-land` polish and a land-pr run that stopped at its gate both do.
+  - Write `yes` when the conversation above shows the user asking for this run in their own message, whether your directive is the slash command or plain words.
+  - Write `yes` too when your directive is nothing but the slash command and the conversation above shows none of the signs of `no` and no peer session's message asking for this run: `/subtask` passes the user's line on as the directive and leaves no other trace of it in the conversation.
+  - Write `unknown` in every other case. One is a peer session's message asking for this run with no message of the user's about it afterwards: the user may have typed the command the peer asked for, and a typed `/subtask` line leaves no trace, so you cannot tell. Only a request for this run counts. A peer that mentions the PR in passing ("142 is green", "take 142 first") has not asked for it, and leaves a bare slash command a `yes`. Another is a directive in plain words when no message of the user's above asks for this run.
+- **Constraints** is for limits of any kind: what not to merge, what not to touch, or where to stop. Leave out a limit only when the field above is `yes`, the user's request for this run came after the limit, and that request plainly lifts it: "polish 142, don't land it yet" followed by a typed `land-pr 142` no longer holds the merge. A slash command the user typed after `/subtask` came after everything above it. If an Agent call started this fork, the directive is Claude's and lifts nothing: compare the limit with the user's own message that asked for the run. Keep every limit the command does not speak to, and one whose condition may still be unmet ("don't land it until I have tested it").
+- **Peers** is there because a background subagent does not have `ListAgents`, and step 7 needs the names.
+
+That is your whole job. Say in one line that the run was handed over and that its report will arrive in the main conversation, and stop. Do not wait for it or repeat its steps.
+
+You may be given more after that: the Skill call can return the finished report in place of a notice that the run started, and you can be woken again when the run stops. If the run has not finished, say only that it is still running. If you are given its report, your answer is that report, word for word, with its last line last and nothing added. A summary of it can lose a merge commit, a question for the user, or the verdict line.
+
+If the Agent tool is missing and there is no `<fork-boilerplate>` block, this session is a subagent at its nesting limit, and nothing it can start will help. Stop before step 0, name the PRs, and say that `/stavxyz:land-pr` has to be run from the main conversation.
+
 ## Step 0: read the state before acting
 
 For every PR, run the gate script as a probe (no `--sha` yet, so it cannot say READY):
@@ -94,7 +123,7 @@ polish-pr verdict: NOT BLESSED: <reasons>
 ```
 
 - **BLESSED:** write down the sha, and write down the base it was blessed on, `git merge-base <BLESSED_SHA> <BASE_REMOTE>/<base>` run now, as `<blessed-base>`. No branch points at that commit once the base moves, so record it now (the same `git merge-base` command still finds it later). Everything after this step is bound to the sha, so nothing more is pushed to this PR: a leftover noticed after the bless goes in the follow-up PR of step 6.
-- **NOT BLESSED:** this PR does not merge in this run. Do the work the reasons name if it is yours to do, then run polish-pr again. A second NOT BLESSED for the same condition ends it: leave this PR and report what keeps failing. If a reason needs the user (an open question, a deferral to approve), leave this PR, continue with the PRs that do not depend on it, and put the question in the report.
+- **NOT BLESSED:** this PR does not merge in this run. If the reason is a precondition that failed (a missing review system, or no Agent tool), the next bullet applies and not this one. Otherwise do the work the reasons name if it is yours to do, then run polish-pr again. A second NOT BLESSED for the same condition ends it: leave this PR and report what keeps failing. If a reason needs the user (an open question, a deferral to approve), leave this PR, continue with the PRs that do not depend on it, and put the question in the report.
 - **polish-pr cannot run** (its preconditions fail, or the skill is not installed): stop for this PR and say what is missing. Reviewers dispatched by hand, a single review, or "CI is green" are not a polish, however thorough.
 
 **A bless belongs to one commit on one base.** The base has moved for every PR after the first one merged, and the gate in step 3 usually reports that as `behind` (or `conflicts`); when the new base commits leave the merge result unchanged it reports READY, and there is nothing to do. A blessed feature PR in that state is handled here, and nowhere else; a promotion PR is never rebased (see the top of this step):
@@ -216,7 +245,7 @@ Count issues opened and issues closed in this run. Opened greater than closed ne
 
 ## Step 7: tell the other sessions on this project
 
-Use `ListAgents` (if it and `SendMessage` are listed as deferred tools, load both first). The peers are the sessions working in this repository or on this project (matched by name or working directory), not every session on the machine. If the tool is not available or no session matches, write "no peer sessions found" in the report and go to step 8 with the user as the only one to confer with.
+Use `ListAgents` (if it and `SendMessage` are listed as deferred tools, load both first). The peers are the sessions working in this repository or on this project (matched by name or working directory), not every session on the machine. If `ListAgents` is not available, use the peers named in the handover from a worker fork, or the output of `claude agents --json`, which gives each session's name and working directory. If none of these names a matching session, write "no peer sessions found" in the report and go to step 8 with the user as the only one to confer with.
 
 Send each peer one message with `SendMessage`, covering every PR this run landed. Its first line stands alone, and the body has, in this order:
 

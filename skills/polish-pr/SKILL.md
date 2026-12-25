@@ -18,6 +18,10 @@ the flag.
 
 ## Preconditions — verify before doing anything else
 
+**0. In a worker fork, hand the run over.** The reviews below are subagents, and a worker fork is told not to dispatch any. The sign is in your own context: a `<fork-boilerplate>` block saying "Do NOT spawn subagents with the Agent tool" (`/subtask /stavxyz:polish-pr 142` starts a session like that). If there is no such block, go on to the next paragraph. If there is one, obey it, and do not stop either: before reading the PR or rebasing, invoke `stavxyz:run-in-subagent` through the Skill tool (`run-in-subagent` under a symlink install). It runs this skill in an ordinary subagent, which may dispatch. The handover is described once, in `land-pr`'s SKILL.md (`$CLAUDE_PLUGIN_ROOT/skills/land-pr/SKILL.md`, or the `land-pr` directory beside this one when that variable is unset, as it is under a symlink install): read that file, do not invoke `land-pr`. Give `run-in-subagent` the arguments that its section "Precondition: hand the run over when this is a worker fork" describes, with `stavxyz:polish-pr <this run's arguments>` as the first line. Then do what that section says comes after the handover: say in one line that the run was handed over, and stop, and if you are later given the run's report, answer with it word for word. Print no verdict line of your own from the fork: the run's one verdict comes at the end of the subagent's report.
+
+If there is no such block and the Agent tool is missing all the same, this session is a subagent at its nesting limit, and no reviewer can be dispatched from it. Stop, say that `/stavxyz:polish-pr` has to be run from the main conversation, and end with `polish-pr verdict: NOT BLESSED: no Agent tool, so no reviewer could run`.
+
 This skill REQUIRES both review systems to be installed and available. Before rebasing, before dispatching reviews, before any other work, **verify both**:
 
 1. **pr-review-toolkit** — confirm at least one of these appears in your environment:
@@ -31,6 +35,8 @@ This skill REQUIRES both review systems to be installed and available. Before re
 - Exactly which dependency is missing.
 - A pointer to install it (the plugin marketplace, the install command if you know it, or "ask the user where this plugin lives").
 - That polish-pr will not run in degraded mode — a single-reviewer pass gives a false sense of coverage and regularly misses bugs the other reviewer catches.
+
+End that report with the verdict line `polish-pr verdict: NOT BLESSED: <the missing dependency>`, so that a caller reading for a verdict finds one.
 
 The user's standing rule: polish-pr is non-optional before merge AND requires BOTH review systems running in parallel. The two reviewers surface meaningfully different concerns; running only one is worse than skipping polish-pr entirely because it produces unjustified confidence.
 
@@ -402,7 +408,11 @@ When CI is fully green (every required check has succeeded) AND every automatabl
 ## Verdict and what happens next
 
 End every run with exactly one verdict line, so that a caller (the user, or the
-`land-pr` skill) has one thing to act on:
+`land-pr` skill) has one thing to act on. That includes a run that stopped early,
+at a precondition, at the promotion check, at a question for the user, or at the
+base-currency gate: its line is NOT BLESSED with the reason for the stop. The one
+exception is a worker fork that handed the run over (precondition 0): it prints
+no verdict, because the subagent's report carries the run's one.
 
 ```text
 polish-pr verdict: BLESSED <full 40-character head sha>

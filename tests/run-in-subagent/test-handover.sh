@@ -9,6 +9,8 @@
 # Usage: tests/run-in-subagent/test-handover.sh [repository root]
 # Exit:  0 all pass, 1 otherwise.
 
+# The backquotes in the quoted text below are the skills' own Markdown.
+# shellcheck disable=SC2016
 set -uo pipefail
 
 ROOT=${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
@@ -41,8 +43,6 @@ check 'polish-pr ends a stop for a missing review system with a verdict' \
 
 section='Precondition: hand the run over when this is a worker fork'
 check 'land-pr has the section the others point to' grep -qxF "## $section" "$ROOT/skills/land-pr/SKILL.md"
-# The backquotes below are the skills' own Markdown.
-# shellcheck disable=SC2016
 for pair in 'land-pr|## Step 0' 'polish-pr|This skill REQUIRES both review systems' 'validate|Otherwise, verify in order'; do
   name=${pair%%|*} first=${pair#*|} file="$ROOT/skills/${pair%%|*}/SKILL.md"
   check "$name looks for the fork's own text before its first step" before "$file" '`<fork-boilerplate>`' "$first"
@@ -50,12 +50,25 @@ for pair in 'land-pr|## Step 0' 'polish-pr|This skill REQUIRES both review syste
   check "$name describes the handover, or says where it is" grep -qF "$section" "$file"
 done
 # Without these two rules a request nobody typed would merge, or start building.
-# shellcheck disable=SC2016  # the backquotes are the skill's own Markdown
 check 'the runner does not merge, or build, for a request the user did not type' \
   grep -qF 'give polish-pr `--no-land`, take land-pr up to its gate and stop there, and stop validate at its bless' "$runner"
-check 'a bare slash command counts as typed only with no peer or plan behind it' \
-  grep -qF 'nothing but the slash command and nothing above it shows a peer or a plan behind it' "$ROOT/skills/land-pr/SKILL.md"
-# shellcheck disable=SC2016
+check 'a bare slash command counts as typed only with no sign of another origin' \
+  grep -qF 'nothing but the slash command and the conversation above shows none of the signs of `no`' "$ROOT/skills/land-pr/SKILL.md"
+check 'a suggestion in prose does not make a typed request untyped' \
+  grep -qF 'having suggested the command in prose is not a sign of `no`' "$ROOT/skills/land-pr/SKILL.md"
+check 'land-pr stops, and does not retry, on a polish-pr precondition that failed' \
+  grep -qF 'If the reason is a precondition that failed' "$ROOT/skills/land-pr/SKILL.md"
+check 'the runner works in the checkout it was handed' grep -qF 'Work in the checkout the handover names under `Work from`' "$runner"
+check 'the runner finds a skill a symlink install named without the prefix' grep -qF 'without the `stavxyz:` prefix' "$runner"
+check 'the runner sends its report through SubagentHandback when it has it' grep -qF '`SubagentHandback`' "$runner"
+check 'the runner does not answer a validate gate for the user' \
+  grep -qF 'An unanswered validate gate stops that run before its first Edit' "$runner"
+for name in polish-pr validate; do
+  check "$name says where the handover is described, and not to invoke land-pr" \
+    grep -qF 'read that file, do not invoke `land-pr`' "$ROOT/skills/$name/SKILL.md"
+  check "$name stops in a subagent that has no Agent tool" \
+    grep -qF 'the Agent tool is missing all the same' "$ROOT/skills/$name/SKILL.md"
+done
 check 'a peer or a plan behind the request is checked first' grep -qF 'Check `no` first' "$ROOT/skills/land-pr/SKILL.md"
 check 'the fork passes a report it is given on whole' \
   grep -qF 'your answer is that report, word for word' "$ROOT/skills/land-pr/SKILL.md"

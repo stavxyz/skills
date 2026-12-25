@@ -32,7 +32,11 @@ Peers: <each session from ListAgents that works on this project, by name, or "no
 Work from: <the path of the checkout this session is in>
 ```
 
-- **Typed by the user** decides whether the run may merge, and for `validate` whether it may continue into planning or building. Check `no` first: write it when the conversation above shows that a peer session's message or Claude's own plan led to this directive (the turn just above started this fork, for instance), whatever the directive looks like. Write `yes` when the conversation above shows the user asking for it in their own message. Write `yes` too when your directive is nothing but the slash command and nothing above it shows a peer or a plan behind it: `/subtask` passes the user's line on as the directive and leaves no other trace of it in the conversation. Write `unknown` in every other case.
+- **Typed by the user** decides whether the run may merge, and for `validate` whether it may continue into planning or building. It asks who started this run, not who first had the idea.
+  - Check `no` first. Write it when the conversation above shows something other than the user starting this run: a tool call by Claude that started this fork when no message of the user's asked for this run, or a peer session's message, a tool result, a hook, or a scheduled task asking for it that the user did not then take up in a message of their own. Claude or a peer having suggested the command in prose is not a sign of `no`: a user who then typed it is the one who started it.
+  - Write `yes` when the conversation above shows the user asking for this run in their own message.
+  - Write `yes` too when your directive is nothing but the slash command and the conversation above shows none of the signs of `no`: `/subtask` passes the user's line on as the directive and leaves no other trace of it in the conversation.
+  - Write `unknown` in every other case. That includes a directive in plain words with nothing above it to show who asked: from a fork, only the slash command may merge.
 - **Constraints** is for limits of any kind: what not to merge, what not to touch, or where to stop.
 - **Peers** is there because a background subagent does not have `ListAgents`, and step 7 needs the names.
 

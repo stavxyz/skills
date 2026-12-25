@@ -28,10 +28,10 @@
 # Run it from a trusted folder, after changing the handover text and after a
 # Claude Code update. It starts background sessions named handover-probe-CASE,
 # and stops and removes them when it ends, whether it finishes, fails, or is
-# stopped by HUP, INT, or TERM. The one exception is a session whose start was
-# itself cut short, by a signal that killed `claude --bg` or by a start
-# line this script cannot read: it has no id to remove, so the script names the
-# session and says how to find it. Their conversations stay on disk:
+# stopped by HUP, INT, or TERM. The one exception is a session whose start
+# printed no id this script can read, because `claude --bg` failed, was
+# killed, or changed its wording: there is no id to remove, so the script
+# names the session and says how to find it. Their conversations stay on disk:
 # `claude --resume` lists them.
 #
 # Exit: 0 every case passed, 1 one did not, 3 usage or a session that would not
@@ -103,15 +103,13 @@ may_be_running() {
 for c in "${cases[@]}"; do
   out=$(claude --bg --name "handover-probe-$c" ${model[@]+"${model[@]}"} --plugin-dir "$plugin" \
     --plugin-dir "$HERE/probe-plugin" "/subtask $(directive "$c")" 2>&1)
-  started=$?
   id=$(printf '%s\n' "$out" | sed -nE 's/^backgrounded · ([0-9a-f]+) .*/\1/p')
   if [ -z "$id" ]; then
     printf 'could not start the %s session: %s\n' "$c" "$out" >&2
-    # Exit 0 without the line this script reads means Claude Code's wording
-    # changed, and the session is probably there. A Ctrl-C at a terminal goes
-    # to `claude --bg` as well, which may have made the session before it died,
-    # and so may a `claude --bg` that some other signal killed (a status above 128).
-    if [ "$started" -eq 0 ] || [ "$started" -gt 128 ] || [ -n "$stopped" ]; then may_be_running "$c"; fi
+    # Said whatever the status: `claude --bg` may have made the session before
+    # it failed or was killed, and exit 0 without the line this script reads
+    # means Claude Code's wording changed and the session is probably there.
+    may_be_running "$c"
     exit "${stopped:-3}"
   fi
   ids+=("$id")

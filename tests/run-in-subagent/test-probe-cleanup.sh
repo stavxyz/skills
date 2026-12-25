@@ -87,7 +87,7 @@ expect_in 'and says that the session may be running' 'a session named handover-p
 expect 'and the one whose id is known is removed' 'stop aaaaaaa1 rm aaaaaaa1' "$(removed)"
 
 START_FAILS_AT=1 probe land-pr
-expect 'a start that was refused does not say a session may be running' 0 "$(grep -c 'may be running' "$box/out")"
+expect_in 'a start that was refused says so too, since the session may have been made first' 'a session named handover-probe-land-pr may be running' "$(cat "$box/out")"
 
 probe land-pr validate land-pr
 expect 'a case named twice exits 3' 3 $?

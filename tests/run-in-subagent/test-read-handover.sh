@@ -151,7 +151,10 @@ for command in 'cd /x && git -C /x rebase origin/main' 'git -c a=b push origin x
     'source /p/skills/validate/check-currency.sh' 'env GH_TOKEN=x gh pr view 1' 'command gh pr view 1' 'timeout 60 gh pr view 1' \
     'time gh pr view 1' 'if gh pr view 1; then :; fi' '! gh pr view 1' '{ gh pr view 1; }' 'for i in 1; do gh pr view $i; done' \
     'while true; do git fetch; done' 'echo a | xargs gh pr view' '2>/dev/null gh pr view 1' "bash -c 'gh pr view 1'" \
-    "bash -lc 'cd /x && git push'" 'git diff --output=/x' 'git remote -v update' 'git branch newname' 'git config --get a --unset'; do
+    "bash -lc 'cd /x && git push'" 'git diff --output=/x' 'git remote -v update' 'git branch newname' 'git config --get a --unset' \
+    'GH_REPO="$(git config --get x)" gh pr view 1' 'bash -c "gh pr view 1 && echo x"' "bash -c 'git push; echo x'" 'sh -c "gh pr view 1 | cat"' \
+    'env -S "gh pr view 1"' 'time -p gh pr view 1' 'caffeinate gh pr view 1' 'python3 /p/skills/land-pr/tick-test-plan.py 1' \
+    'git symbolic-ref HEAD refs/heads/x'; do
   n=$((n + 1))
   write "touch$n" "before=$command"
   refuses "a fork that ran this before handing over: $command" land-pr "touch$n" 'the fork ran this before handing over'
@@ -159,7 +162,7 @@ done
 for command in 'grep -n gh /p/skills/land-pr/SKILL.md' 'command -v gh' 'git stash list' 'git branch --show-current' 'git remote get-url origin' \
     'git branch --show-current 2>/dev/null' 'git branch --show-current 2>&1' "git branch --list 'feat/*'" 'git branch -r --contains HEAD' \
     'ls /p/skills/land-pr/merge-gate.sh' 'grep -n x /p/skills/land-pr/merge-gate.sh' 'git remote -v' 'git status --short > /tmp/x' \
-    'timeout 5 git status' "bash -c 'git status'"; do
+    'timeout 5 git status' "bash -c 'git status'" 'git symbolic-ref HEAD' "bash -c 'git status; pwd'"; do
   n=$((n + 1))
   write "look$n" "before=$command"
   passes "a fork that only ran this before handing over: $command" land-pr "look$n"

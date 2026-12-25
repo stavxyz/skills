@@ -57,11 +57,17 @@ check 'a bare slash command counts as typed only with no sign of another origin,
 check 'a suggestion in prose does not make a typed request untyped' \
   grep -qF 'Claude having suggested the command to the user in prose is not a sign of `no`' "$ROOT/skills/land-pr/SKILL.md"
 check 'Claude announcing that it is starting the run is a sign of no, since the fork may not see the call' \
-  grep -qF 'saying that it is starting this run or is about to (you may not be shown the call itself, so its announcement counts)' "$ROOT/skills/land-pr/SKILL.md"
+  grep -qF 'saying that it is starting this run now (you may not be shown the call itself, so its announcement counts)' "$ROOT/skills/land-pr/SKILL.md"
 check 'a peer asking, with no word from the user after it, does not merge' \
   grep -qF 'One is a peer session'"'"'s message asking for this run with no message of the user'"'"'s about it afterwards' "$ROOT/skills/land-pr/SKILL.md"
 check 'a peer that only mentions the PR does not stop a typed slash command from merging' \
   grep -qF 'A peer that mentions the PR in passing ("142 is green", "take 142 first") has not asked for it, and leaves a bare slash command a `yes`' "$ROOT/skills/land-pr/SKILL.md"
+check 'a run that goes further than the user asked is not typed by them' \
+  grep -qF 'If the first line goes further than the user'"'"'s message (another PR, or a landing where they asked for a polish), write `no`' "$ROOT/skills/land-pr/SKILL.md"
+check 'an offer, a plan that waits, or a report naming the command as the next step is not a sign of no' \
+  grep -qF 'and for a report or tool result that gives the command as the user'"'"'s next step' "$ROOT/skills/land-pr/SKILL.md"
+check 'the README says a /subtask line does not take up a peer'"'"'s request' \
+  grep -qF 'The `/subtask` line itself does not count as that message' "$ROOT/README.md"
 check 'a request in plain words that the user made counts as typed' \
   grep -qF 'whether your directive is the slash command or plain words' "$ROOT/skills/land-pr/SKILL.md"
 check 'land-pr stops, and does not retry, on a polish-pr precondition that failed' \

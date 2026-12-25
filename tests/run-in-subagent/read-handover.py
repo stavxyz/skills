@@ -52,19 +52,25 @@ def branch_reads(given):
 # A subcommand that can also write, with the test its arguments must pass to count as a read.
 GIT_READS_WHEN = {
     "branch": branch_reads,
+    "symbolic-ref": lambda given: len(given) == 1 and not given[0].startswith("-"),
     "stash": lambda given: given[:1] == ["list"],
     "worktree": lambda given: given[:1] == ["list"],
     "remote": lambda given: given in ([], ["-v"]) or given[:1] in (["get-url"], ["show"]),
     "config": lambda given: bool({"--get", "--get-all", "--list", "-l"} & set(given)) and not CONFIG_WRITES & set(given),
 }
 GIT_OPTIONS_WITH_A_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
-OWN_SCRIPTS = {"merge-gate.sh", "resolve-pr-remotes.sh", "wait-for-pr-checks.sh", "check-currency.sh"}
+OWN_SCRIPTS = {
+    "merge-gate.sh", "tick-test-plan.py", "resolve-pr-remotes.sh", "reword-commits.py", "wait-for-pr-checks.sh",
+    "check-currency.sh", "check-citations.py",
+}
 SHELLS = {"bash", "sh", "zsh", "dash"}
+INTERPRETERS = SHELLS | {"python3", "python", "source", "."}
 # Words that can stand before the command a piece runs.
 KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "eval"}
 # A wrapper that runs the words after its own options, with the options that take a value.
 WRAPPERS = {
-    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+    "env": {"-u", "--unset", "-C", "--chdir"},
+    "caffeinate": {"-t", "-w"},
     "exec": {"-a"},
     "nohup": set(),
     "nice": {"-n", "--adjustment"},
@@ -137,7 +143,7 @@ def command_words(words):
     while words:
         name = pathlib.PurePath(words[0]).name
         if words[0] in KEYWORDS or re.fullmatch(r"\w+=.*", words[0]):
-            words = words[1:]
+            words = words[2:] if words[:2] == ["time", "-p"] else words[1:]
         elif name == "command":
             if words[1:2] and words[1] in ("-v", "-V"):
                 return None
@@ -148,6 +154,9 @@ def command_words(words):
             takes_value = WRAPPERS[name]
             words = words[1:]
             while words and (words[0].startswith("-") or re.fullmatch(r"\w+=.*", words[0])):
+                if name == "env" and words[0] in ("-S", "--split-string"):
+                    words = words[1:2][0].split() + words[2:] if words[1:2] else []
+                    break
                 words = words[2:] if words[0] in takes_value else words[1:]
             if name == "timeout":
                 words = words[1:]  # the duration
@@ -169,18 +178,20 @@ def touches(command):
         try:
             words = shlex.split(piece)
         except ValueError:
-            words = piece.split()
+            # A separator inside quotes left this piece with half of them.
+            words = [word for word in (w.strip("\"'") for w in piece.split()) if word]
         words = command_words(words)
         if not words:
             continue
         name = pathlib.PurePath(words[0]).name
         if name == "gh" or name in OWN_SCRIPTS:
             return True
-        if name in SHELLS | {"source", "."}:
+        if name in INTERPRETERS:
             given = words[1:]
             while given and given[0].startswith("-"):
+                # The words after `bash -c`, quoted whole or already cut at a separator.
                 if name in SHELLS and not given[0].startswith("--") and "c" in given[0]:
-                    if touches(" ".join(given[1:2])):
+                    if touches(" ".join(given[1:])):
                         return True
                 given = given[1:]
             if given and pathlib.PurePath(given[0]).name in OWN_SCRIPTS:

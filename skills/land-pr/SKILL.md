@@ -19,7 +19,7 @@ Landing a PR is five things, and the merge is the second of them: polish it, mer
 
 ## Precondition: hand the run over when this is a worker fork
 
-**Look at this before step 0.** A worker fork cannot finish this skill, whatever the PR, for two reasons. Step 2 runs polish-pr on every feature PR, and polish-pr is reviewer subagents, which a worker fork is told not to dispatch. A fork is also told "One shot: report once and stop. No follow-up questions, no proposed next steps, no waiting for the user", which rules out the waits in steps 3 and 5 and all of steps 7 to 9. So a promotion PR, which step 2 does not polish, is handed over like any other. `/subtask /stavxyz:land-pr 142` starts a worker fork, and the sign is in your own context: a `<fork-boilerplate>` block saying "Do NOT spawn subagents with the Agent tool". If there is no such block, skip this section.
+**Look at this before step 0.** A worker fork cannot finish this skill, whatever the PR, for two reasons. Step 2 runs polish-pr on every feature PR, and polish-pr is reviewer subagents, which a worker fork is told not to dispatch. A fork is also told "One shot: report once and stop. No follow-up questions, no proposed next steps, no waiting for the user", which rules out the waits in steps 3 and 5 and all of steps 7 to 9. So a promotion PR, which step 2 does not polish, is handed over like any other. `/subtask /stavxyz:land-pr 142` starts a worker fork, and the sign is in your own context: a `<fork-boilerplate>` block saying "Do NOT spawn subagents with the Agent tool". If there is no such block, only the last paragraph of this section applies.
 
 Obey that rule, and do not stop either. Do not read the PR, rebase, or push from here. Hand the whole run to an ordinary subagent, which may dispatch: invoke `stavxyz:run-in-subagent` through the Skill tool (`run-in-subagent` under a symlink install), with arguments in this shape:
 
@@ -27,15 +27,18 @@ Obey that rule, and do not stop either. Do not read the PR, rebase, or push from
 stavxyz:land-pr <the PR numbers and flags, exactly as given>
 Directive, word for word: <your directive>
 Typed by the user: <yes, no, or unknown>
-Constraints: <what the user said in the conversation above about these PRs or about merging, quoted, or "none">
+Constraints: <anything the user said in the conversation above that limits this run, quoted, or "none">
 Peers: <each session from ListAgents that works on this project, by name, or "none">
 Work from: <the path of the checkout this session is in>
 ```
 
-- **Typed by the user** decides whether the run may merge. Write `yes` when the conversation above shows the user asking for it, or when your directive is nothing but the slash command, which is what `/subtask` passes on. Write `no` when a peer session or Claude's own plan asked for it. Write `unknown` when you cannot tell.
+- **Typed by the user** decides whether the run may merge, and for `validate` whether it may continue into planning or building. Check `no` first: write it when the conversation above shows that a peer session's message or Claude's own plan led to this directive, whatever the directive looks like. Write `yes` only when the conversation above shows the user asking for it in their own message, or shows the user's own `/subtask` line with this directive as its arguments (a `<command-name>/subtask</command-name>` block). Write `unknown` in every other case. A directive that is nothing but a slash command proves nothing by itself, because Claude can start a fork with one too.
+- **Constraints** is for limits of any kind: what not to merge, what not to touch, or where to stop.
 - **Peers** is there because a background subagent does not have `ListAgents`, and step 7 needs the names.
 
 That is your whole job. Say in one line that the run was handed over and that its report will arrive in the main conversation, and stop. Do not wait for it or repeat its steps.
+
+You may be given more after that: the Skill call can return the finished report in place of a notice that the run started, and you can be woken again when the run stops. If the run has not finished, say only that it is still running. If you are given its report, your answer is that report, word for word, with its last line last and nothing added. A summary of it can lose a merge commit, a question for the user, or the verdict line.
 
 If the Agent tool is missing and there is no `<fork-boilerplate>` block, this session is a subagent at its nesting limit, and nothing it can start will help. Stop before step 0, name the PRs, and say that `/stavxyz:land-pr` has to be run from the main conversation.
 
@@ -116,7 +119,7 @@ polish-pr verdict: NOT BLESSED: <reasons>
 ```
 
 - **BLESSED:** write down the sha, and write down the base it was blessed on, `git merge-base <BLESSED_SHA> <BASE_REMOTE>/<base>` run now, as `<blessed-base>`. No branch points at that commit once the base moves, so record it now (the same `git merge-base` command still finds it later). Everything after this step is bound to the sha, so nothing more is pushed to this PR: a leftover noticed after the bless goes in the follow-up PR of step 6.
-- **NOT BLESSED:** this PR does not merge in this run. Do the work the reasons name if it is yours to do, then run polish-pr again. A second NOT BLESSED for the same condition ends it: leave this PR and report what keeps failing. If a reason needs the user (an open question, a deferral to approve), leave this PR, continue with the PRs that do not depend on it, and put the question in the report.
+- **NOT BLESSED:** this PR does not merge in this run. If the reason is a precondition that failed (a missing review system, or no Agent tool), the next bullet applies and not this one. Otherwise do the work the reasons name if it is yours to do, then run polish-pr again. A second NOT BLESSED for the same condition ends it: leave this PR and report what keeps failing. If a reason needs the user (an open question, a deferral to approve), leave this PR, continue with the PRs that do not depend on it, and put the question in the report.
 - **polish-pr cannot run** (its preconditions fail, or the skill is not installed): stop for this PR and say what is missing. Reviewers dispatched by hand, a single review, or "CI is green" are not a polish, however thorough.
 
 **A bless belongs to one commit on one base.** The base has moved for every PR after the first one merged, and the gate in step 3 usually reports that as `behind` (or `conflicts`); when the new base commits leave the merge result unchanged it reports READY, and there is nothing to do. A blessed feature PR in that state is handled here, and nowhere else; a promotion PR is never rebased (see the top of this step):

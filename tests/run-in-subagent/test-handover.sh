@@ -19,7 +19,7 @@ check() { # check <label> <command...>
 }
 frontmatter() { awk 'NR==1 && /^---$/{on=1; next} on && /^---$/{exit} on' "$1"; }
 has_field() { frontmatter "$1" | grep -qx "$2"; }
-lacks_field() { ! frontmatter "$1" | grep -q "$2"; }
+lacks_field() { [ -f "$1" ] && ! frontmatter "$1" | grep -q "$2"; }
 before() { # before <file> <text> <heading>: text first appears above the heading
   local text heading
   text=$(grep -nF -m1 -- "$2" "$1" | cut -d: -f1)
@@ -43,12 +43,22 @@ section='Precondition: hand the run over when this is a worker fork'
 check 'land-pr has the section the others point to' grep -qxF "## $section" "$ROOT/skills/land-pr/SKILL.md"
 # The backquotes below are the skills' own Markdown.
 # shellcheck disable=SC2016
-for pair in 'land-pr|## Step 0' 'polish-pr|### Base-currency gate' 'validate|## Detect kind'; do
+for pair in 'land-pr|## Step 0' 'polish-pr|This skill REQUIRES both review systems' 'validate|Otherwise, verify in order'; do
   name=${pair%%|*} first=${pair#*|} file="$ROOT/skills/${pair%%|*}/SKILL.md"
   check "$name looks for the fork's own text before its first step" before "$file" '`<fork-boilerplate>`' "$first"
   check "$name hands over before its first step" before "$file" '`stavxyz:run-in-subagent`' "$first"
   check "$name describes the handover, or says where it is" grep -qF "$section" "$file"
 done
+# Without these two rules a request nobody typed would merge, or start building.
+# shellcheck disable=SC2016  # the backquotes are the skill's own Markdown
+check 'the runner does not merge, or build, for a request the user did not type' \
+  grep -qF 'give polish-pr `--no-land`, take land-pr up to its gate and stop there, and stop validate at its bless' "$runner"
+check 'a bare slash command is not proof that the user typed it' \
+  grep -qF 'A directive that is nothing but a slash command proves nothing by itself' "$ROOT/skills/land-pr/SKILL.md"
+# shellcheck disable=SC2016
+check 'a peer or a plan behind the request is checked first' grep -qF 'Check `no` first' "$ROOT/skills/land-pr/SKILL.md"
+check 'the fork passes a report it is given on whole' \
+  grep -qF 'your answer is that report, word for word' "$ROOT/skills/land-pr/SKILL.md"
 check 'land-pr hands a promotion PR over too, before its first step' \
   before "$ROOT/skills/land-pr/SKILL.md" 'a promotion PR, which step 2 does not polish, is handed over' '## Step 0'
 for field in 'Directive, word for word:' 'Typed by the user:' 'Constraints:' 'Peers:' 'Work from:'; do

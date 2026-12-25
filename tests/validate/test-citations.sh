@@ -177,10 +177,12 @@ report "line 0 does not silently read the last line" \
   "Line numbers start at 1." \
   "$(reality_for 'SKILL.md:0' "$OUT")"
 
+# The patterns open with a parenthesis because bash 3.2, which macOS ships,
+# reads a bare `pattern)` inside $( ) as the end of the substitution.
 report "an unanchored citation is a finding only under --strict" \
   "|carries no anchor" \
   "$(reality_for '`skills/validate/SKILL.md:3`' "$OUT")|$(case "$(reality_for '`skills/validate/SKILL.md:3`' "$STRICT")" in
-     *"nothing records what"*) echo "carries no anchor" ;; *) echo "MISSING" ;; esac)"
+     (*"nothing records what"*) echo "carries no anchor" ;; (*) echo "MISSING" ;; esac)"
 
 # An anchor on the NEXT line is not this citation's anchor. Binding across the
 # newline would fail correct unanchored citations that happen to be followed

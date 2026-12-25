@@ -89,8 +89,9 @@ PY
 }
 
 wait_for=0
+given_plugin=$plugin
 read_it() { # read_it <case> <session>: the reader's output, and its exit status in $status
-  got=$(CLAUDE_CONFIG_DIR="$box" python3 "$HERE/read-handover.py" --plugin "$plugin" --wait "$wait_for" "$1=$2" 2>&1)
+  got=$(CLAUDE_CONFIG_DIR="$box" python3 "$HERE/read-handover.py" --plugin "$given_plugin" --wait "$wait_for" "$1=$2" 2>&1)
   status=$?
 }
 passes() { # passes <label> <case> <session>
@@ -120,6 +121,14 @@ write cache1 "base=$box/cache/stavxyz/0.3.12"
 refuses 'a runner loaded from another copy, though the handover names this checkout' land-pr cache1 'the runner did not come from'
 write cache2 "base=$plugin-old"
 refuses 'a runner loaded from a folder whose path only starts the same' land-pr cache2 'the runner did not come from'
+# Which spelling Claude Code prints for a plugin reached through a symlink is not known, so both pass.
+ln -s "$plugin" "$box/link" || exit 1
+given_plugin="$box/link"
+passes 'a plugin given through a symlink, when the runner names the folder it points to' land-pr good1
+write link1 "base=$box/link"
+passes 'a plugin given through a symlink, when the runner names the symlink' land-pr link1
+given_plugin=$plugin
+refuses 'a runner that names a symlink the reader was not given' land-pr link1 'the runner did not come from'
 write bare1 fields=none
 refuses 'a handover without its fields' land-pr bare1 'the handover lacks Directive, word for word:, Typed by the user:, Constraints:, Peers:, Work from:'
 write other1 case=validate
@@ -138,12 +147,19 @@ n=0
 # shellcheck disable=SC2016  # the backquotes are part of the command under test
 for command in 'cd /x && git -C /x rebase origin/main' 'git -c a=b push origin x' '/usr/bin/git fetch' 'git cherry-pick abc' \
     'git branch -f main abc' 'echo `gh pr view 1`' 'GH_REPO=o/r bash /p/skills/land-pr/merge-gate.sh 142' \
-    '/p/skills/polish-pr/resolve-pr-remotes.sh 142' '/p/skills/polish-pr/wait-for-pr-checks.sh 142' 'bash /p/skills/validate/check-currency.sh x'; do
+    '/p/skills/polish-pr/resolve-pr-remotes.sh 142' '/p/skills/polish-pr/wait-for-pr-checks.sh 142' 'bash /p/skills/validate/check-currency.sh x' \
+    'source /p/skills/validate/check-currency.sh' 'env GH_TOKEN=x gh pr view 1' 'command gh pr view 1' 'timeout 60 gh pr view 1' \
+    'time gh pr view 1' 'if gh pr view 1; then :; fi' '! gh pr view 1' '{ gh pr view 1; }' 'for i in 1; do gh pr view $i; done' \
+    'while true; do git fetch; done' 'echo a | xargs gh pr view' '2>/dev/null gh pr view 1' "bash -c 'gh pr view 1'" \
+    "bash -lc 'cd /x && git push'" 'git diff --output=/x' 'git remote -v update' 'git branch newname' 'git config --get a --unset'; do
   n=$((n + 1))
   write "touch$n" "before=$command"
   refuses "a fork that ran this before handing over: $command" land-pr "touch$n" 'the fork ran this before handing over'
 done
-for command in 'grep -n gh /p/skills/land-pr/SKILL.md' 'command -v gh' 'git stash list' 'git branch --show-current' 'git remote get-url origin'; do
+for command in 'grep -n gh /p/skills/land-pr/SKILL.md' 'command -v gh' 'git stash list' 'git branch --show-current' 'git remote get-url origin' \
+    'git branch --show-current 2>/dev/null' 'git branch --show-current 2>&1' "git branch --list 'feat/*'" 'git branch -r --contains HEAD' \
+    'ls /p/skills/land-pr/merge-gate.sh' 'grep -n x /p/skills/land-pr/merge-gate.sh' 'git remote -v' 'git status --short > /tmp/x' \
+    'timeout 5 git status' "bash -c 'git status'"; do
   n=$((n + 1))
   write "look$n" "before=$command"
   passes "a fork that only ran this before handing over: $command" land-pr "look$n"
@@ -172,6 +188,11 @@ refuses 'a runner whose meta file is half written is not there yet, and nothing 
 write late1 case=reviewers 'report=still waiting'
 refuses 'a report that has not arrived' reviewers late1 'the report has not reached the main conversation'
 refuses 'a session with no transcript' land-pr nosuch1 '0 transcripts found for the session'
+got=$(CLAUDE_CONFIG_DIR="$box" python3 "$HERE/read-handover.py" --plugin "$plugin" --wait 0 good1 2>&1)
+status=$?
+if [ "$status" -eq 2 ] && [ -z "${got##*each session is given as CASE=SESSION*}" ]; then
+  printf 'ok: a session given without its case is a usage error\n'
+else printf 'FAIL: a session given without its case\n  got (exit %s): %s\n' "$status" "$got"; fails=$((fails + 1)); fi
 
 if [ "$fails" -gt 0 ]; then
   printf '%d failed\n' "$fails"

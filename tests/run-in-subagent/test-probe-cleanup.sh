@@ -17,7 +17,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 box=$(mktemp -d) || exit 1
 trap 'rm -rf "$box"' EXIT
 mkdir "$box/bin" || exit 1
-export CALLS="$box/calls" START_FAILS_AT="" START_UNREADABLE_AT="" START_TAKES="" START_DIES="" RM_REFUSES="" RM_TAKES="" READER="exit 0"
+export CALLS="$box/calls" START_FAILS_AT="" START_UNREADABLE_AT="" START_KILLED_AT="" START_TAKES="" START_DIES="" RM_REFUSES="" RM_TAKES="" READER="exit 0"
 fails=0
 
 cat > "$box/bin/claude" <<'STUB'
@@ -30,6 +30,7 @@ case "$1" in
     # exec, so that a signal sent to the group ends this stand-in as it would end claude.
     [ -z "$START_TAKES" ] || { [ -z "$START_DIES" ] || exec sleep "$START_TAKES"; sleep "$START_TAKES"; }
     [ "$n" != "$START_FAILS_AT" ] || { echo 'Workspace not trusted.'; exit 1; }
+    [ "$n" != "$START_KILLED_AT" ] || kill -KILL $$
     [ "$n" != "$START_UNREADABLE_AT" ] || { echo "Started background session aaaaaaa$n"; exit 0; }
     echo "backgrounded · aaaaaaa$n · name" ;;
   rm)
@@ -79,6 +80,14 @@ START_UNREADABLE_AT=2 probe land-pr validate
 expect 'a start line this script cannot read exits 3' 3 $?
 expect_in 'and says that the session may be running' 'a session named handover-probe-validate may be running' "$(cat "$box/out")"
 expect 'and the one whose id is known is removed' 'stop aaaaaaa1 rm aaaaaaa1' "$(removed)"
+
+START_KILLED_AT=2 probe land-pr validate
+expect 'a start that was killed, with no signal to this script, exits 3' 3 $?
+expect_in 'and says that the session may be running' 'a session named handover-probe-validate may be running' "$(cat "$box/out")"
+expect 'and the one whose id is known is removed' 'stop aaaaaaa1 rm aaaaaaa1' "$(removed)"
+
+START_FAILS_AT=1 probe land-pr
+expect 'a start that was refused does not say a session may be running' 0 "$(grep -c 'may be running' "$box/out")"
 
 probe land-pr validate land-pr
 expect 'a case named twice exits 3' 3 $?

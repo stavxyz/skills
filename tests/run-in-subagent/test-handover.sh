@@ -52,10 +52,18 @@ done
 # Without these two rules a request nobody typed would merge, or start building.
 check 'the runner does not merge, or build, for a request the user did not type' \
   grep -qF 'give polish-pr `--no-land`, take land-pr up to its gate and stop there, and stop validate at its bless' "$runner"
-check 'a bare slash command counts as typed only with no sign of another origin' \
-  grep -qF 'nothing but the slash command and the conversation above shows none of the signs of `no`' "$ROOT/skills/land-pr/SKILL.md"
+check 'a bare slash command counts as typed only with no sign of another origin, and no peer asking' \
+  grep -qF 'nothing but the slash command and the conversation above shows none of the signs of `no` and no peer session'"'"'s message asking for this run' "$ROOT/skills/land-pr/SKILL.md"
 check 'a suggestion in prose does not make a typed request untyped' \
-  grep -qF 'having suggested the command in prose is not a sign of `no`' "$ROOT/skills/land-pr/SKILL.md"
+  grep -qF 'Claude having suggested the command to the user in prose is not a sign of `no`' "$ROOT/skills/land-pr/SKILL.md"
+check 'Claude announcing that it is starting the run is a sign of no, since the fork may not see the call' \
+  grep -qF 'saying that it is starting this run or is about to (you may not be shown the call itself, so its announcement counts)' "$ROOT/skills/land-pr/SKILL.md"
+check 'a peer asking, with no word from the user after it, does not merge' \
+  grep -qF 'One is a peer session'"'"'s message asking for this run with no message of the user'"'"'s about it afterwards' "$ROOT/skills/land-pr/SKILL.md"
+check 'a peer that only mentions the PR does not stop a typed slash command from merging' \
+  grep -qF 'A peer that mentions the PR in passing ("142 is green", "take 142 first") has not asked for it, and leaves a bare slash command a `yes`' "$ROOT/skills/land-pr/SKILL.md"
+check 'a request in plain words that the user made counts as typed' \
+  grep -qF 'whether your directive is the slash command or plain words' "$ROOT/skills/land-pr/SKILL.md"
 check 'land-pr stops, and does not retry, on a polish-pr precondition that failed' \
   grep -qF 'If the reason is a precondition that failed' "$ROOT/skills/land-pr/SKILL.md"
 check 'the runner works in the checkout it was handed' grep -qF 'Work in the checkout the handover names under `Work from`' "$runner"

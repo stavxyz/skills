@@ -29,14 +29,15 @@
 # Claude Code update. It starts background sessions named handover-probe-CASE,
 # and stops and removes them when it ends, whether it finishes, fails, or is
 # stopped by HUP, INT, or TERM. The one exception is a session whose start was
-# itself cut short, by a Ctrl-C that reached `claude --bg` too or by a start
+# itself cut short, by a signal that killed `claude --bg` or by a start
 # line this script cannot read: it has no id to remove, so the script names the
 # session and says how to find it. Their conversations stay on disk:
 # `claude --resume` lists them.
 #
 # Exit: 0 every case passed, 1 one did not, 3 usage or a session that would not
 # start, 129, 130, or 143 stopped by HUP, INT, or TERM (the sessions whose ids
-# it has are removed first).
+# it has are removed first). A signal that arrives after the reader has
+# finished, while the sessions are being removed, does not change the status.
 
 set -uo pipefail
 
@@ -108,8 +109,9 @@ for c in "${cases[@]}"; do
     printf 'could not start the %s session: %s\n' "$c" "$out" >&2
     # Exit 0 without the line this script reads means Claude Code's wording
     # changed, and the session is probably there. A Ctrl-C at a terminal goes
-    # to `claude --bg` as well, which may have made the session before it died.
-    if [ "$started" -eq 0 ] || [ -n "$stopped" ]; then may_be_running "$c"; fi
+    # to `claude --bg` as well, which may have made the session before it died,
+    # and so may a `claude --bg` that some other signal killed (a status above 128).
+    if [ "$started" -eq 0 ] || [ "$started" -gt 128 ] || [ -n "$stopped" ]; then may_be_running "$c"; fi
     exit "${stopped:-3}"
   fi
   ids+=("$id")

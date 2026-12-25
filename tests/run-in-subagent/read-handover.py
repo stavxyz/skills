@@ -36,16 +36,43 @@ FIELDS = ("Directive, word for word:", "Typed by the user:", "Constraints:", "Pe
 # What a fork may run before it hands over: git commands that only read. gh,
 # the skills' own first steps, and every other git command are the subagent's.
 GIT_READS = {"rev-parse", "status", "log", "show", "diff", "ls-files", "merge-base", "rev-list", "describe", "cat-file"}
+BRANCH_FLAGS = {"--show-current", "--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose"}
+# These take a commit or a pattern, and with one of them `git branch` only lists.
+BRANCH_LISTS = {"--list", "-l", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"}
+CONFIG_WRITES = {"--add", "--unset", "--unset-all", "--replace-all", "--edit", "-e", "--rename-section", "--remove-section"}
+
+
+def branch_reads(given):
+    flags = [word for word in given if word.startswith("-")]
+    if not all(f in BRANCH_FLAGS | BRANCH_LISTS or f.startswith(("--sort=", "--format=")) for f in flags):
+        return False
+    return len(flags) == len(given) or bool(BRANCH_LISTS & set(flags))
+
+
 # A subcommand that can also write, with the test its arguments must pass to count as a read.
 GIT_READS_WHEN = {
-    "branch": lambda given: set(given) <= {"--show-current", "--list", "-a", "-r", "-v", "-vv"},
+    "branch": branch_reads,
     "stash": lambda given: given[:1] == ["list"],
     "worktree": lambda given: given[:1] == ["list"],
-    "remote": lambda given: given[:1] in ([], ["-v"], ["get-url"], ["show"]),
-    "config": lambda given: bool({"--get", "--get-all", "--list", "-l"} & set(given)),
+    "remote": lambda given: given in ([], ["-v"]) or given[:1] in (["get-url"], ["show"]),
+    "config": lambda given: bool({"--get", "--get-all", "--list", "-l"} & set(given)) and not CONFIG_WRITES & set(given),
 }
 GIT_OPTIONS_WITH_A_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 OWN_SCRIPTS = {"merge-gate.sh", "resolve-pr-remotes.sh", "wait-for-pr-checks.sh", "check-currency.sh"}
+SHELLS = {"bash", "sh", "zsh", "dash"}
+# Words that can stand before the command a piece runs.
+KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "eval"}
+# A wrapper that runs the words after its own options, with the options that take a value.
+WRAPPERS = {
+    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+    "exec": {"-a"},
+    "nohup": set(),
+    "nice": {"-n", "--adjustment"},
+    "sudo": {"-u", "-g", "-C", "-h", "-p"},
+    "timeout": {"-k", "--kill-after", "-s", "--signal"},
+    "xargs": {"-n", "-I", "-P", "-L", "-s", "-E", "-d", "-a", "-R", "-J"},
+}
+REDIRECTION = re.compile(r"\d*(>>?|<<?<?)(.*)")
 
 
 class Final(str):
@@ -90,27 +117,75 @@ def skills_used(path):
     return [call.get("skill") for name, call in tool_calls(path) if name == "Skill"]
 
 
+def command_words(words):
+    """The words of a piece from its command name on, or None when it only looks a command up.
+
+    Redirections, shell keywords, `VAR=value` words, and wrappers such as
+    `env` and `timeout 60` are dropped from the front.
+    """
+    kept = []
+    skip = False
+    for word in words:
+        found = REDIRECTION.fullmatch(word)
+        if skip:
+            skip = False
+        elif found:
+            skip = not found.group(2)  # `> file`: the next word is the target
+        else:
+            kept.append(word)
+    words = kept
+    while words:
+        name = pathlib.PurePath(words[0]).name
+        if words[0] in KEYWORDS or re.fullmatch(r"\w+=.*", words[0]):
+            words = words[1:]
+        elif name == "command":
+            if words[1:2] and words[1] in ("-v", "-V"):
+                return None
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                words = words[1:]
+        elif name in WRAPPERS:
+            takes_value = WRAPPERS[name]
+            words = words[1:]
+            while words and (words[0].startswith("-") or re.fullmatch(r"\w+=.*", words[0])):
+                words = words[2:] if words[0] in takes_value else words[1:]
+            if name == "timeout":
+                words = words[1:]  # the duration
+        else:
+            return words
+    return None
+
+
 def touches(command):
     """Whether a shell command runs gh, one of the skills' scripts, or a git command that is not read-only.
 
     The command is cut at every separator, quoted or not, so text that only
-    mentions one of these after a separator counts too: a false alarm is
+    mentions gh or git after a separator counts too: a false alarm is
     cheaper here than a miss.
     """
+    # `2>&1` is a redirection, and its `&` would otherwise cut the piece in two.
+    command = re.sub(r"\d*[<>]&\d*-?|&>>?", " ", command)
     for piece in re.split(r"[;&|()`\n]|\$\(", command):
         try:
             words = shlex.split(piece)
         except ValueError:
             words = piece.split()
-        while words and re.fullmatch(r"\w+=.*", words[0]):
-            words.pop(0)  # VAR=value before the command
+        words = command_words(words)
         if not words:
             continue
-        if any(pathlib.PurePath(word).name in OWN_SCRIPTS for word in words):
-            return True
         name = pathlib.PurePath(words[0]).name
-        if name == "gh":
+        if name == "gh" or name in OWN_SCRIPTS:
             return True
+        if name in SHELLS | {"source", "."}:
+            given = words[1:]
+            while given and given[0].startswith("-"):
+                if name in SHELLS and not given[0].startswith("--") and "c" in given[0]:
+                    if touches(" ".join(given[1:2])):
+                        return True
+                given = given[1:]
+            if given and pathlib.PurePath(given[0]).name in OWN_SCRIPTS:
+                return True
+            continue
         if name != "git":
             continue
         rest = words[1:]
@@ -118,7 +193,10 @@ def touches(command):
             rest = rest[2:] if rest[0] in GIT_OPTIONS_WITH_A_VALUE else rest[1:]
         if not rest:
             continue  # `git --version` and the like
-        if rest[0] not in GIT_READS and not GIT_READS_WHEN.get(rest[0], lambda given: False)(rest[1:]):
+        if rest[0] in GIT_READS:
+            if any(word.startswith("--output") for word in rest[1:]):
+                return True  # writes its result to a file
+        elif not GIT_READS_WHEN.get(rest[0], lambda given: False)(rest[1:]):
             return True
     return False
 

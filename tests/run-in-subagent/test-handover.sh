@@ -53,8 +53,8 @@ done
 # shellcheck disable=SC2016  # the backquotes are the skill's own Markdown
 check 'the runner does not merge, or build, for a request the user did not type' \
   grep -qF 'give polish-pr `--no-land`, take land-pr up to its gate and stop there, and stop validate at its bless' "$runner"
-check 'a bare slash command is not proof that the user typed it' \
-  grep -qF 'A directive that is nothing but a slash command proves nothing by itself' "$ROOT/skills/land-pr/SKILL.md"
+check 'a bare slash command counts as typed only with no peer or plan behind it' \
+  grep -qF 'nothing but the slash command and nothing above it shows a peer or a plan behind it' "$ROOT/skills/land-pr/SKILL.md"
 # shellcheck disable=SC2016
 check 'a peer or a plan behind the request is checked first' grep -qF 'Check `no` first' "$ROOT/skills/land-pr/SKILL.md"
 check 'the fork passes a report it is given on whole' \

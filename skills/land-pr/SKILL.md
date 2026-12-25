@@ -32,7 +32,7 @@ Peers: <each session from ListAgents that works on this project, by name, or "no
 Work from: <the path of the checkout this session is in>
 ```
 
-- **Typed by the user** decides whether the run may merge, and for `validate` whether it may continue into planning or building. Check `no` first: write it when the conversation above shows that a peer session's message or Claude's own plan led to this directive, whatever the directive looks like. Write `yes` only when the conversation above shows the user asking for it in their own message, or shows the user's own `/subtask` line with this directive as its arguments (a `<command-name>/subtask</command-name>` block). Write `unknown` in every other case. A directive that is nothing but a slash command proves nothing by itself, because Claude can start a fork with one too.
+- **Typed by the user** decides whether the run may merge, and for `validate` whether it may continue into planning or building. Check `no` first: write it when the conversation above shows that a peer session's message or Claude's own plan led to this directive (the turn just above started this fork, for instance), whatever the directive looks like. Write `yes` when the conversation above shows the user asking for it in their own message. Write `yes` too when your directive is nothing but the slash command and nothing above it shows a peer or a plan behind it: `/subtask` passes the user's line on as the directive and leaves no other trace of it in the conversation. Write `unknown` in every other case.
 - **Constraints** is for limits of any kind: what not to merge, what not to touch, or where to stop.
 - **Peers** is there because a background subagent does not have `ListAgents`, and step 7 needs the names.
 

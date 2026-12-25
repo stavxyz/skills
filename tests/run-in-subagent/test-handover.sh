@@ -62,8 +62,10 @@ check 'a peer asking, with no word from the user after it, does not merge' \
   grep -qF 'One is a peer session'"'"'s message asking for this run with no message of the user'"'"'s about it afterwards' "$ROOT/skills/land-pr/SKILL.md"
 check 'a peer that only mentions the PR does not stop a typed slash command from merging' \
   grep -qF 'A peer that mentions the PR in passing ("142 is green", "take 142 first") has not asked for it, and leaves a bare slash command a `yes`' "$ROOT/skills/land-pr/SKILL.md"
-check 'a run that goes further than the user asked is not typed by them' \
-  grep -qF 'If the first line goes further than the user'"'"'s message (another PR, or a landing where they asked for a polish), write `no`' "$ROOT/skills/land-pr/SKILL.md"
+check 'an earlier message that asks for less neither authorizes the run nor makes a typed command untyped' \
+  grep -qF 'is not a request for this run. It is not a sign of `no` either: go by the bullets below as if it were not there' "$ROOT/skills/land-pr/SKILL.md"
+check 'a typed command lifts an earlier limit on the same step, and no other' \
+  grep -qF 'leave out a limit that the command itself plainly lifts' "$ROOT/skills/land-pr/SKILL.md"
 check 'an offer, a plan that waits, or a report naming the command as the next step is not a sign of no' \
   grep -qF 'and for a report or tool result that gives the command as the user'"'"'s next step' "$ROOT/skills/land-pr/SKILL.md"
 check 'the README says a /subtask line does not take up a peer'"'"'s request' \

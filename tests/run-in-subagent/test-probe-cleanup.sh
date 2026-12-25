@@ -17,7 +17,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 box=$(mktemp -d) || exit 1
 trap 'rm -rf "$box"' EXIT
 mkdir "$box/bin" || exit 1
-export CALLS="$box/calls" START_FAILS_AT="" START_UNREADABLE_AT="" START_TAKES="" RM_REFUSES="" RM_TAKES="" READER="exit 0"
+export CALLS="$box/calls" START_FAILS_AT="" START_UNREADABLE_AT="" START_TAKES="" START_DIES="" RM_REFUSES="" RM_TAKES="" READER="exit 0"
 fails=0
 
 cat > "$box/bin/claude" <<'STUB'
@@ -27,7 +27,8 @@ case "$1" in
     n=$(($(grep -c '^start' "$CALLS" 2>/dev/null) + 1))
     echo "start $n" >> "$CALLS"
     echo "args $*" >> "$CALLS"
-    [ -z "$START_TAKES" ] || sleep "$START_TAKES"
+    # exec, so that a signal sent to the group ends this stand-in as it would end claude.
+    [ -z "$START_TAKES" ] || { [ -z "$START_DIES" ] || exec sleep "$START_TAKES"; sleep "$START_TAKES"; }
     [ "$n" != "$START_FAILS_AT" ] || { echo 'Workspace not trusted.'; exit 1; }
     [ "$n" != "$START_UNREADABLE_AT" ] || { echo "Started background session aaaaaaa$n"; exit 0; }
     echo "backgrounded · aaaaaaa$n · name" ;;
@@ -102,8 +103,8 @@ wait "$running"
 expect 'a run that is stopped exits 143' 143 $?
 expect 'a run that is stopped removes its session' 'stop aaaaaaa1 rm aaaaaaa1' "$(removed)"
 sleep 0.2
-kill -0 "$(cat "$CALLS.reader")" 2>/dev/null
-expect 'a run that is stopped stops its reader' 1 $?
+[ -s "$CALLS.reader" ] && ! kill -0 "$(cat "$CALLS.reader")" 2>/dev/null
+expect 'a run that is stopped stops the reader it started' 0 $?
 
 # A shell without job control starts a background command with INT ignored,
 # and bash cannot trap a signal it inherited as ignored. perl restores it.
@@ -129,11 +130,43 @@ expect 'a run stopped while a session is starting exits 143' 143 $?
 expect 'and removes that session, and starts no other' 'stop aaaaaaa1 rm aaaaaaa1' "$(removed)"
 
 : > "$CALLS"
+START_TAKES=1 PATH="$box/bin:$PATH" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash "$HERE/probe-handover-live.sh" land-pr validate > "$box/out" 2>&1 &
+running=$!
+seen '^start 1'
+kill -INT "$running"
+wait "$running"
+expect 'a run interrupted while a session is starting exits 130' 130 $?
+expect 'and removes that session, and starts no other' 'stop aaaaaaa1 rm aaaaaaa1' "$(removed)"
+
+: > "$CALLS"
+START_TAKES=1 PATH="$box/bin:$PATH" bash "$HERE/probe-handover-live.sh" land-pr validate > "$box/out" 2>&1 &
+running=$!
+seen '^start 1'
+kill -HUP "$running"
+wait "$running"
+expect 'a run hung up on while a session is starting exits 129' 129 $?
+expect 'and removes that session, and starts no other' 'stop aaaaaaa1 rm aaaaaaa1' "$(removed)"
+
+# A Ctrl-C at a terminal goes to the whole process group, so `claude --bg`
+# dies with it and prints no id. perl gives the probe a group of its own.
+: > "$CALLS"
+START_TAKES=5 START_DIES=1 PATH="$box/bin:$PATH" perl -e 'setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec @ARGV' bash "$HERE/probe-handover-live.sh" land-pr validate > "$box/out" 2>&1 &
+running=$!
+seen '^start 1'
+sleep 0.3
+kill -INT -- "-$running"
+wait "$running"
+expect 'a Ctrl-C that also ends the session being started exits 130' 130 $?
+expect_in 'and says that the session may be running' 'a session named handover-probe-land-pr may be running' "$(cat "$box/out")"
+expect 'and starts no other' 1 "$(starts)"
+
+: > "$CALLS"
 RM_TAKES=1 PATH="$box/bin:$PATH" bash "$HERE/probe-handover-live.sh" land-pr validate > "$box/out" 2>&1 &
 running=$!
 seen '^rm aaaaaaa1'
 kill -TERM "$running"
 wait "$running"
+expect 'a signal during the removal leaves the exit status the reader'"'"'s' 0 $?
 expect 'a signal during the removal does not end it early' 'stop aaaaaaa1 rm aaaaaaa1 stop aaaaaaa2 rm aaaaaaa2' "$(removed)"
 
 if [ "$fails" -gt 0 ]; then

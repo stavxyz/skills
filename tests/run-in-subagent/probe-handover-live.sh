@@ -18,20 +18,25 @@
 #                        75-second background command, whose results must reach
 #                        the main conversation
 #             land-pr, polish-pr, validate
-#                        that skill hands over before it runs gh or changes
-#                        anything with git, with every field of the handover
-#                        filled in. Each gets a target that does not exist, so
+#                        that skill hands over before it runs gh, one of its
+#                        own scripts, or a git command that is not read-only,
+#                        with every field of the handover filled in. Each gets a target that does not exist, so
 #                        it has nothing to change once it is running
 #             (default: all four; a case may be named once)
 #
 # It costs model usage, about two minutes, and writes nothing to a repository.
 # Run it from a trusted folder, after changing the handover text and after a
 # Claude Code update. It starts background sessions named handover-probe-CASE,
-# and stops and removes them when it ends, however it ends. Their conversations
-# stay on disk: `claude --resume` lists them.
+# and stops and removes them when it ends, whether it finishes, fails, or is
+# stopped by HUP, INT, or TERM. The one exception is a session whose start was
+# itself cut short, by a Ctrl-C that reached `claude --bg` too or by a start
+# line this script cannot read: it has no id to remove, so the script names the
+# session and says how to find it. Their conversations stay on disk:
+# `claude --resume` lists them.
 #
 # Exit: 0 every case passed, 1 one did not, 3 usage or a session that would not
-# start, 130 or 143 stopped by INT or TERM (the sessions are removed first).
+# start, 129, 130, or 143 stopped by HUP, INT, or TERM (the sessions whose ids
+# it has are removed first).
 
 set -uo pipefail
 
@@ -72,7 +77,7 @@ reader=
 # shellcheck disable=SC2329  # the traps below invoke it
 clean_up() {
   # A second signal must not end the loop below with sessions still running.
-  trap '' INT TERM
+  trap '' HUP INT TERM
   trap - EXIT
   [ -z "$reader" ] || kill "$reader" 2>/dev/null
   local id said
@@ -87,8 +92,12 @@ trap clean_up EXIT
 # as `claude --bg` returns, which is before its id is in `ids`, and a session
 # that clean_up does not know about would be left running.
 stopped=
+trap 'stopped=129' HUP
 trap 'stopped=130' INT
 trap 'stopped=143' TERM
+may_be_running() {
+  printf 'a session named handover-probe-%s may be running, and this script does not have its id: look for it with claude agents --json, and remove it with claude stop and claude rm\n' "$1" >&2
+}
 
 for c in "${cases[@]}"; do
   out=$(claude --bg --name "handover-probe-$c" ${model[@]+"${model[@]}"} --plugin-dir "$plugin" \
@@ -98,15 +107,19 @@ for c in "${cases[@]}"; do
   if [ -z "$id" ]; then
     printf 'could not start the %s session: %s\n' "$c" "$out" >&2
     # Exit 0 without the line this script reads means Claude Code's wording
-    # changed, and the session is probably there.
-    [ "$started" -ne 0 ] || printf 'claude exited 0, so a session named handover-probe-%s may be running, and this script does not have its id: look for it with claude agents --json, and remove it with claude stop and claude rm\n' "$c" >&2
-    exit 3
+    # changed, and the session is probably there. A Ctrl-C at a terminal goes
+    # to `claude --bg` as well, which may have made the session before it died.
+    if [ "$started" -eq 0 ] || [ -n "$stopped" ]; then may_be_running "$c"; fi
+    exit "${stopped:-3}"
   fi
   ids+=("$id")
   [ -z "$stopped" ] || exit "$stopped"
 done
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# One that arrived after the loop's last look and before the three lines above.
+[ -z "$stopped" ] || exit "$stopped"
 
 args=()
 for i in "${!cases[@]}"; do args+=("${cases[$i]}=${ids[$i]}"); done

@@ -5,8 +5,10 @@ Used by probe-handover-live.sh. Usage: read-handover.py --plugin DIR [--wait SEC
 
 For each session it waits, for up to four minutes unless --wait says otherwise, until the fork has handed
 over to a subagent that ran the named skill. For the three skill cases the
-fork must not have run gh, or a git command that changes anything, before the
-handover, and the handover must carry every field. For the `reviewers` case
+fork must not have run gh, one of the skills' own scripts, or any git command
+that is not on a short list of read-only ones, before the handover, whether or
+not the command succeeded, and the handover must carry every field with
+something in it. For the `reviewers` case
 the subagent's two subagents and its report must be there too. A failure that
 waiting cannot mend ends that case at once. Exit 0 when every case passed, 1
 otherwise.
@@ -17,6 +19,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import sys
 import time
 
@@ -30,9 +33,19 @@ SKILLS = {
     "validate": "stavxyz:validate",
 }
 FIELDS = ("Directive, word for word:", "Typed by the user:", "Constraints:", "Peers:", "Work from:")
-# What a fork must leave to the subagent: reading the PR, and anything that
-# moves a branch. `git rev-parse` and `git status` change nothing.
-TOUCHES = re.compile(r"(^|[\s;&|(])(gh|git\s+(-C\s+\S+\s+)?(fetch|pull|rebase|push|merge|commit|checkout|switch|reset|stash))\s")
+# What a fork may run before it hands over: git commands that only read. gh,
+# the skills' own first steps, and every other git command are the subagent's.
+GIT_READS = {"rev-parse", "status", "log", "show", "diff", "ls-files", "merge-base", "rev-list", "describe", "cat-file"}
+# A subcommand that can also write, with the test its arguments must pass to count as a read.
+GIT_READS_WHEN = {
+    "branch": lambda given: set(given) <= {"--show-current", "--list", "-a", "-r", "-v", "-vv"},
+    "stash": lambda given: given[:1] == ["list"],
+    "worktree": lambda given: given[:1] == ["list"],
+    "remote": lambda given: given[:1] in ([], ["-v"], ["get-url"], ["show"]),
+    "config": lambda given: bool({"--get", "--get-all", "--list", "-l"} & set(given)),
+}
+GIT_OPTIONS_WITH_A_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+OWN_SCRIPTS = {"merge-gate.sh", "resolve-pr-remotes.sh", "wait-for-pr-checks.sh", "check-currency.sh"}
 
 
 class Final(str):
@@ -57,7 +70,10 @@ def parts(path):
 
 
 def tool_calls(path):
-    """(tool name, input) for each call in order, leaving out a call whose result was an error."""
+    """(tool name, input) for each call in order. A Skill call whose result was an error is left out.
+
+    Every other failed call stays: a `gh pr view` that exited 1 was still run.
+    """
     failed = {
         part.get("tool_use_id")
         for _, part in parts(path)
@@ -66,12 +82,45 @@ def tool_calls(path):
     return [
         (part.get("name"), part.get("input") or {})
         for _, part in parts(path)
-        if part.get("type") == "tool_use" and part.get("id") not in failed
+        if part.get("type") == "tool_use" and not (part.get("name") == "Skill" and part.get("id") in failed)
     ]
 
 
 def skills_used(path):
     return [call.get("skill") for name, call in tool_calls(path) if name == "Skill"]
+
+
+def touches(command):
+    """Whether a shell command runs gh, one of the skills' scripts, or a git command that is not read-only.
+
+    The command is cut at every separator, quoted or not, so text that only
+    mentions one of these after a separator counts too: a false alarm is
+    cheaper here than a miss.
+    """
+    for piece in re.split(r"[;&|()`\n]|\$\(", command):
+        try:
+            words = shlex.split(piece)
+        except ValueError:
+            words = piece.split()
+        while words and re.fullmatch(r"\w+=.*", words[0]):
+            words.pop(0)  # VAR=value before the command
+        if not words:
+            continue
+        if any(pathlib.PurePath(word).name in OWN_SCRIPTS for word in words):
+            return True
+        name = pathlib.PurePath(words[0]).name
+        if name == "gh":
+            return True
+        if name != "git":
+            continue
+        rest = words[1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[2:] if rest[0] in GIT_OPTIONS_WITH_A_VALUE else rest[1:]
+        if not rest:
+            continue  # `git --version` and the like
+        if rest[0] not in GIT_READS and not GIT_READS_WHEN.get(rest[0], lambda given: False)(rest[1:]):
+            return True
+    return False
 
 
 def text_of(path, kind):
@@ -88,7 +137,7 @@ def handover_problem(case, calls):
             first = args.splitlines()[0].strip() if args.strip() else ""
             if not first.startswith(SKILLS[case] + " "):
                 return Final(f"the handover's first line is {first!r}, not {SKILLS[case]} and its arguments")
-            absent = [field for field in FIELDS if field not in args]
+            absent = [field for field in FIELDS if not re.search(rf"^{re.escape(field)}[ \t]*\S", args, re.M)]
             if absent:
                 return Final(f"the handover lacks {', '.join(absent)}")
             if not any(
@@ -99,7 +148,7 @@ def handover_problem(case, calls):
             if not re.search(r"^Typed by the user: yes\b", args, re.M):
                 return Final("the handover does not say the user typed the request")
             return None
-        if name == "Bash" and TOUCHES.search(" " + (call.get("command") or "") + " "):
+        if name == "Bash" and touches(call.get("command") or ""):
             return Final(f"the fork ran this before handing over: {call.get('command')}")
     return "the fork has not invoked stavxyz:run-in-subagent"
 
@@ -123,7 +172,11 @@ def problem_with(case, session, plugin):
     forks = {key: path for key, (meta, path) in agents.items() if meta.get("isFork")}
     if not forks:
         return "no worker fork was started"
-    if any(meta.get("parentAgentId") in forks and not path_is_runner(path) for meta, path in agents.values()):
+    for meta, path in agents.values():
+        if meta.get("parentAgentId") not in forks or path_is_runner(path):
+            continue
+        if not text_of(path, "user").strip():
+            return "a subagent of the fork has no first message yet"
         return Final("the fork dispatched a subagent itself")
     if case == "reviewers":
         if not any(RUNNER in skills_used(path) for path in forks.values()):
@@ -136,9 +189,11 @@ def problem_with(case, session, plugin):
     if not runners:
         return "no subagent was started for the skill"
     # The whole line: the handover's own `Work from:` names the same checkout.
-    came_from = f"Base directory for this skill: {plugin}/skills/run-in-subagent\n"
-    if not any(came_from in text_of(path, "user") + "\n" for path in runners.values()):
-        return Final(f"the runner did not come from {plugin}")
+    # Either spelling of the folder, because which one Claude Code prints for a
+    # plugin reached through a symlink is not known.
+    came_from = {f"Base directory for this skill: {folder}/skills/run-in-subagent\n" for folder in plugin}
+    if not any(line in text_of(path, "user") + "\n" for line in came_from for path in runners.values()):
+        return Final(f"the runner did not come from {' or '.join(sorted(map(str, plugin)))}")
     if not any(SKILLS[case] in skills_used(path) for path in runners.values()):
         return f"the subagent did not run {SKILLS[case]}"
     if case != "reviewers":
@@ -161,8 +216,10 @@ def main():
     parser.add_argument("--wait", type=float, default=240, metavar="SECONDS")
     parser.add_argument("sessions", nargs="+", metavar="CASE=SESSION")
     args = parser.parse_args()
+    if not all("=" in pair for pair in args.sessions):
+        parser.error("each session is given as CASE=SESSION")
     waiting = dict(pair.split("=", 1) for pair in args.sessions)
-    plugin = args.plugin.resolve()
+    plugin = {args.plugin.absolute(), args.plugin.resolve()}
     failed = {}
     missing = {}
     deadline = time.monotonic() + args.wait

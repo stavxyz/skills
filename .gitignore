@@ -6,3 +6,6 @@
 
 # Nested git worktrees (live checkouts; never plugin content)
 .claude/worktrees/
+
+# Python bytecode, left when a test imports read-handover.py
+__pycache__/

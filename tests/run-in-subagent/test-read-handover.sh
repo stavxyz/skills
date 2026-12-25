@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# test-read-handover.sh: read-handover.py passes a session whose fork handed
+# over properly, and fails one that only looks like it.
+#
+# Offline: the transcripts are written here, in the layout Claude Code 2.1.358
+# uses under its config directory, and the reader is pointed at them with
+# CLAUDE_CONFIG_DIR. It cannot show that Claude Code still writes that layout;
+# probe-handover-live.sh does, against real sessions.
+#
+# Usage: tests/run-in-subagent/test-read-handover.sh
+# Exit:  0 all pass, 1 otherwise.
+
+set -uo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+box=$(mktemp -d) || exit 1
+trap 'rm -rf "$box"' EXIT
+box=$(cd "$box" && pwd -P)
+plugin="$box/checkout"
+mkdir -p "$plugin" || exit 1
+fails=0
+
+# write <session> [key=value...]: one session's transcripts. The defaults are
+# a land-pr handover with nothing wrong.
+write() {
+  python3 - "$box" "$plugin" "$@" <<'PY'
+import json, pathlib, sys
+
+box, plugin, session = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+o = {
+    "case": "land-pr",
+    "base": plugin,                  # where the runner's skill was loaded from
+    "fields": "all",                 # or "none"
+    "typed": "yes",
+    "before": "git -C /x rev-parse --show-toplevel",  # what the fork ran first
+    "runner_error": "no",            # the runner's Skill call failed
+    "stray": "no",                   # the fork dispatched a subagent of its own
+    "meta": "whole",                 # or "half": the runner's meta file is cut short
+    "report": "PROBE RESULT: ALPHA BETA CHECKS-GREEN",
+}
+o.update(pair.split("=", 1) for pair in sys.argv[4:])
+skill = {"land-pr": "stavxyz:land-pr", "polish-pr": "stavxyz:polish-pr", "validate": "stavxyz:validate",
+         "reviewers": "handover-probe:dispatch-and-wait"}[o["case"]]
+first = skill if o["case"] == "reviewers" else f"{skill} 142 --repo o/r"
+handover = first
+if o["fields"] == "all" and o["case"] != "reviewers":
+    handover += (f"\nDirective, word for word: /{first}\nTyped by the user: {o['typed']}\n"
+                 f"Constraints: none\nPeers: none\nWork from: {plugin}")
+
+def say(kind, *parts):
+    return json.dumps({"type": kind, "message": {"content": list(parts)}})
+def text(t): return {"type": "text", "text": t}
+def call(i, name, **given): return {"type": "tool_use", "id": i, "name": name, "input": given}
+def result(i, error=False): return {"type": "tool_result", "tool_use_id": i, "is_error": error, "content": "x"}
+
+home = box / "projects" / "some-project"
+agents = home / session / "subagents"
+agents.mkdir(parents=True)
+(home / f"{session}.jsonl").write_text(say("user", text(f"<task-notification>{o['report']}</task-notification>")) + "\n")
+def agent(key, meta, lines, whole=True):
+    described = json.dumps(meta)
+    (agents / f"agent-{key}.meta.json").write_text(described if whole else described[: len(described) // 2])
+    (agents / f"agent-{key}.jsonl").write_text("\n".join(lines) + "\n" + '{"type": "assist')  # a half-written last line
+agent("fork1", {"isFork": True}, [
+    say("user", text("<fork-boilerplate>Do NOT spawn subagents with the Agent tool</fork-boilerplate>")),
+    say("assistant", call("b1", "Bash", command=o["before"])),
+    say("user", result("b1")),
+    say("assistant", call("s1", "Skill", skill="stavxyz:run-in-subagent", args=handover)),
+    say("user", result("s1")),
+])
+agent("run1", {"parentAgentId": "fork1"}, [
+    say("user", text(f"Base directory for this skill: {o['base']}/skills/run-in-subagent\n\n"
+                     f"You are an ordinary subagent, not a worker fork.\n<handover>\n{handover}\n</handover>")),
+    say("assistant", call("s2", "Skill", skill=skill, args="142")),
+    say("user", result("s2", o["runner_error"] == "yes")),
+], o["meta"] == "whole")
+if o["case"] == "reviewers":
+    for key in ("rev1", "rev2"):
+        agent(key, {"parentAgentId": "run1"}, [say("user", text("Reply with one word."))])
+if o["stray"] == "yes":
+    agent("stray1", {"parentAgentId": "fork1"}, [say("user", text("Review this diff."))])
+PY
+}
+
+read_it() { # read_it <case> <session>: the reader's output, and its exit status in $status
+  got=$(CLAUDE_CONFIG_DIR="$box" python3 "$HERE/read-handover.py" --plugin "$plugin" --wait 0 "$1=$2" 2>&1)
+  status=$?
+}
+passes() { # passes <label> <case> <session>
+  read_it "$2" "$3"
+  if [ "$status" -eq 0 ] && [ "$got" = "ok: $2 (session $3)" ]; then printf 'ok: %s\n' "$1"
+  else printf 'FAIL: %s\n  got (exit %s): %s\n' "$1" "$status" "$got"; fails=$((fails + 1)); fi
+}
+refuses() { # refuses <label> <case> <session> <text the reason must hold>
+  read_it "$2" "$3"
+  case "$got" in
+    "FAIL: $2 (session $3): "*"$4"*) [ "$status" -eq 1 ] ;;
+    *) false ;;
+  esac && { printf 'ok: %s\n' "$1"; return; }
+  printf 'FAIL: %s\n  wanted (exit 1): FAIL: ... %s\n  got (exit %s): %s\n' "$1" "$4" "$status" "$got"; fails=$((fails + 1))
+}
+
+write good1
+passes 'a fork that only looked around, then handed over with every field' land-pr good1
+write good2 case=polish-pr
+passes 'the same for polish-pr' polish-pr good2
+write good3 case=validate
+passes 'the same for validate' validate good3
+write good4 case=reviewers
+passes 'a runner that dispatched two reviewers and whose report reached the main conversation' reviewers good4
+
+write cache1 "base=$box/cache/stavxyz/0.3.12"
+refuses 'a runner loaded from another copy, though the handover names this checkout' land-pr cache1 'the runner did not come from'
+write cache2 "base=$plugin-old"
+refuses 'a runner loaded from a folder whose path only starts the same' land-pr cache2 'the runner did not come from'
+write bare1 fields=none
+refuses 'a handover without its fields' land-pr bare1 'the handover lacks Directive, word for word:, Typed by the user:, Constraints:, Peers:, Work from:'
+write other1 case=validate
+refuses 'a handover that names another skill' land-pr other1 "the handover's first line is"
+write typed1 typed=unknown
+refuses 'a handover that does not say the user typed the request' land-pr typed1 'does not say the user typed the request'
+write gh1 'before=gh pr view 142 --json state'
+refuses 'a fork that read the PR before handing over' land-pr gh1 'the fork ran this before handing over: gh pr view 142'
+write git1 'before=cd /x && git -C /x rebase origin/main'
+refuses 'a fork that rebased before handing over' land-pr git1 'the fork ran this before handing over'
+write err1 runner_error=yes
+refuses 'a runner whose Skill call failed' land-pr err1 'the subagent did not run stavxyz:land-pr'
+write stray1 stray=yes
+refuses 'a fork that dispatched a subagent of its own' land-pr stray1 'the fork dispatched a subagent itself'
+write half1 meta=half
+refuses 'a runner whose meta file is half written is not there yet, and nothing crashes' land-pr half1 'no subagent was started for the skill'
+write late1 case=reviewers 'report=still waiting'
+refuses 'a report that has not arrived' reviewers late1 'the report has not reached the main conversation'
+refuses 'a session with no transcript' land-pr nosuch1 '0 transcripts found for the session'
+
+if [ "$fails" -gt 0 ]; then
+  printf '%d failed\n' "$fails"
+  exit 1
+fi
+printf 'ALL PASS\n'

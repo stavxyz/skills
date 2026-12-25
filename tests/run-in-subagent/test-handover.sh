@@ -64,8 +64,10 @@ check 'a peer that only mentions the PR does not stop a typed slash command from
   grep -qF 'A peer that mentions the PR in passing ("142 is green", "take 142 first") has not asked for it, and leaves a bare slash command a `yes`' "$ROOT/skills/land-pr/SKILL.md"
 check 'an earlier message that asks for less neither authorizes the run nor makes a typed command untyped' \
   grep -qF 'is not a request for this run. It is not a sign of `no` either: go by the bullets below as if it were not there' "$ROOT/skills/land-pr/SKILL.md"
-check 'a typed command lifts an earlier limit on the same step, and no other' \
-  grep -qF 'leave out a limit that the command itself plainly lifts' "$ROOT/skills/land-pr/SKILL.md"
+check 'only a later request of the user'"'"'s lifts a limit' \
+  grep -qF 'Leave out a limit only when the field above is `yes`, the user'"'"'s request for this run came after the limit, and that request plainly lifts it' "$ROOT/skills/land-pr/SKILL.md"
+check 'a directive Claude wrote lifts no limit' \
+  grep -qF 'If an Agent call started this fork, the directive is Claude'"'"'s and lifts nothing' "$ROOT/skills/land-pr/SKILL.md"
 check 'an offer, a plan that waits, or a report naming the command as the next step is not a sign of no' \
   grep -qF 'and for a report or tool result that gives the command as the user'"'"'s next step' "$ROOT/skills/land-pr/SKILL.md"
 check 'the README says a /subtask line does not take up a peer'"'"'s request' \

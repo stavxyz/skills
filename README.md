@@ -48,7 +48,7 @@ Validates a **spec or plan** markdown file against the current `HEAD` of its git
   ```
 
   — it asserts that symbol is unique in the file and sits on a cited line, and reports the line it is really on when it does not. Uniqueness is measured rather than approximated by a minimum anchor length: `return None` is eleven characters and identifies nothing. Only that one verdict produces a correction validate can apply as an edit; the rest are marked `[manual]` and surfaced to you instead. A citation it *proves* wrong blocks a clean bless; one it merely can't resolve — an ambiguous bare filename, say — is reported without gating, unless you pass `--strict`, which promotes every unresolvable citation to a blocker. To make that the default everywhere, set `CHECK_CITATIONS_STRICT=1` in `~/.claude/settings.json` under `env`; `--no-strict` opts a single run back out. Note what that implies: every unanchored citation then gates, so documents written before anchors existed will not clean-bless until they are anchored. Anchors are opt-in, so it can be turned on against existing documents without a mass rewrite; an unanchored citation is `unverifiable`, not a finding, and path resolution, ambiguity, and past-end-of-file are checked either way.
-- **fact-check** — a `general-purpose` subagent verifying claims the spec makes about existing code (paths, symbols, behavior) against the real codebase.
+- **fact-check**: a `general-purpose` subagent verifying claims the spec makes about existing code (paths, symbols, behavior) against the real codebase, and what it claims or leaves unsaid about external systems. Product behavior is checked against documentation or a probe; the state of your own account, database, or deployment (ids, rows, tier, credential reach) only against a read-only probe, and for each external system the reviewer asks five fixed questions the spec may not have answered (is a write visible to the read that checks it, what real identifiers look like, credential reach, propagation delay, plan or tier).
 - **solid-hygiene** — a `general-purpose` subagent auditing the design direction for SOLID/hygiene problems, flagging anything **net-negative** (a change that would make the codebase worse). If you choose to address a net-negative, the SOLID reviewer is re-dispatched against your redesign and the run blocks if the concern survives — the one place validate re-runs a reviewer rather than checking that an edit happened.
 
 The two subagents are dispatched in parallel using the bespoke reviewer prompts shipped alongside the skill. All three sources emit the same finding format, so they are parsed, deduped, and applied by one code path — and where the citation check and a reviewer disagree about a line number, the measured one wins.
@@ -169,7 +169,8 @@ Installed this way they are **user skills**, which are not namespaced — so you
 │   └── run-in-subagent/
 │       └── SKILL.md
 └── tests/                 # dev-only, not part of the installed plugin
-    ├── validate/          # automated tests for check-citations.py and check-currency.sh, and probe-currency-live.sh,
+    ├── validate/          # automated tests for check-citations.py and check-currency.sh; test-reviewer-template.sh,
+    │                      #   which pins the fact-check reviewer's external-system rules; and probe-currency-live.sh,
     │                      #   which runs check-currency.sh against the real remote (run it after changing the script,
     │                      #   and with --script <installed copy> after a plugin update)
     │                      #   and probe-currency-states.sh, a table of about forty checkout states with the verdict

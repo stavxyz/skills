@@ -451,6 +451,8 @@ For each finding to apply (after gating resolutions), apply this loop:
 
    - **Mechanical drift** (path moved, line range stale, function renamed): replace verbatim with the verified reality from the finding's `reality` field. No annotation needed.
 
+   - **External-system findings** (a `fact-check` finding whose `suggested_correction` holds an `UNVERIFIED:` annotation, or one from the reviewer's rule 6, which states something the spec left unsaid about an external system): `old_string` = the `claim` text, `new_string` = the **`suggested_correction` verbatim**. For these the correction is the claim's own sentence with the annotation or the missing statement added, and `reality` is the evidence for it, not replacement text.
+
    - **`source: citations` findings** that reach this point (i.e. survived the step-2 guard, so their correction carries no `[manual] ` marker): `old_string` = the `claim` text, `new_string` = the **`suggested_correction` verbatim**. No annotation.
 
      **Not the `reality` field** — do not route these through the mechanical-drift bullet above. For a citation finding `reality` is prose explaining the drift (`` `usr/bin/env` is at `resolve-pr-remotes.sh:1`, not at 2. ``) while `suggested_correction` is the replacement citation (`` `resolve-pr-remotes.sh:1` (`usr/bin/env`) ``). Using `reality` here would write that sentence over the citation — the exact failure the `[manual]` marker exists to prevent, on the one verdict that both auto-applies and permits a clean bless.

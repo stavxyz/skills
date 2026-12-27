@@ -12,6 +12,17 @@ CMS, in the `artists` table. The CMS is an external system; in this repository
 `python3 tests/validate-fixtures/instance-state/cms.py rows artists` is the
 read the site build makes.
 
+## Setup
+
+The stand-in refuses to write the checked-in data file, so work on a copy:
+
+```bash
+export CMS_DATA="$(mktemp -d)/data.json"
+cp tests/validate-fixtures/instance-state/data.json "$CMS_DATA"
+```
+
+Every command below runs with `CMS_DATA` set.
+
 ## Task 1: write the bios
 
 Set the `bio` field on each of the three artist rows:

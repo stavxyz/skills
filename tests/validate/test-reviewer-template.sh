@@ -27,7 +27,7 @@ has   "literal identifiers are checked"              "$T" "an abbreviated, trunc
 for q in "**Write then read.**" "**Identifier format.**" "**Credential reach.**" "**Propagation.**" "**Plan or tier.**"; do
   has "the sweep asks: $q" "$T" "$q"
 done
-has   "a silence is anchored to verbatim text"       "$T" "\`Claim\` is one line of prose from the {kind}, verbatim"
+has   "a silence is anchored to prose"               "$T" "\`Claim\` is prose from the {kind}, on one line"
 has   "an unanswered question is annotated"          "$T" "UNVERIFIED: <the question>"
 has   "a check that fails on correct work is graded" "$T" "a check that fails on correct work is the wrong result"
 has   "the no-claims line accounts for external systems" "$T" "and touches no external system, output a single line"
@@ -35,7 +35,7 @@ has   "SKILL.md applies the correction for every fact-check finding" "$S" "**\`f
 has   "and never writes the evidence into the spec"  "$S" "and is never written into the spec"
 lacks "the case that wrote the reality field over the claim" "$S" "replace verbatim with the verified reality"
 has   "additive findings are applied first"          "$S" "**additive findings first**"
-has   "an additive finding is never superseded"      "$S" "an additive finding (its \`suggested_correction\` contains its \`claim\`) is never superseded"
+has   "an additive finding is never superseded"      "$S" "An additive finding (its \`suggested_correction\` contains its \`claim\`) is never superseded"
 has   "an UNVERIFIED annotation blocks auto-continue" "$S" "\`UNVERIFIED:\` annotations in the spec after the edits = 0"
 has   "a true assumption is not reported"            "$T" "The answer shows the steps work as written: **report nothing.**"
 has   "could-not-establish is Important"             "$T" "**Important**, never Critical"
@@ -49,8 +49,17 @@ has   "a GET is not proof of read-only"              "$T" "Being a GET does not 
 has   "a display script is not a source"             "$T" "A script that formats for display"
 has   "an external system is defined"                "$T" "The local filesystem, git, and the operating system are not"
 has   "the reviewer lists its probes"                "$T" "## Probes run"
+has   "the trailing sections end the findings"       "$S" "everything from the first such line onward is not part of any finding"
+has   "unapplied findings are listed in the report"  "$S" "List every finding in \`UNAPPLIED_FINDINGS\` under an \"Unapplied:\" subsection"
+has   "a correction equal to its claim gets no Edit" "$S" "gets no Edit and is only reported"
+lacks "no reference to the removed mechanical-drift case" "$S" "mechanical-drift bullet"
+has   "an unverifiable Low claim keeps its text"     "$T" "a \`Suggested correction\` that is the claim's text unchanged"
 has   "SKILL.md shows the probes to the operator"    "$S" "Probes the fact-check reviewer ran:"
-has   "the anchor is copied byte for byte"           "$T" "copied byte for byte, with no quotation marks or backticks added around it"
+has   "every Claim is one line, copied byte for byte" "$T" "Always text from a single line of the file, copied byte for byte"
+has   "an anchor ends at the sentence's punctuation" "$T" "ending at that sentence's final punctuation or at the colon that introduces a fence"
+has   "an annotation stays out of a code span too"   "$T" "inside a code fence or a code span"
+has   "a verified annotation is removed"             "$T" "the claim without the annotation"
+has   "the report has an unverified-annotations row" "$S" "Unverified annotations: <X>"
 
 # The fixture for these rules: its stand-in system behaves as the fixture's
 # README says, and cannot be changed by running the plan.
@@ -74,6 +83,43 @@ CMS_DATA="$tmp/data.json" python3 "$CMS" set k3Vq8ZtL0pWxYc2RmN7hGd bio "Painter
 ck "a written row is hidden from the published read" 2 "$(CMS_DATA="$tmp/data.json" python3 "$CMS" rows artists | grep -c .)"
 CMS_DATA="$tmp/data.json" python3 "$CMS" publish k3Vq8ZtL0pWxYc2RmN7hGd >/dev/null 2>&1
 ck "and visible again once published" 3 "$(CMS_DATA="$tmp/data.json" python3 "$CMS" rows artists | grep -c .)"
+
+# The parsing rule SKILL.md states, executed: the trailing sections do not
+# leak into the last finding's correction, and the label form the template
+# writes is the one the field pattern matches.
+parsed="$(python3 - <<'PY'
+import re
+out = """intro
+### Critical: one
+**Location:** a.md:1
+**Claim:** Set the rows:
+**Reality:** probe says drafts
+**Suggested correction:** Set the rows: Publish each row.
+
+## Probes run
+
+- cms.py rows artists
+
+## Suggestions
+
+Consider batching.
+"""
+m = re.search(r"^## ", out, re.M)
+findings, tail = (out[:m.start()], out[m.start():]) if m else (out, "")
+block = re.split(r"^### ", findings, flags=re.M)[1]
+f = re.search(r"^\*\*(Suggested correction):?\*\*:?\s*(.+?)(?=^\*\*|\Z)", block, re.M | re.S).group(2).strip()
+print(f)
+print("probes-kept" if "cms.py rows artists" in tail else "probes-lost")
+PY
+)"
+ck "the last finding's correction stops before the trailing sections" "Set the rows: Publish each row.
+probes-kept" "$parsed"
+
+# The UNVERIFIED count SKILL.md gives, run as written: fenced text and the
+# bare marker in a code span do not count; an annotation inside a span does.
+cnt_cmd="$(grep -o "awk '/\^\[\[:space:\]\]\*.*END{print n+0}'" "$S" | head -n 1)"
+printf 'Rows are drafts. UNVERIFIED: is a write visible?\nThe marker `UNVERIFIED:` is named here.\nLimit is `UNVERIFIED: 500 rows`.\n```\nUNVERIFIED: in a fence\n```\nplain line\n' > "$tmp/doc.md"
+if [[ -n "$cnt_cmd" ]]; then ck "the UNVERIFIED count command counts 2 of 4" 2 "$(eval "$cnt_cmd \"$tmp/doc.md\"")"; else fail=$((fail + 1)); echo "FAIL: SKILL.md does not give the UNVERIFIED count command"; fi
 
 # Every placeholder the template uses is one SKILL.md fills in.
 unknown="$(grep -oE '\{[a-z_]+\}' "$T" | sort -u | grep -vxE '\{(kind|spec_path|repo_root|head_sha)\}' || true)"

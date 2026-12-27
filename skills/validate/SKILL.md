@@ -202,9 +202,9 @@ Reviewers return Markdown structured per the templates' output format. Each find
 
 Parse each reviewer's raw output:
 
-1. **Split by heading.** Use a regex `^### ` (multiline, case-sensitive) to split the output into blocks. Discard any prefix/suffix text (intros, "Suggestions" sections, etc.) — those don't contain findings.
+1. **Split by heading.** First set aside the trailing sections: a line matching `^## ` that is outside a code fence (`## Probes run`, `## Suggestions`) ends the findings, and everything from the first such line onward is not part of any finding. Keep the `## Probes run` section's text for the report. Then use a regex `^### ` (multiline, case-sensitive) to split what precedes it into blocks, and discard any prefix text (an intro). Without the first step the last finding's `Suggested correction` would run on through those sections, and the edit phase writes that field into the spec verbatim.
 2. **Per block, parse the heading.** Match `^### (Critical|Important|Medium|Low|Nitpick): (.+)$` to extract `severity` and `summary`. If the heading doesn't match (e.g., severity is not in the canonical list), mark this block as a parse failure: surface the raw block to the operator at report time with note "parse failure for this finding"; do NOT include in the structured findings list.
-3. **Per block, extract labeled fields via regex.** For each labeled field (`Location`, `Claim`, `Reality`, `Suggested correction`, `Gate-status`, `Concern`, `Suggested direction`), match the regex `^\*\*(<field name>)\*\*:\s*(.+?)(?=^\*\*|\Z)` (with re.MULTILINE | re.DOTALL semantics) to extract the field value, trimming trailing whitespace.
+3. **Per block, extract labeled fields via regex.** For each labeled field (`Location`, `Claim`, `Reality`, `Suggested correction`, `Gate-status`, `Concern`, `Suggested direction`), match the regex `^\*\*(<field name>):?\*\*:?\s*(.+?)(?=^\*\*|\Z)` (with re.MULTILINE | re.DOTALL semantics; the templates write the label as `**Claim:**`, with the colon inside the bold) to extract the field value, trimming trailing whitespace.
 4. **Build a finding record** as a structured dict:
 
 ```yaml
@@ -424,7 +424,7 @@ Exit `2`, or the Bash call timing out, sets `CURRENCY_UNVERIFIED=1` as in the pr
 
 After the first Edit call begins, validate's own writes will advance mtime — no further re-stats are meaningful.
 
-Apply findings in this order: **additive findings first** (any finding whose `suggested_correction` contains its `claim` verbatim: it adds a statement or an annotation after the claim and leaves the claim in place, so it cannot overtake another finding), then **`source: citations`**, then the rest of the reviewers'. Order matters because the supersession rule below drops whichever finding of a pair is reached second, and "a `citations` finding always wins its pair" would otherwise be reversed for every pair that dedupe does not cover (dedupe fires only at similarity ≥ `DEDUPE_SIMILARITY`; the band below it lands here instead).
+Apply findings in this order: **additive findings first** (any finding whose `suggested_correction` contains its `claim` verbatim: it adds a statement or an annotation before or after the claim and leaves the claim's own words in place), then **`source: citations`**, then the rest of the reviewers'. Order matters because the supersession rule below drops whichever finding of a pair is reached second, and "a `citations` finding always wins its pair" would otherwise be reversed for every pair that dedupe does not cover (dedupe fires only at similarity ≥ `DEDUPE_SIMILARITY`; the band below it lands here instead).
 
 For each finding to apply (after gating resolutions), apply this loop:
 
@@ -434,7 +434,7 @@ For each finding to apply (after gating resolutions), apply this loop:
 
    Keep the spec's **pre-edit** content — the bytes as read before the first Edit of this run — and search THAT for the same `claim`:
 
-   - **Superseded claims**: present in the pre-edit content, absent now. An Edit applied earlier in this run overtook it. Add to `SUPERSEDED_FINDINGS`, make no Edit, continue. **This is not a hallucination and must not block.** One exception: an additive finding (its `suggested_correction` contains its `claim`) is never superseded, because the Edit that changed its sentence did not add the statement it carries. The ordering above normally prevents this; when it happens anyway (one claim contains another), insert the added statement after the edited sentence, and if you cannot place it, add the finding to `UNAPPLIED_FINDINGS`, which blocks a clean bless.
+   - **Superseded claims**: present in the pre-edit content, absent now. An Edit applied earlier in this run overtook it. Add to `SUPERSEDED_FINDINGS`, make no Edit, continue. **This is not a hallucination and must not block.** Two exceptions, both because an additive Edit changes text around a claim without doing the work of the finding it displaces. An additive finding (its `suggested_correction` contains its `claim`) is never superseded: the Edit that changed its sentence did not add the statement it carries, so insert that statement beside the edited sentence. And a finding whose claim was broken only by an additive Edit (text inserted inside a claim that spans lines, for example) is not superseded either: apply its correction to the claim's original words and keep the inserted text. In either case, if you cannot place the change, add the finding to `UNAPPLIED_FINDINGS`, which blocks a clean bless and is listed in the report.
    - **Hallucinated** — absent from the pre-edit content too. The reviewer quoted text the spec never contained. Downgrade to a Low-severity advisory, add to `HALLUCINATED_FINDINGS`, and skip the Edit.
 
    The pre-edit content is the decisive test, and it is why this step does not consult the location key. A location-key proxy ("some finding at this location was applied, so this must be superseded") would classify an INVENTED quote as superseded whenever any other finding touched the same line — and superseded never blocks and is not a bless caveat, so a genuine hallucination would pass straight into auto-continue. The pre-edit bytes answer the actual question, cannot be fooled, and hold whether or not dedupe worked.
@@ -449,11 +449,11 @@ For each finding to apply (after gating resolutions), apply this loop:
 
    The corrected text depends on the finding type:
 
-   - **`fact-check` findings, all of them** (mechanical drift, a wrong value from an external system, an `UNVERIFIED:` annotation, a statement the spec left unsaid): `old_string` = the `claim` text, `new_string` = the **`suggested_correction` verbatim**. The reviewer's template defines that field as the exact replacement text for the claim. `reality` is the evidence (a `file:line`, or a probe's command and output) and is never written into the spec.
+   - **`fact-check` findings, all of them** (mechanical drift, a wrong value from an external system, an `UNVERIFIED:` annotation, a statement the spec left unsaid): `old_string` = the `claim` text, `new_string` = the **`suggested_correction` verbatim**. The reviewer's template defines that field as the exact replacement text for the claim. `reality` is the evidence (a `file:line`, or a probe's command and output) and is never written into the spec. A finding whose `suggested_correction` equals its `claim` (a claim the reviewer could not verify and does not propose to change) gets no Edit and is only reported.
 
    - **`source: citations` findings** that reach this point (i.e. survived the step-2 guard, so their correction carries no `[manual] ` marker): `old_string` = the `claim` text, `new_string` = the **`suggested_correction` verbatim**. No annotation.
 
-     **Not the `reality` field** — do not route these through the mechanical-drift bullet above. For a citation finding `reality` is prose explaining the drift (`` `usr/bin/env` is at `resolve-pr-remotes.sh:1`, not at 2. ``) while `suggested_correction` is the replacement citation (`` `resolve-pr-remotes.sh:1` (`usr/bin/env`) ``). Using `reality` here would write that sentence over the citation — the exact failure the `[manual]` marker exists to prevent, on the one verdict that both auto-applies and permits a clean bless.
+     **Never the `reality` field.** For a citation finding `reality` is prose explaining the drift (`` `usr/bin/env` is at `resolve-pr-remotes.sh:1`, not at 2. ``) while `suggested_correction` is the replacement citation (`` `resolve-pr-remotes.sh:1` (`usr/bin/env`) ``). Using `reality` here would write that sentence over the citation: the exact failure the `[manual]` marker exists to prevent, on the one verdict that both auto-applies and permits a clean bless.
 
      The marker is emitted by the checker rather than listed here on purpose. An exception list in this file is exactly what went stale the first time: it named a verdict the checker no longer had, and undercounted the ones needing a human. A new verdict added to the checker carries its own marker, so this rule does not need editing to stay correct.
 
@@ -557,6 +557,8 @@ Findings:
   Citations:   <N> found, <V> verified, <U> unverifiable, <B> broken
   Manual citations: <X> (<Y> Important — gating; <Z> Low — reported only)
   Superseded:  <X> (a second source reported the same drift; not blocking)
+  Unapplied:   <X> (an addition or correction that could not be placed; blocks a clean bless)
+  Unverified annotations: <X> (`UNVERIFIED:` lines in the spec after the edits; blocks a clean bless)
   Deduped:     <X> (kept more-specific in each pair)
   Hallucinated: <X> (claim text not in spec; surfaced for manual review)
   Net-negative: <X> raised (<Z> accepted, <Y> addressed; re-review:
@@ -579,6 +581,10 @@ If any findings were deferred via Gate 1, list them under a "Deferred:" subsecti
 If any findings hallucinated quotes (in `HALLUCINATED_FINDINGS`), list each with the original claim text and the reviewer's intended `reality` so the operator can manually triage.
 
 If the `Address` re-review returned findings that were not net-negative, list them verbatim under a "Re-review findings (not triaged this run):" subsection. They passed no gate and had no Edit issued, so they are information for the operator's next run — print them whether or not the run blocked.
+
+If the fact-check reviewer's output held a `## Probes run` section, print it under a "Probes the fact-check reviewer ran:" heading, verbatim. It is the only record of what touched a live system.
+
+**List every finding in `UNAPPLIED_FINDINGS` under an "Unapplied:" subsection**, each with its `claim`, its `reality`, and its `suggested_correction`, so the operator can place it by hand. A finding dropped without being listed is a silent drop.
 
 If any findings were superseded (in `SUPERSEDED_FINDINGS`), list each with the finding that superseded it. Two sources independently reporting one drift is corroboration and worth seeing; it is not a caveat, and it does not affect the bless.
 
@@ -644,8 +650,8 @@ A bless is **clean** only when the spec/plan is blessed AND every one of these c
   This is the same rule already applied to reviewer contradictions below, and a net-negative is the stronger signal: one reviewer asserting the change is harmful, not two reviewers disagreeing. Note the incentives if `Address` were exempt — `Accept`, where the operator consciously takes the tradeoff with eyes open, would block, while `Address`, where the controller rewrites the section, would not. The honest resolution would be penalized and the self-graded one rewarded.
 - Skipped Critical fact-checks (Gate 3 `Skip`, downgraded to advisory) = 0
 - Hallucinated findings (`HALLUCINATED_FINDINGS`) = 0
-- Additive findings that could not be placed (`UNAPPLIED_FINDINGS`) = 0
-- `UNVERIFIED:` annotations in the spec after the edits = 0, counting those in prose only (not the string quoted inside a code span or a code fence). Each one marks something about an external system that a step depends on and that nobody could establish, so the spec can bless but must not auto-continue into planning or implementation on it.
+- Findings that could not be placed (`UNAPPLIED_FINDINGS`) = 0
+- `UNVERIFIED:` annotations in the spec after the edits = 0. Count lines outside code fences that hold the string, ignoring only the bare code span `` `UNVERIFIED:` `` (a document may name the marker without using it): `awk '/^[[:space:]]*(```|~~~)/{f=!f;next} !f{gsub(/`UNVERIFIED:`/,"");if(/UNVERIFIED:/)n++} END{print n+0}' "$ARGUMENTS"`. An annotation that is itself inside a code span still counts. Each one marks something about an external system that a step depends on and that nobody could establish, so the spec can bless but must not auto-continue into planning or implementation on it.
 - **Important**-severity unapplied citation findings (`MANUAL_FINDINGS`) = 0. These are citations the checker proved wrong and cannot repair mechanically, so nothing downstream will catch them: without this line a spec with thirty broken citations blesses clean and auto-continues into planning with every one intact.
 
   **`Low`-severity `[manual]` findings do NOT gate.** Those are citations the checker could not *determine* — an ambiguous bare filename, an anchor that identifies no single line, a submodule with nothing checked out. The citation may well be correct. They are surfaced under "Manual citations:" and left alone. Measured on one real repository, 55 of 57 findings were that class; gating on them meant no document could ever bless clean, which is how a check stops being read. `--strict` promotes every one of them to `Important`, so a hardening run gates on all of them — that is what the flag is for.

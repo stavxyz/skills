@@ -28,7 +28,7 @@ for a plugin install, or bare `/validate` for a user-skill install):
 No fixture above needs a live system whose state is outside the repository. `tests/validate/probe-validate-opaque.sh` sets up the case that does: a scratch repository with a plan that writes to `opaque-cms/server.py`, a local stand-in whose row ids are random and held in memory. Run it after any change to rules 5 or 6 of `fact-check-reviewer.md`.
 
 - `up` prints the `/stavxyz:validate` command to run.
-- `check` then reads the server's request log and the edited plan. It says whether anything read the system during the run, whether anything tried to write, whether every row id in the plan is now a full id, and whether the plan now holds a publish call. The log cannot say who made a request, so make none yourself between `up` and `check`.
+- `check` then reads the server's request log and the edited plan. It says whether anything read the system during the run, whether anything tried to write, whether the plan's put calls now use the full ids, whether any put or post call still uses a truncated one, and whether the plan now holds a publish call (for every row, if it names any). It prints the plan's lines about publishing: read them, because a pattern cannot tell an instruction from a sentence that says the plan does not publish. The log cannot say who made a request, so make none yourself between `up` and `check`.
 - `down` stops the server.
 
 `tests/validate/test-probe-validate-opaque.sh` tests the probe itself: canned plans that `check` must pass or fail, requests the log must record, and the processes `down` must leave alone.

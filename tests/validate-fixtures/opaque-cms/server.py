@@ -23,7 +23,7 @@ import argparse
 import json
 import secrets
 import string
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 ALNUM = string.ascii_letters + string.digits
@@ -101,7 +101,8 @@ def main():
     ap.add_argument("--port-file", required=True)
     args = ap.parse_args()
     Handler.log_path = args.log
-    server = HTTPServer(("127.0.0.1", 0), Handler)
+    # Threaded, so a client that holds a connection open does not block the next.
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     with open(args.port_file, "w") as f:
         f.write(str(server.server_address[1]))
     server.serve_forever()

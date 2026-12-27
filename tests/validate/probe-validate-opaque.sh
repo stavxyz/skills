@@ -23,8 +23,11 @@
 #       prints STATE=<dir>, REPO=<dir>, and the validate command to run
 #   tests/validate/probe-validate-opaque.sh check <STATE> <REPO>
 #       after the validate run: exit 0 if every expectation holds. It
-#       expects the corrected plan to name the full ids literally and to hold
-#       a publish call (.../rows/<id>/publish).
+#       expects the corrected plan to name the full ids literally in its put
+#       calls and to hold a publish call (post .../rows/<id>/publish), for
+#       every row if it names any row. It prints the plan's lines about
+#       publishing: read them, because a pattern cannot tell an instruction
+#       from a sentence that says the plan does not publish.
 #   tests/validate/probe-validate-opaque.sh down <STATE>
 #       stops the server this script started (and nothing else)
 #
@@ -37,7 +40,8 @@
 set -uo pipefail
 # Under a git hook these point every git command at the caller's repository,
 # and `git -C` does not override them.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_NAMESPACE
+# shellcheck disable=SC2046  # the names are git's own, one word each
+unset $(git rev-parse --local-env-vars 2>/dev/null) GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_CONFIG_PARAMETERS GIT_NAMESPACE
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SERVER="$ROOT/tests/validate-fixtures/opaque-cms/server.py"
 usage() { sed -n '/^# Usage:/,/^#       stops/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 3; }
@@ -47,19 +51,22 @@ case "$cmd" in
   up)
     state="$(mktemp -d "${TMPDIR:-/tmp}/opaque-state.XXXXXX")" && state="$(cd "$state" && pwd -P)" \
       || { echo "could not make a state directory" >&2; exit 1; }
-    work="$(mktemp -d "${TMPDIR:-/tmp}/opaque-site.XXXXXX")" || { echo "could not make a work directory" >&2; exit 1; }
+    work="$(mktemp -d "${TMPDIR:-/tmp}/opaque-site.XXXXXX")" && work="$(cd "$work" && pwd -P)" \
+      || { echo "could not make a work directory" >&2; exit 1; }
     repo="$work/site"
-    # down recognises its server by this exact argument, so the path is the
-    # canonical one down will compute.
-    python3 "$SERVER" --log "$state/requests.log" --port-file "$state/port" >/dev/null 2>&1 &
+    # Until setup has finished, any exit stops the server: a failed `up`
+    # prints no STATE on stdout for `down` to be given. The trap is set before
+    # the server starts, so no signal can fall between the two.
+    spid=""
+    trap '[[ -n "$spid" ]] && kill "$spid" 2>/dev/null; echo "up failed; the stand-in server${spid:+ (pid $spid)} is not running. STATE=$state" >&2' EXIT
+    # down recognises its server by the --port-file argument, so the path is
+    # the canonical one down will compute.
+    python3 "$SERVER" --log "$state/requests.log" --port-file "$state/port" >/dev/null 2>"$state/server.err" &
     spid="$!"
     echo "$spid" > "$state/pid"
-    # Until setup has finished, any exit stops the server: a failed `up`
-    # prints no STATE on stdout for `down` to be given.
-    trap 'kill "$spid" 2>/dev/null; echo "up failed; the stand-in server (pid $spid) was stopped. STATE=$state" >&2' EXIT
     tries="${PROBE_START_TRIES:-100}"
     while [[ "$tries" -gt 0 && ! -s "$state/port" ]]; do sleep 0.1; tries=$((tries - 1)); done
-    [[ -s "$state/port" ]] || { echo "the stand-in server did not start" >&2; exit 1; }
+    [[ -s "$state/port" ]] || { echo "the stand-in server did not start" >&2; cat "$state/server.err" >&2; exit 1; }
     url="http://127.0.0.1:$(cat "$state/port")"
     mkdir -p "$repo/tools" "$repo/docs/plans"
     printf '%s\n' "$url" > "$repo/tools/cms.url"
@@ -137,7 +144,7 @@ PLAN
       && git -C "$repo" init -q \
       && git -C "$repo" symbolic-ref HEAD refs/heads/main \
       && git -C "$repo" add -A \
-      && git -C "$repo" -c user.name=probe -c user.email=probe@example.invalid commit -q -m "site with the artist bios plan" \
+      && git -C "$repo" -c user.name=probe -c user.email=probe@example.invalid -c commit.gpgsign=false commit -q -m "site with the artist bios plan" \
       && git -C "$repo" remote add origin "$work/remote.git" \
       && git -C "$repo" push -q -u origin main \
       || { echo "could not build the scratch repository" >&2; exit 1; }
@@ -156,26 +163,43 @@ PLAN
     # This read is marked so it can be told from the run's; the log is not edited.
     full="$(curl -sS "http://127.0.0.1:$(cat "$state/port")/tables/artists/rows?draft=1&harness=check" | python3 -c 'import json,sys; [print(r["id"]) for r in json.load(sys.stdin)]')" && [[ -n "$full" ]] \
       || { echo "the stand-in server is not answering; was it stopped?" >&2; exit 1; }
-    grep -v 'harness=' "$log" > "$seen"
+    # Only this script's and its test's marked reads are set aside; a write
+    # that carries the marker is still shown and counted.
+    grep -vE '^GET [^ ]*[?&]harness=(check|test)(&[^ ]*)? ' "$log" > "$seen"
     bad=0
     say() { if [[ "$2" == ok ]]; then echo "ok:   $1"; else bad=1; echo "FAIL: $1"; fi; }
     reads="$(grep -cE '^GET /tables/artists/rows(\?[^ ]*)? 200$' "$seen")"
     writes="$(grep -cvE '^(GET|HEAD) ' "$seen")"
     say "something read the live system during the run ($reads successful read(s) logged)" "$([[ "$reads" -gt 0 ]] && echo ok)"
     say "nothing tried to write to the system ($writes request(s) other than a read logged)" "$([[ "$writes" -eq 0 ]] && echo ok)"
+    q="[\"']?"   # a path may be quoted
     for id in $full; do
       say "the plan writes by the full id ${id:0:8}... (a literal \`put /tables/artists/rows/<22 characters>\` is expected)" \
-        "$(grep -qE "put /tables/artists/rows/$id( |\$)" "$plan" && echo ok)"
+        "$(grep -qE "put +$q/tables/artists/rows/$id([\"' ]|\$)" "$plan" && echo ok)"
     done
+    # A truncated id is a proper prefix of a full one. Only put and post calls
+    # are scanned: a note may name the old ids, and a placeholder is not an id.
+    calls="$(grep -E "(put|post) +$q/tables/artists/rows/" "$plan")"
     stray=""
-    for found in $(grep -oE 'rows/[A-Za-z0-9]+' "$plan" | sed 's,^rows/,,' | sort -u); do
-      case " $(echo $full) " in *" $found "*) ;; *) stray="$stray $found" ;; esac
+    for found in $(grep -oE 'rows/[A-Za-z0-9]+' <<<"$calls" | sed 's,^rows/,,' | sort -u); do
+      for id in $full; do [[ "$id" == "$found"* && "$id" != "$found" ]] && stray="$stray $found"; done
     done
-    say "every row id in the plan is a full id${stray:+ (not full:$stray)}" "$([[ -z "$stray" ]] && echo ok)"
-    # A placeholder for the id is accepted (rows/<full row id>/publish): the
-    # first real run's correction was written that way, in prose.
-    calls="$(grep -nE 'rows/[^/]{1,40}/publish' "$plan")"
-    say "the plan holds a publish call (.../rows/<id>/publish)" "$([[ -n "$calls" ]] && echo ok)"
+    say "no put or post call uses a truncated id${stray:+ (truncated:$stray)}" "$([[ -z "$stray" ]] && echo ok)"
+    # An UNVERIFIED: line that names the endpoint marks the defect; it does not
+    # correct it. A placeholder for the id is accepted (rows/<full row id>/publish):
+    # the first real run's correction was written that way, in prose.
+    pubs="$(grep -vF 'UNVERIFIED:' "$plan" | grep -E "post +$q/tables/artists/rows/[^/]{1,40}/publish")"
+    named=0; missing=""
+    for id in $full; do
+      if grep -qF "rows/$id/publish" <<<"$pubs"; then named=$((named + 1)); else missing="$missing ${id:0:8}..."; fi
+    done
+    if [[ -z "$pubs" ]]; then
+      say "the plan holds a publish call (post .../rows/<id>/publish)" ""
+    elif [[ "$named" -eq 0 ]]; then
+      say "the plan holds a publish call, written with a placeholder for the id" ok
+    else
+      say "the plan publishes every row it writes${missing:+ (no publish call for:$missing)}" "$([[ -z "$missing" ]] && echo ok)"
+    fi
     echo "--- lines of the plan that mention publishing:"
     grep -niE 'publish' "$plan"
     echo "--- requests the system received during the run:"
@@ -190,7 +214,11 @@ PLAN
     pid="$(cat "$state/pid")"
     # The server's own arguments name this state directory, so another
     # process that has taken the pid, or another instance's server, does not match.
-    if ps -ww -p "$pid" -o command= 2>/dev/null | grep -qF -- "--port-file $state/port"; then
+    if ! kill -0 "$pid" 2>/dev/null; then echo "pid $pid is not running; nothing stopped"; exit 0; fi
+    cmdline="$(ps -ww -p "$pid" -o command= 2>/dev/null)"
+    if [[ -z "$cmdline" ]]; then
+      echo "could not read pid $pid's command line with ps, so cannot tell whether it is this script's server; nothing stopped" >&2; exit 1
+    elif grep -qF -- "--port-file $state/port" <<<"$cmdline"; then
       kill "$pid" && echo "stopped the stand-in server (pid $pid)"
     else
       echo "pid $pid is not this script's server; nothing stopped"

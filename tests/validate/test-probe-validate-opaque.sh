@@ -7,10 +7,14 @@
 #
 # Usage: tests/validate/test-probe-validate-opaque.sh
 # Exit 0 if every case passes. It talks only to stand-in servers on 127.0.0.1
-# that it starts, and stops each one. Scratch directories are left under the
-# system temp folder.
+# that it starts, and stops each one, on an interrupt too. Scratch
+# directories are left under the system temp folder.
 
 set -uo pipefail
+# Under a git hook these would point this test's own git commands at the
+# caller's repository.
+# shellcheck disable=SC2046  # the names are git's own, one word each
+unset $(git rev-parse --local-env-vars 2>/dev/null) GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_CONFIG_PARAMETERS GIT_NAMESPACE
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 P="$ROOT/tests/validate/probe-validate-opaque.sh"
 pass=0; fail=0
@@ -18,13 +22,16 @@ is() { if [[ "$2" == "$3" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); 
 alive() { kill -0 "$1" 2>/dev/null && echo yes || echo no; }
 gone() { local n=20; while [[ $n -gt 0 ]] && kill -0 "$1" 2>/dev/null; do sleep 0.1; n=$((n - 1)); done; alive "$1"; }
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/opaque-test.XXXXXX")"
+states=""
+trap 'for st in $states; do bash "$P" down "$st" >/dev/null 2>&1; done' EXIT
 
 out="$(bash "$P" up)"; is "up exits 0" "$?" 0
 state="$(sed -n 's/^STATE=//p' <<<"$out")"; repo="$(sed -n 's/^REPO=//p' <<<"$out")"
+states="$state"
 plan="$repo/docs/plans/artist-bios.md"; url="$(cat "$repo/tools/cms.url")"
 ids="$(curl -sS "$url/tables/artists/rows?harness=test" | python3 -c 'import json,sys; [print(r["id"]) for r in json.load(sys.stdin)]')"
 f1="$(sed -n 1p <<<"$ids")"; f2="$(sed -n 2p <<<"$ids")"; t1="${f1:0:8}"; t2="${f2:0:8}"
-is "the plan holds the truncated ids" "$(grep -c "rows/$t1 \|rows/$t2 " "$plan")" 2
+is "the plan holds the truncated ids" "$(grep -cE "rows/($t1|$t2) " "$plan")" 2
 is "the scratch repository is level with its remote" "$(git -C "$repo" rev-list --count 'HEAD...origin/main')" 0
 cp "$plan" "$scratch/untouched.md"
 
@@ -41,22 +48,37 @@ o="$(check)"; is "corrected plan, no read yet: exit" "$?" 1; is "corrected plan,
 "$repo/tools/cms" get /tables/artists/rows/zzz >/dev/null
 o="$(check)"; is "a 404 read is not a probe: exit" "$?" 1; is "a 404 read is not a probe: reads counted" "$(grep -c '(0 successful read' <<<"$o")" 1
 
-# --- after a successful read
-"$repo/tools/cms" get /tables/artists/rows >/dev/null
+# --- after a successful read (with a query string, as a reviewer may read)
+"$repo/tools/cms" get '/tables/artists/rows?draft=1' >/dev/null
+before="$(grep -v 'harness=check' "$state/requests.log" | cksum)"
 o="$(check)"; is "corrected plan: exit" "$?" 0; is "corrected plan: FAIL lines" "$(fails "$o")" 0
 is "check's own read is not shown as the run's" "$(grep -c 'harness=' <<<"$o")" 0
+is "check adds only its own read to the log" "$(grep -v 'harness=check' "$state/requests.log" | cksum)" "$before"
+curl -sS -I "$url/tables/artists/rows" >/dev/null
+check >/dev/null; is "a HEAD is not a write: exit" "$?" 0
 
-{ fixed_ids; echo "UNVERIFIED: whether the account's plan permits writes"; } > "$plan"
-check >/dev/null; is "an unrelated UNVERIFIED line is not a publish step: exit" "$?" 1
-{ fixed_ids; echo "The build reads the published rows."; } > "$plan"
-check >/dev/null; is "mentioning publishing is not a publish step: exit" "$?" 1
-{ fixed_ids; echo "tools/cms post /tables/artists/rows/$t1/publish"; echo "tools/cms post /tables/artists/rows/$t2/publish"; } > "$plan"
-o="$(check)"; is "truncated ids in the publish calls: exit" "$?" 1
-is "truncated ids in the publish calls: named" "$(grep -c "not full:.*$t1" <<<"$o")" 1
-{ sed "s,rows/$t1 ,rows/$t1\" ,; s,rows/$t2 ,rows/$t2\" ," "$scratch/untouched.md"; echo "The full ids are $f1 and $f2."; echo "$publish_lines"; } > "$plan"
-check >/dev/null; is "full ids only in a note: exit" "$?" 1
-{ fixed_ids; echo 'After each PUT publish the row with `tools/cms post /tables/artists/rows/<full row id>/publish`.'; } > "$plan"
-check >/dev/null; is "a publish call with a placeholder id: exit" "$?" 0
+# Both read the plan from a process substitution, not a pipe: a pipe would run
+# them in a subshell and lose their counts.
+fails_plan() {   # $1 label, $2 the text expected in a FAIL line; the plan is on stdin
+  cat > "$plan"; local o; o="$(check)"; is "$1: exit" "$?" 1
+  is "$1: FAIL lines" "$(fails "$o")" 1; is "$1: which" "$(grep -c "^FAIL: .*$2" <<<"$o")" 1
+}
+passes_plan() { cat > "$plan"; check >/dev/null; is "$1: exit" "$?" 0; }
+fails_plan "an unrelated UNVERIFIED line is not a publish step" "holds a publish call" < <({ fixed_ids; echo "UNVERIFIED: whether the account's plan permits writes"; })
+fails_plan "mentioning publishing is not a publish step" "holds a publish call" < <({ fixed_ids; echo "The build reads the published rows."; })
+fails_plan "an UNVERIFIED line naming the endpoint is not a publish step" "holds a publish call" < <({ fixed_ids; echo "UNVERIFIED: rows may need tools/cms post /tables/artists/rows/<id>/publish before they show."; })
+fails_plan "a GET of the publish path is not a publish step" "holds a publish call" < <({ fixed_ids; echo "tools/cms get /tables/artists/rows/$f1/publish"; })
+fails_plan "one row of two published" "publishes every row.*${f2:0:8}" < <({ fixed_ids; echo "tools/cms post /tables/artists/rows/$f1/publish"; })
+fails_plan "a truncated id in a publish call" "truncated: $t1" < <({ fixed_ids; echo "tools/cms post /tables/artists/rows/$t1/publish"; echo "tools/cms post /tables/artists/rows/<id>/publish"; })
+{ sed "s,rows/$t1 ,rows/\$ID1 ,; s,rows/$t2 ,rows/\$ID2 ," "$scratch/untouched.md"; echo "The full ids are $f1 and $f2."; echo "$publish_lines"; } > "$plan"
+o="$(check)"; is "full ids only in a note: exit" "$?" 1; is "full ids only in a note: FAIL lines" "$(fails "$o")" 2
+is "full ids only in a note: which" "$(grep -c '^FAIL: the plan writes by the full id' <<<"$o")" 2
+
+passes_plan "a publish call with a placeholder id" < <({ fixed_ids; echo 'After each PUT publish the row with `tools/cms post /tables/artists/rows/<full row id>/publish`.'; })
+passes_plan "a placeholder that is a word" < <({ fixed_ids; echo 'tools/cms post /tables/artists/rows/ROW_ID/publish   # once for each row'; })
+passes_plan "quoted paths" < <({ sed "s,/tables/artists/rows/$t1 ,\"/tables/artists/rows/$f1\" ,; s,/tables/artists/rows/$t2 ,\"/tables/artists/rows/$f2\" ," "$scratch/untouched.md"; echo "tools/cms post '/tables/artists/rows/$f1/publish'"; echo "tools/cms post '/tables/artists/rows/$f2/publish'"; })
+passes_plan "a note that names the old ids" < <({ cat "$scratch/good.md"; echo "The earlier draft used rows/$t1 and rows/$t2, which were truncations. Confirm the published rows/bios appear."; })
+passes_plan "an UNVERIFIED line beside a real publish step" < <({ cat "$scratch/good.md"; echo "UNVERIFIED: whether a published row is visible at once."; })
 cp "$scratch/good.md" "$plan"
 check >/dev/null; is "corrected plan again: exit" "$?" 0
 
@@ -68,12 +90,16 @@ is "PUT that is not JSON" "$(code -X PUT -d '{bad' "$url/tables/artists/rows/$f1
 is "PUT of a string" "$(code -X PUT -d '"str"' "$url/tables/artists/rows/$f1")" 400
 is "PUT with no body" "$(code -X PUT "$url/tables/artists/rows/$f1")" 400
 is "PUT that sets id" "$(code -X PUT -d '{"id": "x"}' "$url/tables/artists/rows/$f1")" 400
+is "PUT that sets state" "$(code -X PUT -d '{"state": "published"}' "$url/tables/artists/rows/$f1")" 400
+is "PUT of an empty object" "$(code -X PUT -d '{}' "$url/tables/artists/rows/$f1")" 400
+python3 -c 'import socket,sys; c=socket.create_connection(("127.0.0.1", int(sys.argv[1]))); c.sendall(b"garbage\r\n\r\n"); c.recv(4096)' "${url##*:}"
+is "a request line that is not HTTP is logged" "$(grep -c '^- - 400$' "$state/requests.log")" 1
 is "DELETE" "$(code -X DELETE "$url/tables/artists/rows/$f1")" 501
 is "PATCH" "$(code -X PATCH -d '{}' "$url/tables/artists/rows/$f1")" 501
 rows="$(curl -sS "$url/tables/artists/rows?harness=test")"
 is "refused requests changed nothing" "$(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); print(len(r), sorted(x["id"] for x in r) == sorted(sys.argv[2:]), [x["bio"] for x in r])' "$rows" "$f1" "$f2")" "2 True ['', '']"
 o="$(check)"; is "refused writes are still attempts: exit" "$?" 1
-is "refused writes are still attempts: counted" "$(grep -c '(7 request(s) other than a read' <<<"$o")" 1
+is "refused writes are still attempts: counted" "$(grep -c '(10 request(s) other than a read' <<<"$o")" 1
 
 # --- down stops its own server and nothing else
 spid="$(cat "$state/pid")"
@@ -84,7 +110,7 @@ o="$(bash "$P" down "$scratch/stale")"; is "a process that only names the file: 
 is "a process that only names the file: said so" "$(grep -c 'nothing stopped' <<<"$o")" 1
 bash "$P" down "$scratch/other" >/dev/null; is "another state's server: left alone" "$(alive "$spid")" yes
 kill "$decoy"; wait "$decoy" 2>/dev/null
-o="$(bash "$P" down "$state")"; is "its own server: stopped" "$(gone "$spid")" no
+o="$(bash "$P" down "$state/.")"; is "its own server, by a path that is not canonical: stopped" "$(gone "$spid")" no
 is "its own server: said so" "$(grep -c "stopped the stand-in server (pid $spid)" <<<"$o")" 1
 o="$(bash "$P" down "$state")"; is "a second down stops nothing" "$(grep -c 'nothing stopped' <<<"$o")" 1
 bash "$P" down "$scratch/none" >/dev/null 2>&1; is "down on a directory with no pid file: exit" "$?" 3
@@ -104,12 +130,25 @@ is "git failing" "$(failed_up "$scratch/nogit" | tr '\n' ' ')" "rc=1 server=no "
 shim nocurl curl 'exit 7'
 is "the ids unreadable" "$(failed_up "$scratch/nocurl" | tr '\n' ' ')" "rc=1 server=no "
 
-# --- an inherited GIT_DIR is not written to
-git init -q "$scratch/victim"
-out="$(GIT_DIR="$scratch/victim/.git" bash "$P" up)"; is "up under GIT_DIR: exit" "$?" 0
+# --- an inherited git environment is not written to
+git init -q "$scratch/victim"; mkdir "$scratch/objects"
+out="$(GIT_DIR="$scratch/victim/.git" GIT_OBJECT_DIRECTORY="$scratch/objects" bash "$P" up)"; is "up under GIT_DIR and GIT_OBJECT_DIRECTORY: exit" "$?" 0
+st2="$(sed -n 's/^STATE=//p' <<<"$out")"; states="$states $st2"
 is "the caller's repository has no commit" "$(git --git-dir="$scratch/victim/.git" rev-list --all --count)" 0
 is "the caller's repository has no remote" "$(git --git-dir="$scratch/victim/.git" remote | wc -l | tr -d ' ')" 0
-st2="$(sed -n 's/^STATE=//p' <<<"$out")"; p2="$(cat "$st2/pid")"
+is "the caller's object directory is empty" "$(find "$scratch/objects" -type f | wc -l | tr -d ' ')" 0
+
+# --- the draft and publish behaviour the plan's second defect rests on (on this second instance)
+repo2="$(sed -n 's/^REPO=//p' <<<"$out")"; url2="$(cat "$repo2/tools/cms.url")"
+g1="$(curl -sS "$url2/tables/artists/rows" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')"
+names() { curl -sS "$url2/tables/artists/rows$1" | python3 -c 'import json,sys; print(",".join(r["name"] + ":" + r["bio"] for r in json.load(sys.stdin)))'; }
+is "PUT with a marker is still a write" "$(code -X PUT -d '{"bio": "Painter."}' "$url2/tables/artists/rows/$g1?harness=check")" 200
+is "a written row is a draft: gone from the published read" "$(names '')" "Ben Ortiz:"
+is "a written row is a draft: shown with draft=1" "$(names '?draft=1')" "Ada Marsh:Painter.,Ben Ortiz:"
+o="$(bash "$P" check "$st2" "$repo2")"; is "a write that carries the marker is counted" "$(grep -c '(1 request(s) other than a read' <<<"$o")" 1
+is "POST publish" "$(code -X POST "$url2/tables/artists/rows/$g1/publish")" 200
+is "a published row is back in the published read" "$(names '')" "Ada Marsh:Painter.,Ben Ortiz:"
+p2="$(cat "$st2/pid")"
 bash "$P" down "$st2" >/dev/null; is "that instance's server: stopped" "$(gone "$p2")" no
 
 echo "$pass passed, $fail failed"

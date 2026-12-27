@@ -49,9 +49,17 @@ has   "a GET is not proof of read-only"              "$T" "Being a GET does not 
 has   "a display script is not a source"             "$T" "A script that formats for display"
 has   "an external system is defined"                "$T" "The local filesystem, git, and the operating system are not"
 has   "the reviewer lists its probes"                "$T" "## Probes run"
-has   "the trailing sections end the findings"       "$S" "everything from the first such line onward is not part of any finding"
+has   "only the two trailing sections end a block"   "$S" "matches \`^## (Probes run|Suggestions)\\s*$\`"
+has   "parsed findings are counted against headings" "$S" "if that number differs from the findings parsed plus the parse failures, block"
+has   "a corrected value is not matched again"       "$S" "the corrected text would otherwise match again"
+has   "an additive finding is never replace_all"     "$S" "never for an additive finding"
+has   "a wrong value is quoted with its whole line"  "$T" "for a wrong value, the whole line it is on"
+has   "a wrapped wrong statement is one finding"     "$T" "report one finding on the line that carries the false part"
+has   "the reviewer adds no other ## heading"        "$T" "Use no \`## \` heading other than the two named here"
+has   "could-not-verify findings are listed"          "$S" "List every finding in \`COULD_NOT_VERIFY\` under a \"Could not verify:\" subsection"
+has   "an answered annotation is reported by its answer" "$T" "Once you can answer it, report by the answer"
 has   "unapplied findings are listed in the report"  "$S" "List every finding in \`UNAPPLIED_FINDINGS\` under an \"Unapplied:\" subsection"
-has   "a correction equal to its claim gets no Edit" "$S" "gets no Edit and is only reported"
+has   "a correction equal to its claim gets no Edit" "$S" "gets no Edit: add it to \`COULD_NOT_VERIFY\` before step 2"
 lacks "no reference to the removed mechanical-drift case" "$S" "mechanical-drift bullet"
 has   "an unverifiable Low claim keeps its text"     "$T" "a \`Suggested correction\` that is the claim's text unchanged"
 has   "SKILL.md shows the probes to the operator"    "$S" "Probes the fact-check reviewer ran:"
@@ -89,9 +97,23 @@ ck "and visible again once published" 3 "$(CMS_DATA="$tmp/data.json" python3 "$C
 # writes is the one the field pattern matches.
 parsed="$(python3 - <<'PY'
 import re
-out = """intro
+out = """## Findings
+
 ### Critical: one
 **Location:** a.md:1
+**Claim:** Task 2 verifies.
+**Reality:** nothing publishes
+**Suggested correction:** Task 2 verifies.
+
+## Task 3: publish
+
+```
+### Low: not a finding, this is inside a fence
+## Suggestions
+```
+
+### Critical: two
+**Location:** a.md:2
 **Claim:** Set the rows:
 **Reality:** probe says drafts
 **Suggested correction:** Set the rows: Publish each row.
@@ -104,22 +126,40 @@ out = """intro
 
 Consider batching.
 """
-m = re.search(r"^## ", out, re.M)
-findings, tail = (out[:m.start()], out[m.start():]) if m else (out, "")
-block = re.split(r"^### ", findings, flags=re.M)[1]
-f = re.search(r"^\*\*(Suggested correction):?\*\*:?\s*(.+?)(?=^\*\*|\Z)", block, re.M | re.S).group(2).strip()
-print(f)
-print("probes-kept" if "cms.py rows artists" in tail else "probes-lost")
+FENCE = re.compile(r"\s*(```|~~~)[^`]*$")
+HEAD = re.compile(r"### (Critical|Important|Medium|Low|Nitpick): ")
+TRAIL = re.compile(r"## (Probes run|Suggestions)\s*$")
+found, cur, fence, headings = [], None, False, 0
+for line in out.split("\n"):
+    if FENCE.match(line):
+        fence = not fence
+    elif not fence and line.startswith("### "):
+        cur = [line]; found.append(cur)
+        headings += bool(HEAD.match(line))
+        continue
+    elif not fence and TRAIL.match(line):
+        cur = None; continue
+    if cur is not None:
+        cur.append(line)
+bs = ["\n".join(b) for b in found]
+field = lambda b: re.search(r"^\*\*(Suggested correction):?\*\*:?\s*(.+?)(?=^\*\*|\Z)", b, re.M | re.S).group(2).strip()
+print(len(bs), headings)
+print("section-kept" if "## Task 3: publish" in field(bs[0]) and "inside a fence" in field(bs[0]) else "section-lost")
+print(field(bs[1]))
+m = re.search(r"^## Probes run\n(.*?)(?=^## |\Z)", out, re.M | re.S)
+print("probes-kept" if m and "cms.py rows artists" in m.group(1) else "probes-lost")
 PY
 )"
-ck "the last finding's correction stops before the trailing sections" "Set the rows: Publish each row.
+ck "a leading ## heading discards nothing, a correction may hold a ## section and a fence, and the trailing sections do not leak" "2 2
+section-kept
+Set the rows: Publish each row.
 probes-kept" "$parsed"
 
 # The UNVERIFIED count SKILL.md gives, run as written: fenced text and the
 # bare marker in a code span do not count; an annotation inside a span does.
 cnt_cmd="$(grep -o "awk '/\^\[\[:space:\]\]\*.*END{print n+0}'" "$S" | head -n 1)"
-printf 'Rows are drafts. UNVERIFIED: is a write visible?\nThe marker `UNVERIFIED:` is named here.\nLimit is `UNVERIFIED: 500 rows`.\n```\nUNVERIFIED: in a fence\n```\nplain line\n' > "$tmp/doc.md"
-if [[ -n "$cnt_cmd" ]]; then ck "the UNVERIFIED count command counts 2 of 4" 2 "$(eval "$cnt_cmd \"$tmp/doc.md\"")"; else fail=$((fail + 1)); echo "FAIL: SKILL.md does not give the UNVERIFIED count command"; fi
+printf 'Rows are drafts. UNVERIFIED: is a write visible?\nThe marker `UNVERIFIED:` is named here.\nLimit is `UNVERIFIED: 500 rows`.\n```\nUNVERIFIED: in a fence\n```\n```inline``` starts this prose line.\nUNVERIFIED: after an inline span that looks like a fence\n' > "$tmp/doc.md"
+if [[ -n "$cnt_cmd" ]]; then ck "the UNVERIFIED count command counts 3 of 5" 3 "$(eval "$cnt_cmd \"$tmp/doc.md\"")"; else fail=$((fail + 1)); echo "FAIL: SKILL.md does not give the UNVERIFIED count command"; fi
 
 # Every placeholder the template uses is one SKILL.md fills in.
 unknown="$(grep -oE '\{[a-z_]+\}' "$T" | sort -u | grep -vxE '\{(kind|spec_path|repo_root|head_sha)\}' || true)"

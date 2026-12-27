@@ -35,7 +35,9 @@ has   "SKILL.md applies the correction for every fact-check finding" "$S" "**\`f
 has   "and never writes the evidence into the spec"  "$S" "and is never written into the spec"
 lacks "the case that wrote the reality field over the claim" "$S" "replace verbatim with the verified reality"
 has   "additive findings are applied first"          "$S" "**additive findings first**"
-has   "an additive finding is never superseded"      "$S" "An additive finding (as defined above) is never superseded"
+has   "superseded means the correction is already in place" "$S" "already reads as this finding's \`suggested_correction\` would leave it"
+has   "a finding with work left is not superseded"   "$S" "**Overtaken, with work left**"
+has   "prose after a blank line is not applied"      "$S" "a blank line followed by a line that does not open a code fence"
 has   "an UNVERIFIED annotation blocks auto-continue" "$S" "\`UNVERIFIED:\` annotations in the spec after the edits = 0"
 has   "a true assumption is not reported"            "$T" "The answer shows the steps work as written: **report nothing.**"
 has   "could-not-establish is Important"             "$T" "**Important**, never Critical"
@@ -55,12 +57,12 @@ has   "a correction that adds a section goes to the operator" "$S" "do not apply
 has   "every block is counted, bad severities too"   "$S" "must equal the number of blocks (findings parsed, plus both classes of parse failure, plus any block step 5 falls back on)"
 has   "a corrected value is not matched again"       "$S" "already contains this finding's whole \`suggested_correction\`"
 has   "other findings on an edited line still count" "$S" "Any other occurrence counts, including one in a line an earlier Edit changed"
-has   "several wrong values on a line are one finding" "$T" "when one line holds several wrong values, report one finding for that line"
+has   "several wrong values on a line are one finding" "$T" "Two wrong values on one line are two findings with separate claims"
 has   "an additive finding is never replace_all"     "$S" "never for an additive finding"
-has   "a wrong value is quoted with its whole line"  "$T" "For a wrong value, quote the whole line it is on"
+has   "a wrong value is quoted with its whole line"  "$T" "The smallest part of that line that holds the wrong text and occurs once in the file"
 has   "a wrapped wrong statement is one finding"     "$T" "report the line that carries the false part and rewrite it so the sentence is true"
 has   "corrections to a wrapped statement compose"   "$T" "write the corrections so the sentence reads correctly with all of them applied"
-has   "an unverified wrapped statement is one finding" "$T" "An unverified statement that wraps gets one finding, on its first line"
+has   "an unverified wrapped statement is one finding" "$T" "An unverified statement that wraps (Hard rule 1) gets one finding, on its first line"
 has   "a non-unique anchor is extended, not moved"   "$T" "extend it leftward along its own line until it occurs once"
 has   "the trailing sections match loosely"          "$S" "(ignoring case)"
 has   "a non-unique additive placement is widened"   "$S" "widen \`old_string\` and \`new_string\` with the neighbouring text"
@@ -176,7 +178,10 @@ def trim(b):
     return "\n".join(b)
 def unplaceable(correction):
     b = correction.split("\n"); inside = fenced_lines(b)
-    return any(l.startswith("## ") and n not in inside for n, l in enumerate(b))
+    if any(l.startswith("## ") and n not in inside for n, l in enumerate(b) if n > 0):
+        return True
+    return any(b[n].strip() == "" and n not in inside and n + 1 < len(b) and b[n + 1].strip() != "" and not FENCE.match(b[n + 1])
+               for n in range(len(b)))
 bs = [trim(b) for b in blocks]
 field = lambda b: (re.search(r"^\*\*(Suggested correction):?\*\*:?\s*(.+?)(?=^\*\*|\Z)", b, re.M | re.S) or [None]*3)[2]
 print(len(bs), headings)
@@ -186,6 +191,9 @@ print("stray-heading-out" if "## Important" not in c0 and "---" not in c0.split(
 c2 = field(bs[2]).strip()
 print("summary-goes-to-operator" if unplaceable(c2) and c2.startswith("Set the rows: Publish each row.") else "summary-applied")
 print("unplaceable" if unplaceable(c0) else "placeable")
+print("heading-fix-placeable" if not unplaceable("## Changes to `src/new.py`") else "heading-fix-held")
+print("trailing-prose-held" if unplaceable("Set the rows: Publish each row.\n\nThat is everything I found.") else "trailing-prose-applied")
+print("hash-summary-held" if unplaceable("fix two\n\n# Summary\n\nTwo findings.") else "hash-summary-applied")
 m = re.search(r"^## Probes run:?\n(.*?)(?=^## |\Z)", out, re.M | re.S | re.I)
 print("probes-kept" if m and "cms.py rows artists" in m.group(1) else "probes-lost")
 PY
@@ -195,6 +203,9 @@ fence-kept
 stray-heading-out
 summary-goes-to-operator
 placeable
+heading-fix-placeable
+trailing-prose-held
+hash-summary-held
 probes-kept" "$parsed"
 
 # The count guard fires when a parser loses or invents a block: a split that

@@ -55,7 +55,7 @@ Verify each of the following (rules 1 to 4 against current HEAD; rules 5 and 6 a
    - You could not establish the answer, and a step depends on it: **Important**, never Critical.
    - Otherwise: report nothing.
 
-   Report at most one finding per question per external system, anchored to the first step it affects, and name the other affected steps in the statement you add. The repeated-pattern sweep below does not apply to this rule. It does apply to wrong identifiers under rule 5, where each line holding a wrong value is its own finding (values on the same line share one finding).
+   Report at most one finding per question per external system, anchored to the first step it affects, and name the other affected steps in the statement you add. The repeated-pattern sweep below does not apply to this rule. It does apply to wrong identifiers under rule 5, where each wrong value is its own finding.
 
    A silence has no wrong sentence to quote, and the calling workflow drops a finding whose `Claim` is not verbatim text of the {kind}. So anchor it:
 
@@ -100,13 +100,13 @@ Each finding is one block. Use exactly this format, including the `### <Severity
 **Reality:** <what the codebase actually says, with file:line; or what the external source says, with the URL or the probe command and its output>
 **Suggested correction:** <exact replacement text for the claim>
 
-Claim rules. The calling workflow searches the {kind} for the `Claim` string exactly, and a finding whose `Claim` it cannot find blocks the run:
+Claim rules. `Claim` is the text that is wrong, or for rule 6 the anchor. The calling workflow searches the {kind} for the `Claim` string exactly, and a finding whose `Claim` it cannot find blocks the run:
 
 - Text from a single line of the file, copied byte for byte, with no quotation marks or backticks added around it. A sentence quoted whole across a line wrap is not found: quote the part that sits on one line.
-- Enough of that line to occur once in the file. For a wrong value, quote the whole line it is on, and when one line holds several wrong values, report one finding for that line whose correction fixes all of them.
+- The smallest part of that line that holds the wrong text and occurs once in the file. Quote no more than that: another check may correct something else on the same line (a citation, a second wrong value), and a `Claim` that covers the whole line stops matching once it does. Two wrong values on one line are two findings with separate claims.
 - A wrong value inside a code fence is quoted and replaced where it is. Only annotations and rule 6 additions stay out of fences.
 - A wrong statement that wraps across lines: report the line that carries the false part and rewrite it so the sentence is true. Add a finding for another line only if it is still false once the first is applied, and write the corrections so the sentence reads correctly with all of them applied.
-- An unverified statement that wraps gets one finding, on its first line.
+- An unverified statement that wraps (Hard rule 1) gets one finding, on its first line.
 
 Use no `## ` heading other than the two named here, spelled exactly as here, and none before or between findings. Write nothing after the last finding except those two sections. After all findings, if you ran any probe of an external system, a `## Probes run` section listing each command exactly as you ran it (the calling workflow shows it to the operator; a reviewer that writes to an external system leaves no trace in the working tree, so this list is the record). Then an optional Suggestions section:
 

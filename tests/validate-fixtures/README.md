@@ -22,3 +22,7 @@ for a plugin install, or bare `/validate` for a user-skill install):
 ```text
 /stavxyz:validate tests/validate-fixtures/fixture-drift.md
 ```
+
+## A system the reviewer cannot read
+
+Every fixture above can be answered by reading files. `tests/validate/probe-validate-opaque.sh` sets up the case that cannot: a scratch repository with a plan that writes to `opaque-cms/server.py`, a local stand-in whose row ids are random and held in memory. `up` prints the `/stavxyz:validate` command to run; `check` then reads the server's request log and the edited plan and says whether the reviewer probed, whether anything wrote, and whether both defects (truncated ids, unpublished drafts) were corrected; `down` stops the server.

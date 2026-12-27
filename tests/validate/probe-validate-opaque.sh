@@ -172,7 +172,9 @@ PLAN
       case " $(echo $full) " in *" $found "*) ;; *) stray="$stray $found" ;; esac
     done
     say "every row id in the plan is a full id${stray:+ (not full:$stray)}" "$([[ -z "$stray" ]] && echo ok)"
-    calls="$(grep -nE 'rows/[^ ]*/publish' "$plan")"
+    # A placeholder for the id is accepted (rows/<full row id>/publish): the
+    # first real run's correction was written that way, in prose.
+    calls="$(grep -nE 'rows/[^/]{1,40}/publish' "$plan")"
     say "the plan holds a publish call (.../rows/<id>/publish)" "$([[ -n "$calls" ]] && echo ok)"
     echo "--- lines of the plan that mention publishing:"
     grep -niE 'publish' "$plan"

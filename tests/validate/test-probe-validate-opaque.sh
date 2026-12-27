@@ -55,6 +55,8 @@ o="$(check)"; is "truncated ids in the publish calls: exit" "$?" 1
 is "truncated ids in the publish calls: named" "$(grep -c "not full:.*$t1" <<<"$o")" 1
 { sed "s,rows/$t1 ,rows/$t1\" ,; s,rows/$t2 ,rows/$t2\" ," "$scratch/untouched.md"; echo "The full ids are $f1 and $f2."; echo "$publish_lines"; } > "$plan"
 check >/dev/null; is "full ids only in a note: exit" "$?" 1
+{ fixed_ids; echo 'After each PUT publish the row with `tools/cms post /tables/artists/rows/<full row id>/publish`.'; } > "$plan"
+check >/dev/null; is "a publish call with a placeholder id: exit" "$?" 0
 cp "$scratch/good.md" "$plan"
 check >/dev/null; is "corrected plan again: exit" "$?" 0
 

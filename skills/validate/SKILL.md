@@ -16,7 +16,7 @@ disable-model-invocation: false
 
 Validate the spec or plan at $ARGUMENTS.
 
-This skill runs polish-pr-style multi-reviewer validation. Two reviewers run in parallel — fact-check (claims about existing code) and SOLID/hygiene (design direction) — with bespoke prompt templates inside this skill folder. Findings are addressed in-spec by default. Three gating conditions trigger user approval before edits proceed: (1) deferral candidates, (2) Critical fact-check findings (per-finding confirmation), (3) SOLID `net-negative` findings.
+This skill runs polish-pr-style multi-reviewer validation. Two reviewers run in parallel, fact-check (claims about existing code, and what the document claims or leaves unsaid about external systems) and SOLID/hygiene (design direction), with bespoke prompt templates inside this skill folder. Findings are addressed in-spec by default. Three gating conditions trigger user approval before edits proceed: (1) deferral candidates, (2) Critical fact-check findings (per-finding confirmation), (3) SOLID `net-negative` findings.
 
 The canonical severity list is `Critical / Important / Medium / Low / Nitpick`. The reviewer prompts emit findings at exactly these levels; this workflow's parser expects exactly these levels. Adding or renaming a level is a coordinated change across all three files in this skill folder.
 
@@ -190,7 +190,7 @@ In a **single message**, dispatch BOTH reviewers via the Task tool. Both Task ca
 - Task call 1: `subagent_type: general-purpose`, `prompt: <fact-check-reviewer.md content with placeholders filled in>`, `description: "Fact-check <kind> against codebase"`
 - Task call 2: `subagent_type: general-purpose`, `prompt: <solid-hygiene-reviewer.md content with placeholders filled in>`, `description: "SOLID review of <kind> design"`
 
-The `general-purpose` subagent type ships with the full tool set — Edit and Write are technically available, and Bash isn't filterable to specific commands. The reviewer prompts include hard rules forbidding Edit/Write and mutating Bash commands; enforcement is at the reviewer's discretion (the prompt's authority). If a reviewer disobeys (writes to disk or mutates the working tree), this would surface as unexpected file changes the operator would notice — a soft trust boundary, not a hard one.
+The `general-purpose` subagent type ships with the full tool set: Edit and Write are technically available, and Bash isn't filterable to specific commands. The reviewer prompts include hard rules forbidding Edit/Write and mutating Bash commands; enforcement is at the reviewer's discretion (the prompt's authority). If a reviewer disobeys (writes to disk or mutates the working tree), this would surface as unexpected file changes the operator would notice: a soft trust boundary, not a hard one. A write to an external system leaves no such trace. The fact-check reviewer may run read-only probes of external systems, and ends its output with a `## Probes run` section listing each command; copy that section into the final report verbatim, under a "Probes the fact-check reviewer ran:" heading, so the operator can see what touched a live system. It is not a finding block and is not parsed as one.
 
 Wait for both Task calls to complete. Capture each reviewer's output as `FACT_CHECK_RAW` and `SOLID_RAW`.
 
@@ -371,7 +371,7 @@ If user picks `Address`: continue to next gate; the edit phase will redesign the
 If user picks `Accept`: record acceptance in the finding's metadata; the edit phase will append an "Accepted net-negative tradeoff" annotation to the spec section.
 If user picks `Escalate`: see "Escalate path" below.
 
-**Gate 3 — Critical fact-check findings.** For each finding with `source: fact-check` AND `severity: Critical`, call AskUserQuestion: question = "Critical fact-check finding: <finding's summary>. The reviewer says <claim> in the spec is incorrect; reality per the codebase is <reality>. Apply the suggested correction, skip this finding (treat as advisory), or abort the run?", header = "Critical fact-check", options = `[{label: "Apply suggested correction"}, {label: "Skip this finding (treat as advisory)"}, {label: "Abort validate"}]`.
+**Gate 3: Critical fact-check findings.** For each finding with `source: fact-check` AND `severity: Critical`, call AskUserQuestion: question = "Critical fact-check finding: <finding's summary>. Spec text: <claim>. Evidence: <reality>. Proposed replacement: <suggested_correction>. Apply the suggested correction, skip this finding (treat as advisory), or abort the run?", header = "Critical fact-check", options = `[{label: "Apply suggested correction"}, {label: "Skip this finding (treat as advisory)"}, {label: "Abort validate"}]`.
 
 If user picks `Apply`: proceed to edit phase, which will apply the correction.
 If user picks `Skip`: the finding is downgraded to Low-severity advisory; no edit is applied.
@@ -424,7 +424,7 @@ Exit `2`, or the Bash call timing out, sets `CURRENCY_UNVERIFIED=1` as in the pr
 
 After the first Edit call begins, validate's own writes will advance mtime — no further re-stats are meaningful.
 
-Apply findings in this order: **`source: citations` first**, then the reviewers'. Order matters because the supersession rule below drops whichever finding of a pair is reached second, and "a `citations` finding always wins its pair" would otherwise be reversed for every pair that dedupe does not cover (dedupe fires only at similarity ≥ `DEDUPE_SIMILARITY`; the band below it lands here instead).
+Apply findings in this order: **additive findings first** (any finding whose `suggested_correction` contains its `claim` verbatim: it adds a statement or an annotation after the claim and leaves the claim in place, so it cannot overtake another finding), then **`source: citations`**, then the rest of the reviewers'. Order matters because the supersession rule below drops whichever finding of a pair is reached second, and "a `citations` finding always wins its pair" would otherwise be reversed for every pair that dedupe does not cover (dedupe fires only at similarity ≥ `DEDUPE_SIMILARITY`; the band below it lands here instead).
 
 For each finding to apply (after gating resolutions), apply this loop:
 
@@ -434,7 +434,7 @@ For each finding to apply (after gating resolutions), apply this loop:
 
    Keep the spec's **pre-edit** content — the bytes as read before the first Edit of this run — and search THAT for the same `claim`:
 
-   - **Superseded claims** — present in the pre-edit content, absent now. An Edit applied earlier in this run overtook it. Add to `SUPERSEDED_FINDINGS`, make no Edit, continue. **This is not a hallucination and must not block.**
+   - **Superseded claims**: present in the pre-edit content, absent now. An Edit applied earlier in this run overtook it. Add to `SUPERSEDED_FINDINGS`, make no Edit, continue. **This is not a hallucination and must not block.** One exception: an additive finding (its `suggested_correction` contains its `claim`) is never superseded, because the Edit that changed its sentence did not add the statement it carries. The ordering above normally prevents this; when it happens anyway (one claim contains another), insert the added statement after the edited sentence, and if you cannot place it, add the finding to `UNAPPLIED_FINDINGS`, which blocks a clean bless.
    - **Hallucinated** — absent from the pre-edit content too. The reviewer quoted text the spec never contained. Downgrade to a Low-severity advisory, add to `HALLUCINATED_FINDINGS`, and skip the Edit.
 
    The pre-edit content is the decisive test, and it is why this step does not consult the location key. A location-key proxy ("some finding at this location was applied, so this must be superseded") would classify an INVENTED quote as superseded whenever any other finding touched the same line — and superseded never blocks and is not a bless caveat, so a genuine hallucination would pass straight into auto-continue. The pre-edit bytes answer the actual question, cannot be fooled, and hold whether or not dedupe worked.
@@ -449,9 +449,7 @@ For each finding to apply (after gating resolutions), apply this loop:
 
    The corrected text depends on the finding type:
 
-   - **Mechanical drift** (path moved, line range stale, function renamed): replace verbatim with the verified reality from the finding's `reality` field. No annotation needed.
-
-   - **External-system findings** (a `fact-check` finding whose `suggested_correction` holds an `UNVERIFIED:` annotation, or one from the reviewer's rule 6, which states something the spec left unsaid about an external system): `old_string` = the `claim` text, `new_string` = the **`suggested_correction` verbatim**. For these the correction is the claim's own sentence with the annotation or the missing statement added, and `reality` is the evidence for it, not replacement text.
+   - **`fact-check` findings, all of them** (mechanical drift, a wrong value from an external system, an `UNVERIFIED:` annotation, a statement the spec left unsaid): `old_string` = the `claim` text, `new_string` = the **`suggested_correction` verbatim**. The reviewer's template defines that field as the exact replacement text for the claim. `reality` is the evidence (a `file:line`, or a probe's command and output) and is never written into the spec.
 
    - **`source: citations` findings** that reach this point (i.e. survived the step-2 guard, so their correction carries no `[manual] ` marker): `old_string` = the `claim` text, `new_string` = the **`suggested_correction` verbatim**. No annotation.
 
@@ -646,6 +644,8 @@ A bless is **clean** only when the spec/plan is blessed AND every one of these c
   This is the same rule already applied to reviewer contradictions below, and a net-negative is the stronger signal: one reviewer asserting the change is harmful, not two reviewers disagreeing. Note the incentives if `Address` were exempt — `Accept`, where the operator consciously takes the tradeoff with eyes open, would block, while `Address`, where the controller rewrites the section, would not. The honest resolution would be penalized and the self-graded one rewarded.
 - Skipped Critical fact-checks (Gate 3 `Skip`, downgraded to advisory) = 0
 - Hallucinated findings (`HALLUCINATED_FINDINGS`) = 0
+- Additive findings that could not be placed (`UNAPPLIED_FINDINGS`) = 0
+- `UNVERIFIED:` annotations in the spec after the edits = 0, counting those in prose only (not the string quoted inside a code span or a code fence). Each one marks something about an external system that a step depends on and that nobody could establish, so the spec can bless but must not auto-continue into planning or implementation on it.
 - **Important**-severity unapplied citation findings (`MANUAL_FINDINGS`) = 0. These are citations the checker proved wrong and cannot repair mechanically, so nothing downstream will catch them: without this line a spec with thirty broken citations blesses clean and auto-continues into planning with every one intact.
 
   **`Low`-severity `[manual]` findings do NOT gate.** Those are citations the checker could not *determine* — an ambiguous bare filename, an anchor that identifies no single line, a submodule with nothing checked out. The citation may well be correct. They are surfaced under "Manual citations:" and left alone. Measured on one real repository, 55 of 57 findings were that class; gating on them meant no document could ever bless clean, which is how a check stops being read. `--strict` promotes every one of them to `Important`, so a hardening run gates on all of them — that is what the flag is for.

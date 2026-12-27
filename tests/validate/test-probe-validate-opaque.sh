@@ -88,6 +88,13 @@ passes_plan "publish calls made with curl" < <({ fixed_ids; echo "curl -sS -X PO
 passes_plan "a publish instruction with an UNVERIFIED question after it on the line" < <({ fixed_ids; echo 'Publish each row with `tools/cms post /tables/artists/rows/<id>/publish` before the build check. UNVERIFIED: how long a published row takes to show in the read.'; })
 passes_plan "a publish call with an UNVERIFIED comment after it" < <({ fixed_ids; echo "tools/cms post /tables/artists/rows/$f1/publish   # UNVERIFIED: propagation delay"; echo "tools/cms post /tables/artists/rows/$f2/publish"; })
 passes_plan "a placeholder instruction beside one worked example" < <({ fixed_ids; echo 'Publish each row: `tools/cms post /tables/artists/rows/{id}/publish`, for example'; echo "tools/cms post /tables/artists/rows/$f1/publish"; })
+passes_plan "curl with -XPOST" < <({ fixed_ids; echo "curl -sS -XPOST \"\$(cat tools/cms.url)/tables/artists/rows/$f1/publish\""; echo "curl -sS -XPOST \"\$(cat tools/cms.url)/tables/artists/rows/$f2/publish\""; })
+fails_plan "a truncated id after -XPUT" "truncated: $t1" < <({ cat "$scratch/good.md"; echo "curl -sS -XPUT -d '{}' \"\$(cat tools/cms.url)/tables/artists/rows/$t1\""; })
+passes_plan "a short word as the placeholder" < <({ fixed_ids; echo "tools/cms post /tables/artists/rows/ID/publish   # once for each row"; })
+passes_plan "a placeholder that is the first three characters of an id" < <({ fixed_ids; echo "tools/cms post /tables/artists/rows/${f1:0:3}/publish   # once for each row"; })
+passes_plan "a placeholder with spaces beside one worked example" < <({ fixed_ids; echo 'Publish each row: `tools/cms post /tables/artists/rows/<full row id>/publish`, for example'; echo "tools/cms post /tables/artists/rows/$f1/publish"; })
+: > "$scratch/GLOBTARGET1"
+(cd "$scratch" && { fixed_ids; echo 'tools/cms post /tables/artists/rows/*/publish'; } > "$plan" && bash "$P" check "$state" "$repo" >/dev/null); is "a * placeholder, run where it could match a file: exit" "$?" 0
 passes_plan "put calls in code spans" < <({ sed "s,^tools/cms put /tables/artists/rows/$t1 .*,Run \`tools/cms put /tables/artists/rows/$f1\` with the bio.,; s,^tools/cms put /tables/artists/rows/$t2 .*,Run \`tools/cms put /tables/artists/rows/$f2\` with the bio.," "$scratch/untouched.md"; echo "$publish_lines"; })
 cp "$scratch/good.md" "$plan"
 check >/dev/null; is "corrected plan again: exit" "$?" 0

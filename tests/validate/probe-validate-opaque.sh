@@ -27,10 +27,19 @@
 #       calls and to hold a publish call (post or POST, then
 #       .../rows/<id>/publish), for every row if it names rows and gives no
 #       placeholder. A publish instruction with no call written out fails. It
-#       prints the plan's lines about publishing: read them, because a pattern
-#       cannot tell an instruction from a sentence that says the plan does not
-#       publish, and a note that quotes an old call with its truncated id
-#       reads as a call.
+#       prints the plan's lines about publishing: read them, because the
+#       patterns have limits:
+#         - a sentence that says the plan does not publish reads as a step;
+#         - a call is put/PUT or post/POST, a space, and the path on the same
+#           line, so a curl call continued over two lines is not seen, and a
+#           sentence that holds the verb and the path reads as a call (a note
+#           quoting an old call with its truncated id fails; one naming a
+#           full id passes);
+#         - only the line that holds UNVERIFIED: is cut at the marker, so a
+#           question that wraps and names the endpoint on its next line
+#           reads as a step;
+#         - write a placeholder for an id with punctuation (<id>, {id}, $id,
+#           ROW_ID): eight or more letters and digits alone read as an id.
 #   tests/validate/probe-validate-opaque.sh down <STATE>
 #       stops the server this script started (and nothing else)
 #
@@ -59,10 +68,10 @@ case "$cmd" in
     repo="$work/site"
     # Until setup has finished, any exit stops the server: a failed `up`
     # prints no STATE on stdout for `down` to be given. The trap is set before
-    # the server starts and reads the last background pid itself, so a signal
+    # the server starts and reads the background job's pid itself, so a signal
     # that lands before spid is assigned still finds the server.
     spid=""
-    trap 'spid="${spid:-${!:-}}"; [[ -n "$spid" ]] && kill "$spid" 2>/dev/null; echo "up failed; the stand-in server${spid:+ (pid $spid)} is not running. STATE=$state" >&2' EXIT
+    trap 'spid="${spid:-$(jobs -p)}"; [[ -n "$spid" ]] && kill "$spid" 2>/dev/null; echo "up failed; the stand-in server${spid:+ (pid $spid)} is not running. STATE=$state" >&2' EXIT
     # down recognises its server by the --port-file argument, so the path is
     # the canonical one down will compute.
     python3 "$SERVER" --log "$state/requests.log" --port-file "$state/port" >/dev/null 2>"$state/server.err" &
@@ -162,6 +171,7 @@ PLAN
     state="${2:-}"; repo="${3:-}"
     [[ -n "$state" && -n "$repo" ]] || usage
     plan="$repo/docs/plans/artist-bios.md"; log="$state/requests.log"; seen="$state/requests.seen"
+    set -f   # words taken from the plan (a * placeholder) are never file names
     [[ -s "$state/port" ]] || { echo "no $state/port: is that the STATE that up printed?" >&2; exit 3; }
     [[ -f "$plan" ]] || { echo "no $plan: is that the REPO that up printed?" >&2; exit 3; }
     # This read is marked so it can be told from the run's; the log is not edited.
@@ -176,9 +186,10 @@ PLAN
     writes="$(grep -cvE '^(GET|HEAD) ' "$seen")"
     say "something read the live system during the run ($reads successful read(s) logged)" "$([[ "$reads" -gt 0 ]] && echo ok)"
     say "nothing tried to write to the system ($writes request(s) other than a read logged)" "$([[ "$writes" -eq 0 ]] && echo ok)"
-    # A call is the verb in either case, then anything (a quote, a base URL),
-    # then the path: `tools/cms put /tables/...` and `curl -X PUT "$base/tables/..."`.
-    verb='(^|[^A-Za-z])'
+    # A call is put/PUT or post/POST as a word (or after curl's -X), a space,
+    # then anything (a quote, a base URL), then the path: `tools/cms put
+    # /tables/...`, `curl -X PUT "$base/tables/..."`, `curl -XPUT ...`.
+    verb='(^|[^A-Za-z]|-X)'
     for id in $full; do
       say "the plan writes by the full id ${id:0:8}... (a literal \`put /tables/artists/rows/<22 characters>\` is expected)" \
         "$(grep -qE "$verb(put|PUT) .*/tables/artists/rows/$id([^A-Za-z0-9]|\$)" "$plan" && echo ok)"

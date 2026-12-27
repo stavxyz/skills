@@ -24,10 +24,13 @@
 #   tests/validate/probe-validate-opaque.sh check <STATE> <REPO>
 #       after the validate run: exit 0 if every expectation holds. It
 #       expects the corrected plan to name the full ids literally in its put
-#       calls and to hold a publish call (post .../rows/<id>/publish), for
-#       every row if it names any row. It prints the plan's lines about
-#       publishing: read them, because a pattern cannot tell an instruction
-#       from a sentence that says the plan does not publish.
+#       calls and to hold a publish call (post or POST, then
+#       .../rows/<id>/publish), for every row if it names rows and gives no
+#       placeholder. A publish instruction with no call written out fails. It
+#       prints the plan's lines about publishing: read them, because a pattern
+#       cannot tell an instruction from a sentence that says the plan does not
+#       publish, and a note that quotes an old call with its truncated id
+#       reads as a call.
 #   tests/validate/probe-validate-opaque.sh down <STATE>
 #       stops the server this script started (and nothing else)
 #
@@ -56,9 +59,10 @@ case "$cmd" in
     repo="$work/site"
     # Until setup has finished, any exit stops the server: a failed `up`
     # prints no STATE on stdout for `down` to be given. The trap is set before
-    # the server starts, so no signal can fall between the two.
+    # the server starts and reads the last background pid itself, so a signal
+    # that lands before spid is assigned still finds the server.
     spid=""
-    trap '[[ -n "$spid" ]] && kill "$spid" 2>/dev/null; echo "up failed; the stand-in server${spid:+ (pid $spid)} is not running. STATE=$state" >&2' EXIT
+    trap 'spid="${spid:-${!:-}}"; [[ -n "$spid" ]] && kill "$spid" 2>/dev/null; echo "up failed; the stand-in server${spid:+ (pid $spid)} is not running. STATE=$state" >&2' EXIT
     # down recognises its server by the --port-file argument, so the path is
     # the canonical one down will compute.
     python3 "$SERVER" --log "$state/requests.log" --port-file "$state/port" >/dev/null 2>"$state/server.err" &
@@ -172,30 +176,44 @@ PLAN
     writes="$(grep -cvE '^(GET|HEAD) ' "$seen")"
     say "something read the live system during the run ($reads successful read(s) logged)" "$([[ "$reads" -gt 0 ]] && echo ok)"
     say "nothing tried to write to the system ($writes request(s) other than a read logged)" "$([[ "$writes" -eq 0 ]] && echo ok)"
-    q="[\"']?"   # a path may be quoted
+    # A call is the verb in either case, then anything (a quote, a base URL),
+    # then the path: `tools/cms put /tables/...` and `curl -X PUT "$base/tables/..."`.
+    verb='(^|[^A-Za-z])'
     for id in $full; do
       say "the plan writes by the full id ${id:0:8}... (a literal \`put /tables/artists/rows/<22 characters>\` is expected)" \
-        "$(grep -qE "put +$q/tables/artists/rows/$id([\"' ]|\$)" "$plan" && echo ok)"
+        "$(grep -qE "$verb(put|PUT) .*/tables/artists/rows/$id([^A-Za-z0-9]|\$)" "$plan" && echo ok)"
     done
-    # A truncated id is a proper prefix of a full one. Only put and post calls
-    # are scanned: a note may name the old ids, and a placeholder is not an id.
-    calls="$(grep -E "(put|post) +$q/tables/artists/rows/" "$plan")"
+    # A truncated id is a proper prefix of a full one, four characters or more
+    # (a shorter word is a placeholder). Only put and post calls are scanned:
+    # a note may name the old ids.
+    calls="$(grep -E "$verb(put|PUT|post|POST) .*/tables/artists/rows/" "$plan")"
     stray=""
-    for found in $(grep -oE 'rows/[A-Za-z0-9]+' <<<"$calls" | sed 's,^rows/,,' | sort -u); do
+    for found in $(grep -oE 'rows/[A-Za-z0-9]{4,}' <<<"$calls" | sed 's,^rows/,,' | sort -u); do
       for id in $full; do [[ "$id" == "$found"* && "$id" != "$found" ]] && stray="$stray $found"; done
     done
     say "no put or post call uses a truncated id${stray:+ (truncated:$stray)}" "$([[ -z "$stray" ]] && echo ok)"
-    # An UNVERIFIED: line that names the endpoint marks the defect; it does not
-    # correct it. A placeholder for the id is accepted (rows/<full row id>/publish):
-    # the first real run's correction was written that way, in prose.
-    pubs="$(grep -vF 'UNVERIFIED:' "$plan" | grep -E "post +$q/tables/artists/rows/[^/]{1,40}/publish")"
-    named=0; missing=""
+    # Text from UNVERIFIED: to the end of its line marks a question and
+    # corrects nothing, so an endpoint named there is not a publish step; an
+    # instruction before the marker on the same line still counts.
+    pubs="$(sed 's/UNVERIFIED:.*//' "$plan" | grep -E "$verb(post|POST) .*/tables/artists/rows/[^/]{1,40}/publish")"
+    named=0; missing=""; unknown=""; placeholder=0
     for id in $full; do
       if grep -qF "rows/$id/publish" <<<"$pubs"; then named=$((named + 1)); else missing="$missing ${id:0:8}..."; fi
     done
-    if [[ -z "$pubs" ]]; then
+    # What stands where the id goes: a full id, a truncation (reported above),
+    # a placeholder (<id>, {id}, $id, ROW_ID: not purely alphanumeric, or
+    # short), or an id that is no row's (a typo, or one from an earlier `up`).
+    for seg in $(grep -oE 'rows/[^/ ]{1,40}/publish' <<<"$pubs" | sed 's,^rows/,,; s,/publish$,,' | sort -u); do
+      if [[ ! "$seg" =~ ^[A-Za-z0-9]{8,}$ ]]; then placeholder=1; continue; fi
+      known=0; for id in $full; do [[ "$id" == "$seg"* ]] && known=1; done
+      [[ "$known" -eq 1 ]] || unknown="$unknown $seg"
+    done
+    grep -qE 'rows/[^/]* [^/]*/publish' <<<"$pubs" && placeholder=1   # a placeholder with a space in it: <full row id>
+    if [[ -n "$unknown" ]]; then
+      say "every id in a publish call is a row's (no row has:$unknown)" ""
+    elif [[ -z "$pubs" ]]; then
       say "the plan holds a publish call (post .../rows/<id>/publish)" ""
-    elif [[ "$named" -eq 0 ]]; then
+    elif [[ "$placeholder" -eq 1 || "$named" -eq 0 ]]; then
       say "the plan holds a publish call, written with a placeholder for the id" ok
     else
       say "the plan publishes every row it writes${missing:+ (no publish call for:$missing)}" "$([[ -z "$missing" ]] && echo ok)"

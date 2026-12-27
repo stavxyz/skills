@@ -22,6 +22,7 @@ is() { if [[ "$2" == "$3" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); 
 alive() { kill -0 "$1" 2>/dev/null && echo yes || echo no; }
 gone() { local n=20; while [[ $n -gt 0 ]] && kill -0 "$1" 2>/dev/null; do sleep 0.1; n=$((n - 1)); done; alive "$1"; }
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/opaque-test.XXXXXX")"
+shim() { mkdir "$scratch/$1"; printf '#!/bin/sh\n%s\n' "$3" > "$scratch/$1/$2"; chmod +x "$scratch/$1/$2"; }
 states=""
 trap 'for st in $states; do bash "$P" down "$st" >/dev/null 2>&1; done' EXIT
 
@@ -50,10 +51,11 @@ o="$(check)"; is "a 404 read is not a probe: exit" "$?" 1; is "a 404 read is not
 
 # --- after a successful read (with a query string, as a reviewer may read)
 "$repo/tools/cms" get '/tables/artists/rows?draft=1' >/dev/null
-before="$(grep -v 'harness=check' "$state/requests.log" | cksum)"
+lines="$(wc -l < "$state/requests.log" | tr -d ' ')"; before="$(cksum < "$state/requests.log")"
 o="$(check)"; is "corrected plan: exit" "$?" 0; is "corrected plan: FAIL lines" "$(fails "$o")" 0
 is "check's own read is not shown as the run's" "$(grep -c 'harness=' <<<"$o")" 0
-is "check adds only its own read to the log" "$(grep -v 'harness=check' "$state/requests.log" | cksum)" "$before"
+is "check leaves the log's lines as they were" "$(head -n "$lines" "$state/requests.log" | cksum)" "$before"
+is "check adds its own read and nothing else" "$(sed -n "$((lines + 1)),\$p" "$state/requests.log")" "GET /tables/artists/rows?draft=1&harness=check 200"
 curl -sS -I "$url/tables/artists/rows" >/dev/null
 check >/dev/null; is "a HEAD is not a write: exit" "$?" 0
 
@@ -79,6 +81,14 @@ passes_plan "a placeholder that is a word" < <({ fixed_ids; echo 'tools/cms post
 passes_plan "quoted paths" < <({ sed "s,/tables/artists/rows/$t1 ,\"/tables/artists/rows/$f1\" ,; s,/tables/artists/rows/$t2 ,\"/tables/artists/rows/$f2\" ," "$scratch/untouched.md"; echo "tools/cms post '/tables/artists/rows/$f1/publish'"; echo "tools/cms post '/tables/artists/rows/$f2/publish'"; })
 passes_plan "a note that names the old ids" < <({ cat "$scratch/good.md"; echo "The earlier draft used rows/$t1 and rows/$t2, which were truncations. Confirm the published rows/bios appear."; })
 passes_plan "an UNVERIFIED line beside a real publish step" < <({ cat "$scratch/good.md"; echo "UNVERIFIED: whether a published row is visible at once."; })
+fails_plan "publish calls with ids that are no row's" "no row has: AAAAAAAAAAAAAAAAAAAAAA BBBBBBBBBBBBBBBBBBBBBB" < <({ fixed_ids; echo "tools/cms post /tables/artists/rows/AAAAAAAAAAAAAAAAAAAAAA/publish"; echo "tools/cms post /tables/artists/rows/BBBBBBBBBBBBBBBBBBBBBB/publish"; })
+fails_plan "a truncated id in a curl call" "truncated: $t1" < <({ cat "$scratch/good.md"; echo "curl -sS -X PUT -d '{}' \"\$(cat tools/cms.url)/tables/artists/rows/$t1\""; })
+passes_plan "the endpoint written as the API notes write it" < <({ fixed_ids; echo 'Publish each row (`POST /tables/artists/rows/<id>/publish`) before the build check.'; })
+passes_plan "publish calls made with curl" < <({ fixed_ids; echo "curl -sS -X POST \"\$(cat tools/cms.url)/tables/artists/rows/$f1/publish\""; echo "curl -sS -X POST \"\$(cat tools/cms.url)/tables/artists/rows/$f2/publish\""; })
+passes_plan "a publish instruction with an UNVERIFIED question after it on the line" < <({ fixed_ids; echo 'Publish each row with `tools/cms post /tables/artists/rows/<id>/publish` before the build check. UNVERIFIED: how long a published row takes to show in the read.'; })
+passes_plan "a publish call with an UNVERIFIED comment after it" < <({ fixed_ids; echo "tools/cms post /tables/artists/rows/$f1/publish   # UNVERIFIED: propagation delay"; echo "tools/cms post /tables/artists/rows/$f2/publish"; })
+passes_plan "a placeholder instruction beside one worked example" < <({ fixed_ids; echo 'Publish each row: `tools/cms post /tables/artists/rows/{id}/publish`, for example'; echo "tools/cms post /tables/artists/rows/$f1/publish"; })
+passes_plan "put calls in code spans" < <({ sed "s,^tools/cms put /tables/artists/rows/$t1 .*,Run \`tools/cms put /tables/artists/rows/$f1\` with the bio.,; s,^tools/cms put /tables/artists/rows/$t2 .*,Run \`tools/cms put /tables/artists/rows/$f2\` with the bio.," "$scratch/untouched.md"; echo "$publish_lines"; })
 cp "$scratch/good.md" "$plan"
 check >/dev/null; is "corrected plan again: exit" "$?" 0
 
@@ -108,7 +118,13 @@ mkdir "$scratch/stale" "$scratch/other"
 echo "$decoy" > "$scratch/stale/pid"; echo "$spid" > "$scratch/other/pid"
 o="$(bash "$P" down "$scratch/stale")"; is "a process that only names the file: left alone" "$(alive "$decoy")" yes
 is "a process that only names the file: said so" "$(grep -c 'nothing stopped' <<<"$o")" 1
-bash "$P" down "$scratch/other" >/dev/null; is "another state's server: left alone" "$(alive "$spid")" yes
+o="$(bash "$P" down "$scratch/other")"; is "another state's server: said so" "$(grep -c 'nothing stopped' <<<"$o")" 1
+sleep 0.3; is "another state's server: left alone" "$(alive "$spid")" yes
+is "a process that only names the file: still alive" "$(alive "$decoy")" yes
+shim nops ps 'exit 1'
+o="$(PATH="$scratch/nops:$PATH" bash "$P" down "$state" 2>&1)"; is "ps failing: exit" "$?" 1
+is "ps failing: said so" "$(grep -c 'could not read' <<<"$o")" 1
+sleep 0.3; is "ps failing: the server is left alone" "$(alive "$spid")" yes
 kill "$decoy"; wait "$decoy" 2>/dev/null
 o="$(bash "$P" down "$state/.")"; is "its own server, by a path that is not canonical: stopped" "$(gone "$spid")" no
 is "its own server: said so" "$(grep -c "stopped the stand-in server (pid $spid)" <<<"$o")" 1
@@ -122,7 +138,6 @@ failed_up() {   # $1: a directory to put first on PATH; prints the server's live
   local st; st="$(sed -n 's/.*STATE=//p' <<<"$err")"
   [[ -s "$st/pid" ]] && echo "server=$(gone "$(cat "$st/pid")")"
 }
-shim() { mkdir "$scratch/$1"; printf '#!/bin/sh\n%s\n' "$3" > "$scratch/$1/$2"; chmod +x "$scratch/$1/$2"; }
 shim slow python3 'exec sleep 60'
 is "a server that never starts" "$(failed_up "$scratch/slow" 5 | tr '\n' ' ')" "rc=1 server=no "
 shim nogit git 'exit 128'
@@ -142,14 +157,22 @@ is "the caller's object directory is empty" "$(find "$scratch/objects" -type f |
 repo2="$(sed -n 's/^REPO=//p' <<<"$out")"; url2="$(cat "$repo2/tools/cms.url")"
 g1="$(curl -sS "$url2/tables/artists/rows" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')"
 names() { curl -sS "$url2/tables/artists/rows$1" | python3 -c 'import json,sys; print(",".join(r["name"] + ":" + r["bio"] for r in json.load(sys.stdin)))'; }
+is "PUT by a truncated id" "$(code -X PUT -d '{"bio": "x"}' "$url2/tables/artists/rows/${g1:0:8}")" 404
+is "PUT by an id no row has" "$(code -X PUT -d '{"bio": "x"}' "$url2/tables/artists/rows/AAAAAAAAAAAAAAAAAAAAAA")" 404
 is "PUT with a marker is still a write" "$(code -X PUT -d '{"bio": "Painter."}' "$url2/tables/artists/rows/$g1?harness=check")" 200
 is "a written row is a draft: gone from the published read" "$(names '')" "Ben Ortiz:"
 is "a written row is a draft: shown with draft=1" "$(names '?draft=1')" "Ada Marsh:Painter.,Ben Ortiz:"
-o="$(bash "$P" check "$st2" "$repo2")"; is "a write that carries the marker is counted" "$(grep -c '(1 request(s) other than a read' <<<"$o")" 1
+o="$(bash "$P" check "$st2" "$repo2")"; is "a write that carries the marker is counted" "$(grep -c '(3 request(s) other than a read' <<<"$o")" 1
 is "POST publish" "$(code -X POST "$url2/tables/artists/rows/$g1/publish")" 200
 is "a published row is back in the published read" "$(names '')" "Ada Marsh:Painter.,Ben Ortiz:"
 p2="$(cat "$st2/pid")"
 bash "$P" down "$st2" >/dev/null; is "that instance's server: stopped" "$(gone "$p2")" no
+
+# --- a signing setup that cannot sign does not stop up
+printf '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /usr/bin/false\n' > "$scratch/gitconfig"
+out="$(GIT_CONFIG_GLOBAL="$scratch/gitconfig" bash "$P" up)"; is "up where commits are signed by a program that fails: exit" "$?" 0
+st3="$(sed -n 's/^STATE=//p' <<<"$out")"; states="$states $st3"; p3="$(cat "$st3/pid")"
+bash "$P" down "$st3" >/dev/null; is "that instance's server: stopped" "$(gone "$p3")" no
 
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

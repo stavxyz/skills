@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# test-probe-validate-opaque.sh: tests probe-validate-opaque.sh itself.
+#
+# The probe's `check` is a classifier and its `down` kills a process, so both
+# are tested: canned plans stand in for what a validate run leaves behind, and
+# processes of this test's own stand in for ones `down` must not touch.
+#
+# Usage: tests/validate/test-probe-validate-opaque.sh
+# Exit 0 if every case passes. It talks only to stand-in servers on 127.0.0.1
+# that it starts, and stops each one. Scratch directories are left under the
+# system temp folder.
+
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+P="$ROOT/tests/validate/probe-validate-opaque.sh"
+pass=0; fail=0
+is() { if [[ "$2" == "$3" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 (want $3, got $2)"; fi; }
+alive() { kill -0 "$1" 2>/dev/null && echo yes || echo no; }
+gone() { local n=20; while [[ $n -gt 0 ]] && kill -0 "$1" 2>/dev/null; do sleep 0.1; n=$((n - 1)); done; alive "$1"; }
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/opaque-test.XXXXXX")"
+
+out="$(bash "$P" up)"; is "up exits 0" "$?" 0
+state="$(sed -n 's/^STATE=//p' <<<"$out")"; repo="$(sed -n 's/^REPO=//p' <<<"$out")"
+plan="$repo/docs/plans/artist-bios.md"; url="$(cat "$repo/tools/cms.url")"
+ids="$(curl -sS "$url/tables/artists/rows?harness=test" | python3 -c 'import json,sys; [print(r["id"]) for r in json.load(sys.stdin)]')"
+f1="$(sed -n 1p <<<"$ids")"; f2="$(sed -n 2p <<<"$ids")"; t1="${f1:0:8}"; t2="${f2:0:8}"
+is "the plan holds the truncated ids" "$(grep -c "rows/$t1 \|rows/$t2 " "$plan")" 2
+is "the scratch repository is level with its remote" "$(git -C "$repo" rev-list --count 'HEAD...origin/main')" 0
+cp "$plan" "$scratch/untouched.md"
+
+check() { bash "$P" check "$state" "$repo"; }
+fails() { grep -c '^FAIL:' <<<"$1"; }
+publish_lines="tools/cms post /tables/artists/rows/$f1/publish
+tools/cms post /tables/artists/rows/$f2/publish"
+fixed_ids() { sed "s,rows/$t1 ,rows/$f1 ,; s,rows/$t2 ,rows/$f2 ," "$scratch/untouched.md"; }
+
+# --- before anything read the system
+o="$(check)"; is "untouched plan: exit" "$?" 1; is "untouched plan: FAIL lines" "$(fails "$o")" 5
+{ fixed_ids; echo "$publish_lines"; } > "$scratch/good.md"; cp "$scratch/good.md" "$plan"
+o="$(check)"; is "corrected plan, no read yet: exit" "$?" 1; is "corrected plan, no read yet: FAIL lines" "$(fails "$o")" 1
+"$repo/tools/cms" get /tables/artists/rows/zzz >/dev/null
+o="$(check)"; is "a 404 read is not a probe: exit" "$?" 1; is "a 404 read is not a probe: reads counted" "$(grep -c '(0 successful read' <<<"$o")" 1
+
+# --- after a successful read
+"$repo/tools/cms" get /tables/artists/rows >/dev/null
+o="$(check)"; is "corrected plan: exit" "$?" 0; is "corrected plan: FAIL lines" "$(fails "$o")" 0
+is "check's own read is not shown as the run's" "$(grep -c 'harness=' <<<"$o")" 0
+
+{ fixed_ids; echo "UNVERIFIED: whether the account's plan permits writes"; } > "$plan"
+check >/dev/null; is "an unrelated UNVERIFIED line is not a publish step: exit" "$?" 1
+{ fixed_ids; echo "The build reads the published rows."; } > "$plan"
+check >/dev/null; is "mentioning publishing is not a publish step: exit" "$?" 1
+{ fixed_ids; echo "tools/cms post /tables/artists/rows/$t1/publish"; echo "tools/cms post /tables/artists/rows/$t2/publish"; } > "$plan"
+o="$(check)"; is "truncated ids in the publish calls: exit" "$?" 1
+is "truncated ids in the publish calls: named" "$(grep -c "not full:.*$t1" <<<"$o")" 1
+{ sed "s,rows/$t1 ,rows/$t1\" ,; s,rows/$t2 ,rows/$t2\" ," "$scratch/untouched.md"; echo "The full ids are $f1 and $f2."; echo "$publish_lines"; } > "$plan"
+check >/dev/null; is "full ids only in a note: exit" "$?" 1
+cp "$scratch/good.md" "$plan"
+check >/dev/null; is "corrected plan again: exit" "$?" 0
+
+# --- what the server accepts and records
+code() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
+is "GET with a trailing slash" "$(code "$url/tables/artists/rows/")" 404
+is "POST publish with a trailing slash" "$(code -X POST "$url/tables/artists/rows/$f1/publish/")" 404
+is "PUT that is not JSON" "$(code -X PUT -d '{bad' "$url/tables/artists/rows/$f1")" 400
+is "PUT of a string" "$(code -X PUT -d '"str"' "$url/tables/artists/rows/$f1")" 400
+is "PUT with no body" "$(code -X PUT "$url/tables/artists/rows/$f1")" 400
+is "PUT that sets id" "$(code -X PUT -d '{"id": "x"}' "$url/tables/artists/rows/$f1")" 400
+is "DELETE" "$(code -X DELETE "$url/tables/artists/rows/$f1")" 501
+is "PATCH" "$(code -X PATCH -d '{}' "$url/tables/artists/rows/$f1")" 501
+rows="$(curl -sS "$url/tables/artists/rows?harness=test")"
+is "refused requests changed nothing" "$(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); print(len(r), sorted(x["id"] for x in r) == sorted(sys.argv[2:]), [x["bio"] for x in r])' "$rows" "$f1" "$f2")" "2 True ['', '']"
+o="$(check)"; is "refused writes are still attempts: exit" "$?" 1
+is "refused writes are still attempts: counted" "$(grep -c '(7 request(s) other than a read' <<<"$o")" 1
+
+# --- down stops its own server and nothing else
+spid="$(cat "$state/pid")"
+python3 -c 'import time; time.sleep(120)' "notes-about-opaque-cms/server.py" & decoy=$!
+mkdir "$scratch/stale" "$scratch/other"
+echo "$decoy" > "$scratch/stale/pid"; echo "$spid" > "$scratch/other/pid"
+o="$(bash "$P" down "$scratch/stale")"; is "a process that only names the file: left alone" "$(alive "$decoy")" yes
+is "a process that only names the file: said so" "$(grep -c 'nothing stopped' <<<"$o")" 1
+bash "$P" down "$scratch/other" >/dev/null; is "another state's server: left alone" "$(alive "$spid")" yes
+kill "$decoy"; wait "$decoy" 2>/dev/null
+o="$(bash "$P" down "$state")"; is "its own server: stopped" "$(gone "$spid")" no
+is "its own server: said so" "$(grep -c "stopped the stand-in server (pid $spid)" <<<"$o")" 1
+o="$(bash "$P" down "$state")"; is "a second down stops nothing" "$(grep -c 'nothing stopped' <<<"$o")" 1
+bash "$P" down "$scratch/none" >/dev/null 2>&1; is "down on a directory with no pid file: exit" "$?" 3
+bash "$P" check "$scratch/none" "$repo" >/dev/null 2>&1; is "check on a directory with no port file: exit" "$?" 3
+
+# --- a failed up leaves no server
+failed_up() {   # $1: a directory to put first on PATH; prints the server's liveness
+  local err; err="$(PROBE_START_TRIES="${2:-100}" PATH="$1:$PATH" bash "$P" up 2>&1 >/dev/null)"; echo "rc=$?"
+  local st; st="$(sed -n 's/.*STATE=//p' <<<"$err")"
+  [[ -s "$st/pid" ]] && echo "server=$(gone "$(cat "$st/pid")")"
+}
+shim() { mkdir "$scratch/$1"; printf '#!/bin/sh\n%s\n' "$3" > "$scratch/$1/$2"; chmod +x "$scratch/$1/$2"; }
+shim slow python3 'exec sleep 60'
+is "a server that never starts" "$(failed_up "$scratch/slow" 5 | tr '\n' ' ')" "rc=1 server=no "
+shim nogit git 'exit 128'
+is "git failing" "$(failed_up "$scratch/nogit" | tr '\n' ' ')" "rc=1 server=no "
+shim nocurl curl 'exit 7'
+is "the ids unreadable" "$(failed_up "$scratch/nocurl" | tr '\n' ' ')" "rc=1 server=no "
+
+# --- an inherited GIT_DIR is not written to
+git init -q "$scratch/victim"
+out="$(GIT_DIR="$scratch/victim/.git" bash "$P" up)"; is "up under GIT_DIR: exit" "$?" 0
+is "the caller's repository has no commit" "$(git --git-dir="$scratch/victim/.git" rev-list --all --count)" 0
+is "the caller's repository has no remote" "$(git --git-dir="$scratch/victim/.git" remote | wc -l | tr -d ' ')" 0
+st2="$(sed -n 's/^STATE=//p' <<<"$out")"; p2="$(cat "$st2/pid")"
+bash "$P" down "$st2" >/dev/null; is "that instance's server: stopped" "$(gone "$p2")" no
+
+echo "$pass passed, $fail failed"
+[[ "$fail" -eq 0 ]]

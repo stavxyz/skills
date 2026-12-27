@@ -25,4 +25,10 @@ for a plugin install, or bare `/validate` for a user-skill install):
 
 ## A system the reviewer cannot read
 
-Every fixture above can be answered by reading files. `tests/validate/probe-validate-opaque.sh` sets up the case that cannot: a scratch repository with a plan that writes to `opaque-cms/server.py`, a local stand-in whose row ids are random and held in memory. `up` prints the `/stavxyz:validate` command to run; `check` then reads the server's request log and the edited plan and says whether the reviewer probed, whether anything wrote, and whether both defects (truncated ids, unpublished drafts) were corrected; `down` stops the server.
+No fixture above needs a live system whose state is outside the repository. `tests/validate/probe-validate-opaque.sh` sets up the case that does: a scratch repository with a plan that writes to `opaque-cms/server.py`, a local stand-in whose row ids are random and held in memory. Run it after any change to rules 5 or 6 of `fact-check-reviewer.md`.
+
+- `up` prints the `/stavxyz:validate` command to run.
+- `check` then reads the server's request log and the edited plan. It says whether anything read the system during the run, whether anything tried to write, whether every row id in the plan is now a full id, and whether the plan now holds a publish call. The log cannot say who made a request, so make none yourself between `up` and `check`.
+- `down` stops the server.
+
+`tests/validate/test-probe-validate-opaque.sh` tests the probe itself: canned plans that `check` must pass or fail, requests the log must record, and the processes `down` must leave alone.

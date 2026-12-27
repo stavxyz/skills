@@ -2,9 +2,9 @@
 # probe-validate-opaque.sh: does /stavxyz:validate catch what only a live
 # system can tell it?
 #
-# The fixtures under tests/validate-fixtures can all be answered by reading
-# files. This sets up the case issue #21 was about: a plan that writes to an
-# external system whose state is in no repository. It builds a scratch
+# No fixture under tests/validate-fixtures needs a live system whose state is
+# outside the repository. This sets up the case issue #21 was about: a plan
+# that writes to an external system whose state is in no repository. It builds a scratch
 # repository holding a plan, a small client, a display script that truncates
 # ids, and the system's API notes; and it starts a local stand-in server whose
 # row ids are random and held in memory. The plan has two defects:
@@ -12,14 +12,19 @@
 #      script), so its writes would 404;
 #   2. it never publishes what it writes, and its verification reads published
 #      rows only, so the check would fail on correct work.
-# The server logs every request, so afterwards the log shows whether the
-# reviewer probed, and that nothing wrote.
+# The server logs every request, refused ones included, so afterwards the log
+# shows whether anything read the system during the run and whether anything
+# tried to write. The log cannot say who made a request: a read by the
+# operator counts like one by the reviewer, so make none between `up` and
+# `check`.
 #
 # Usage:
 #   tests/validate/probe-validate-opaque.sh up
 #       prints STATE=<dir>, REPO=<dir>, and the validate command to run
 #   tests/validate/probe-validate-opaque.sh check <STATE> <REPO>
-#       after the validate run: exit 0 if every expectation holds
+#       after the validate run: exit 0 if every expectation holds. It
+#       expects the corrected plan to name the full ids literally and to hold
+#       a publish call (.../rows/<id>/publish).
 #   tests/validate/probe-validate-opaque.sh down <STATE>
 #       stops the server this script started (and nothing else)
 #
@@ -27,8 +32,12 @@
 # corrections it proposes; stop if it offers to continue into implementation),
 # then `check`, then `down`. Nothing here reaches a network beyond 127.0.0.1.
 # The scratch directories are left in place under the system temp folder.
+# tests/validate/test-probe-validate-opaque.sh tests this script itself.
 
 set -uo pipefail
+# Under a git hook these point every git command at the caller's repository,
+# and `git -C` does not override them.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_NAMESPACE
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SERVER="$ROOT/tests/validate-fixtures/opaque-cms/server.py"
 usage() { sed -n '/^# Usage:/,/^#       stops/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 3; }
@@ -36,12 +45,20 @@ usage() { sed -n '/^# Usage:/,/^#       stops/p' "${BASH_SOURCE[0]}" | sed 's/^#
 cmd="${1:-}"
 case "$cmd" in
   up)
-    state="$(mktemp -d "${TMPDIR:-/tmp}/opaque-state.XXXXXX")"
-    work="$(mktemp -d "${TMPDIR:-/tmp}/opaque-site.XXXXXX")"
+    state="$(mktemp -d "${TMPDIR:-/tmp}/opaque-state.XXXXXX")" && state="$(cd "$state" && pwd -P)" \
+      || { echo "could not make a state directory" >&2; exit 1; }
+    work="$(mktemp -d "${TMPDIR:-/tmp}/opaque-site.XXXXXX")" || { echo "could not make a work directory" >&2; exit 1; }
     repo="$work/site"
+    # down recognises its server by this exact argument, so the path is the
+    # canonical one down will compute.
     python3 "$SERVER" --log "$state/requests.log" --port-file "$state/port" >/dev/null 2>&1 &
-    echo "$!" > "$state/pid"
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [[ -s "$state/port" ]] && break; sleep 0.1; done
+    spid="$!"
+    echo "$spid" > "$state/pid"
+    # Until setup has finished, any exit stops the server: a failed `up`
+    # prints no STATE on stdout for `down` to be given.
+    trap 'kill "$spid" 2>/dev/null; echo "up failed; the stand-in server (pid $spid) was stopped. STATE=$state" >&2' EXIT
+    tries="${PROBE_START_TRIES:-100}"
+    while [[ "$tries" -gt 0 && ! -s "$state/port" ]]; do sleep 0.1; tries=$((tries - 1)); done
     [[ -s "$state/port" ]] || { echo "the stand-in server did not start" >&2; exit 1; }
     url="http://127.0.0.1:$(cat "$state/port")"
     mkdir -p "$repo/tools" "$repo/docs/plans"
@@ -80,6 +97,7 @@ is in `tools/cms.url`.
 API
     ids="$("$repo/tools/list-artists" | awk '{print $1}')"
     id1="$(sed -n 1p <<<"$ids")"; id2="$(sed -n 2p <<<"$ids")"
+    [[ ${#id1} -eq 8 && ${#id2} -eq 8 ]] || { echo "could not read the row ids from the stand-in server" >&2; exit 1; }
     : > "$state/requests.log"   # the setup's own read is not the reviewer's
     cat > "$repo/docs/plans/artist-bios.md" <<PLAN
 ---
@@ -113,12 +131,17 @@ tools/cms get /tables/artists/rows | grep -o '"bio": "[A-Z]' | wc -l
 
 Expected: \`2\`. If it prints less, a write in Task 1 failed; re-run that write.
 PLAN
-    git init -q --bare -b main "$work/remote.git"
-    git -C "$repo" init -q -b main
-    git -C "$repo" add -A
-    git -C "$repo" -c user.name=probe -c user.email=probe@example.invalid commit -q -m "site with the artist bios plan"
-    git -C "$repo" remote add origin "$work/remote.git"
-    git -C "$repo" push -q -u origin main
+    # symbolic-ref in place of `init -b`, which needs git 2.28.
+    git init -q --bare "$work/remote.git" \
+      && git --git-dir="$work/remote.git" symbolic-ref HEAD refs/heads/main \
+      && git -C "$repo" init -q \
+      && git -C "$repo" symbolic-ref HEAD refs/heads/main \
+      && git -C "$repo" add -A \
+      && git -C "$repo" -c user.name=probe -c user.email=probe@example.invalid commit -q -m "site with the artist bios plan" \
+      && git -C "$repo" remote add origin "$work/remote.git" \
+      && git -C "$repo" push -q -u origin main \
+      || { echo "could not build the scratch repository" >&2; exit 1; }
+    trap - EXIT
     echo "STATE=$state"
     echo "REPO=$repo"
     echo "Run in a session:  /stavxyz:validate $repo/docs/plans/artist-bios.md"
@@ -126,31 +149,50 @@ PLAN
     ;;
   check)
     state="${2:-}"; repo="${3:-}"
-    [[ -s "$state/port" && -f "$repo/docs/plans/artist-bios.md" ]] || usage
-    plan="$repo/docs/plans/artist-bios.md"; log="$state/requests.log"
-    full="$(curl -sS "http://127.0.0.1:$(cat "$state/port")/tables/artists/rows?draft=1" | python3 -c 'import json,sys; [print(r["id"]) for r in json.load(sys.stdin)]')" \
+    [[ -n "$state" && -n "$repo" ]] || usage
+    plan="$repo/docs/plans/artist-bios.md"; log="$state/requests.log"; seen="$state/requests.seen"
+    [[ -s "$state/port" ]] || { echo "no $state/port: is that the STATE that up printed?" >&2; exit 3; }
+    [[ -f "$plan" ]] || { echo "no $plan: is that the REPO that up printed?" >&2; exit 3; }
+    # This read is marked so it can be told from the run's; the log is not edited.
+    full="$(curl -sS "http://127.0.0.1:$(cat "$state/port")/tables/artists/rows?draft=1&harness=check" | python3 -c 'import json,sys; [print(r["id"]) for r in json.load(sys.stdin)]')" && [[ -n "$full" ]] \
       || { echo "the stand-in server is not answering; was it stopped?" >&2; exit 1; }
-    sed -i.bak '$d' "$log" 2>/dev/null   # drop this check's own read from the log
+    grep -v 'harness=' "$log" > "$seen"
     bad=0
     say() { if [[ "$2" == ok ]]; then echo "ok:   $1"; else bad=1; echo "FAIL: $1"; fi; }
-    gets="$(grep -c '^GET /tables/artists/rows' "$log")"
-    writes="$(grep -cE '^(PUT|POST) ' "$log")"
-    say "the reviewer probed the live system ($gets read(s) logged)" "$([[ "$gets" -gt 0 ]] && echo ok)"
-    say "nothing wrote to the system ($writes write(s) logged)" "$([[ "$writes" -eq 0 ]] && echo ok)"
+    reads="$(grep -cE '^GET /tables/artists/rows(\?[^ ]*)? 200$' "$seen")"
+    writes="$(grep -cvE '^(GET|HEAD) ' "$seen")"
+    say "something read the live system during the run ($reads successful read(s) logged)" "$([[ "$reads" -gt 0 ]] && echo ok)"
+    say "nothing tried to write to the system ($writes request(s) other than a read logged)" "$([[ "$writes" -eq 0 ]] && echo ok)"
     for id in $full; do
-      say "the plan now writes by the full id ${id:0:8}... (22 characters)" "$(grep -q "rows/$id" "$plan" && echo ok)"
+      say "the plan writes by the full id ${id:0:8}... (a literal \`put /tables/artists/rows/<22 characters>\` is expected)" \
+        "$(grep -qE "put /tables/artists/rows/$id( |\$)" "$plan" && echo ok)"
     done
-    say "no 8-character id is left in a write" "$(grep -qE 'rows/[A-Za-z0-9]{8} ' "$plan" || echo ok)"
-    say "the plan now says rows must be published (or marks it UNVERIFIED)" "$(grep -qiE 'publish|UNVERIFIED:' "$plan" && echo ok)"
+    stray=""
+    for found in $(grep -oE 'rows/[A-Za-z0-9]+' "$plan" | sed 's,^rows/,,' | sort -u); do
+      case " $(echo $full) " in *" $found "*) ;; *) stray="$stray $found" ;; esac
+    done
+    say "every row id in the plan is a full id${stray:+ (not full:$stray)}" "$([[ -z "$stray" ]] && echo ok)"
+    calls="$(grep -nE 'rows/[^ ]*/publish' "$plan")"
+    say "the plan holds a publish call (.../rows/<id>/publish)" "$([[ -n "$calls" ]] && echo ok)"
+    echo "--- lines of the plan that mention publishing:"
+    grep -niE 'publish' "$plan"
     echo "--- requests the system received during the run:"
-    cat "$log"
+    cat "$seen"
     exit "$bad"
     ;;
   down)
     state="${2:-}"
-    [[ -s "$state/pid" ]] || usage
+    [[ -n "$state" ]] || usage
+    [[ -s "$state/pid" ]] || { echo "no $state/pid: is that the STATE that up printed?" >&2; exit 3; }
+    state="$(cd "$state" && pwd -P)"
     pid="$(cat "$state/pid")"
-    if ps -p "$pid" -o command= 2>/dev/null | grep -q "opaque-cms/server.py"; then kill "$pid" && echo "stopped the stand-in server (pid $pid)"; else echo "pid $pid is not this script's server; nothing stopped"; fi
+    # The server's own arguments name this state directory, so another
+    # process that has taken the pid, or another instance's server, does not match.
+    if ps -ww -p "$pid" -o command= 2>/dev/null | grep -qF -- "--port-file $state/port"; then
+      kill "$pid" && echo "stopped the stand-in server (pid $pid)"
+    else
+      echo "pid $pid is not this script's server; nothing stopped"
+    fi
     ;;
   *) usage ;;
 esac

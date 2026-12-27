@@ -175,7 +175,12 @@ Installed this way they are **user skills**, which are not namespaced — so you
     │                      #   and with --script <installed copy> after a plugin update)
     │                      #   and probe-currency-states.sh, a table of about forty checkout states with the verdict
     │                      #   each must get (run it after any change to how staleness is decided)
-    ├── validate-fixtures/ # sample specs for exercising validate by hand
+    │                      #   and probe-validate-opaque.sh, which sets up a plan against a system whose state is in
+    │                      #   no repository, for a real /stavxyz:validate run, and checks the result (run it after
+    │                      #   any change to fact-check-reviewer.md rules 5 or 6); test-probe-validate-opaque.sh
+    │                      #   tests that probe
+    ├── validate-fixtures/ # sample specs for exercising validate by hand; opaque-cms/server.py is the stand-in system
+    │                      #   that probe-validate-opaque.sh starts
     ├── polish-pr/         # automated tests for resolve-pr-remotes.sh, reword-commits.py, and wait-for-pr-checks.sh;
     │                      #   probe-rest-fallback-live.sh runs the watcher on real PRs over GraphQL and
     │                      #   over REST and compares (run it after any change to how the watcher reads)

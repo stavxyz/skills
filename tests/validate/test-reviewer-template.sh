@@ -27,7 +27,7 @@ has   "literal identifiers are checked"              "$T" "an abbreviated, trunc
 for q in "**Write then read.**" "**Identifier format.**" "**Credential reach.**" "**Propagation.**" "**Plan or tier.**"; do
   has "the sweep asks: $q" "$T" "$q"
 done
-has   "a silence is anchored to prose"               "$T" "\`Claim\` is prose from the {kind}, on one line"
+has   "a silence is anchored to prose"               "$T" "**\`Claim\`**: prose from the {kind}, on one line"
 has   "an unanswered question is annotated"          "$T" "UNVERIFIED: <the question>"
 has   "a check that fails on correct work is graded" "$T" "a check that fails on correct work is the wrong result"
 has   "the no-claims line accounts for external systems" "$T" "and touches no external system, output a single line"
@@ -35,12 +35,12 @@ has   "SKILL.md applies the correction for every fact-check finding" "$S" "**\`f
 has   "and never writes the evidence into the spec"  "$S" "and is never written into the spec"
 lacks "the case that wrote the reality field over the claim" "$S" "replace verbatim with the verified reality"
 has   "additive findings are applied first"          "$S" "**additive findings first**"
-has   "an additive finding is never superseded"      "$S" "An additive finding (its \`suggested_correction\` contains its \`claim\`) is never superseded"
+has   "an additive finding is never superseded"      "$S" "An additive finding (as defined above) is never superseded"
 has   "an UNVERIFIED annotation blocks auto-continue" "$S" "\`UNVERIFIED:\` annotations in the spec after the edits = 0"
 has   "a true assumption is not reported"            "$T" "The answer shows the steps work as written: **report nothing.**"
 has   "could-not-establish is Important"             "$T" "**Important**, never Critical"
 has   "one finding per question per system"          "$T" "Report at most one finding per question per external system"
-has   "the anchor is never inside a code fence"      "$T" "It is never a line inside a code fence, a heading, or a table row"
+has   "the anchor is never inside a code fence"      "$T" "Never a line inside a code fence, a heading, or a table row"
 has   "no credential is fetched"                     "$T" "Never fetch one from a password manager or keychain"
 has   "a probe does not wait on a prompt"            "$T" "or it needs an approval or a prompt, which you do not wait for"
 has   "evidence is redacted"                         "$T" "naming a credential by its variable and never by its value"
@@ -49,21 +49,30 @@ has   "a GET is not proof of read-only"              "$T" "Being a GET does not 
 has   "a display script is not a source"             "$T" "A script that formats for display"
 has   "an external system is defined"                "$T" "The local filesystem, git, and the operating system are not"
 has   "the reviewer lists its probes"                "$T" "## Probes run"
-has   "only the two trailing sections end a block"   "$S" "matches \`^## (Probes run|Suggestions)\\s*$\`"
-has   "parsed findings are counted against headings" "$S" "if that number differs from the findings parsed plus the parse failures, block"
-has   "a corrected value is not matched again"       "$S" "the corrected text would otherwise match again"
+has   "the split ignores headings inside a fence"    "$S" "Split at each line outside a code fence that starts with \`### \`"
+has   "stray headings and separators are trimmed"    "$S" "remove from its end, repeatedly, blank lines and any line outside a code fence that is \`---\` or starts with \`## \`"
+has   "a correction that adds a section goes to the operator" "$S" "do not apply it: add the finding to \`UNAPPLIED_FINDINGS\`"
+has   "every block is counted, bad severities too"   "$S" "must equal the number of blocks (findings parsed, plus both classes of parse failure, plus any block step 5 falls back on)"
+has   "a corrected value is not matched again"       "$S" "already contains this finding's whole \`suggested_correction\`"
+has   "other findings on an edited line still count" "$S" "Any other occurrence counts, including one in a line an earlier Edit changed"
+has   "several wrong values on a line are one finding" "$T" "when one line holds several wrong values, report one finding for that line"
 has   "an additive finding is never replace_all"     "$S" "never for an additive finding"
-has   "a wrong value is quoted with its whole line"  "$T" "for a wrong value, the whole line it is on"
-has   "a wrapped wrong statement is one finding"     "$T" "report one finding on the line that carries the false part"
+has   "a wrong value is quoted with its whole line"  "$T" "For a wrong value, quote the whole line it is on"
+has   "a wrapped wrong statement is one finding"     "$T" "report the line that carries the false part and rewrite it so the sentence is true"
+has   "corrections to a wrapped statement compose"   "$T" "write the corrections so the sentence reads correctly with all of them applied"
+has   "an unverified wrapped statement is one finding" "$T" "An unverified statement that wraps gets one finding, on its first line"
+has   "a non-unique anchor is extended, not moved"   "$T" "extend it leftward along its own line until it occurs once"
+has   "the trailing sections match loosely"          "$S" "(ignoring case)"
+has   "a non-unique additive placement is widened"   "$S" "widen \`old_string\` and \`new_string\` with the neighbouring text"
 has   "the reviewer adds no other ## heading"        "$T" "Use no \`## \` heading other than the two named here"
 has   "could-not-verify findings are listed"          "$S" "List every finding in \`COULD_NOT_VERIFY\` under a \"Could not verify:\" subsection"
 has   "an answered annotation is reported by its answer" "$T" "Once you can answer it, report by the answer"
 has   "unapplied findings are listed in the report"  "$S" "List every finding in \`UNAPPLIED_FINDINGS\` under an \"Unapplied:\" subsection"
-has   "a correction equal to its claim gets no Edit" "$S" "gets no Edit: add it to \`COULD_NOT_VERIFY\` before step 2"
+has   "a correction equal to its claim gets no Edit" "$S" "Skip second, if the correction changes nothing"
 lacks "no reference to the removed mechanical-drift case" "$S" "mechanical-drift bullet"
 has   "an unverifiable Low claim keeps its text"     "$T" "a \`Suggested correction\` that is the claim's text unchanged"
 has   "SKILL.md shows the probes to the operator"    "$S" "Probes the fact-check reviewer ran:"
-has   "every Claim is one line, copied byte for byte" "$T" "Always text from a single line of the file, copied byte for byte"
+has   "every Claim is one line, copied byte for byte" "$T" "Text from a single line of the file, copied byte for byte"
 has   "an anchor ends at the sentence's punctuation" "$T" "ending at that sentence's final punctuation or at the colon that introduces a fence"
 has   "an annotation stays out of a code span too"   "$T" "inside a code fence or a code span"
 has   "a verified annotation is removed"             "$T" "the claim without the annotation"
@@ -103,14 +112,19 @@ out = """## Findings
 **Location:** a.md:1
 **Claim:** Task 2 verifies.
 **Reality:** nothing publishes
-**Suggested correction:** Task 2 verifies.
-
-## Task 3: publish
+**Suggested correction:** Task 2 verifies. Publish first:
 
 ```
-### Low: not a finding, this is inside a fence
-## Suggestions
+### Task 3: this heading is inside a fence
+## so is this
 ```
+
+---
+
+## Important
+
+### Bogus: not a severity
+**Location:** a.md:9
 
 ### Critical: two
 **Location:** a.md:2
@@ -118,42 +132,86 @@ out = """## Findings
 **Reality:** probe says drafts
 **Suggested correction:** Set the rows: Publish each row.
 
-## Probes run
+## Summary
+
+Two findings.
+
+## Probes Run:
 
 - cms.py rows artists
 
-## Suggestions
+## suggestions
 
 Consider batching.
 """
 FENCE = re.compile(r"\s*(```|~~~)[^`]*$")
-HEAD = re.compile(r"### (Critical|Important|Medium|Low|Nitpick): ")
-TRAIL = re.compile(r"## (Probes run|Suggestions)\s*$")
-found, cur, fence, headings = [], None, False, 0
-for line in out.split("\n"):
+TRAIL = re.compile(r"## (Probes run|Suggestions):?\s*$", re.I)
+lines = out.split("\n")
+blocks, cur, fence, headings = [], None, False, 0
+for line in lines:
     if FENCE.match(line):
         fence = not fence
     elif not fence and line.startswith("### "):
-        cur = [line]; found.append(cur)
-        headings += bool(HEAD.match(line))
+        cur = [line]; blocks.append(cur); headings += 1
         continue
     elif not fence and TRAIL.match(line):
         cur = None; continue
     if cur is not None:
         cur.append(line)
-bs = ["\n".join(b) for b in found]
-field = lambda b: re.search(r"^\*\*(Suggested correction):?\*\*:?\s*(.+?)(?=^\*\*|\Z)", b, re.M | re.S).group(2).strip()
+def fenced_lines(b):
+    inside, f = set(), False
+    for n, l in enumerate(b):
+        if FENCE.match(l): f = not f
+        elif f: inside.add(n)
+    return inside
+def trim(b):
+    # SKILL.md step 1: remove from the end, repeatedly, blank lines and any
+    # unfenced line that is --- or starts with "## ".
+    while len(b) > 1:
+        last = b[-1]
+        if (len(b) - 1) not in fenced_lines(b) and (last.strip() in ("", "---") or last.startswith("## ")):
+            b.pop()
+        else:
+            break
+    return "\n".join(b)
+def unplaceable(correction):
+    b = correction.split("\n"); inside = fenced_lines(b)
+    return any(l.startswith("## ") and n not in inside for n, l in enumerate(b))
+bs = [trim(b) for b in blocks]
+field = lambda b: (re.search(r"^\*\*(Suggested correction):?\*\*:?\s*(.+?)(?=^\*\*|\Z)", b, re.M | re.S) or [None]*3)[2]
 print(len(bs), headings)
-print("section-kept" if "## Task 3: publish" in field(bs[0]) and "inside a fence" in field(bs[0]) else "section-lost")
-print(field(bs[1]))
-m = re.search(r"^## Probes run\n(.*?)(?=^## |\Z)", out, re.M | re.S)
+c0 = field(bs[0]).strip()
+print("fence-kept" if "inside a fence" in c0 and c0.endswith("```") else "fence-lost")
+print("stray-heading-out" if "## Important" not in c0 and "---" not in c0.split("```")[-1] else "stray-heading-in")
+c2 = field(bs[2]).strip()
+print("summary-goes-to-operator" if unplaceable(c2) and c2.startswith("Set the rows: Publish each row.") else "summary-applied")
+print("unplaceable" if unplaceable(c0) else "placeable")
+m = re.search(r"^## Probes run:?\n(.*?)(?=^## |\Z)", out, re.M | re.S | re.I)
 print("probes-kept" if m and "cms.py rows artists" in m.group(1) else "probes-lost")
 PY
 )"
-ck "a leading ## heading discards nothing, a correction may hold a ## section and a fence, and the trailing sections do not leak" "2 2
-section-kept
-Set the rows: Publish each row.
+ck "blocks split outside fences, a bad-severity block still counts, a stray heading is trimmed, a closing summary with a body is not applied, and the trailing sections do not leak" "3 3
+fence-kept
+stray-heading-out
+summary-goes-to-operator
+placeable
 probes-kept" "$parsed"
+
+# The count guard fires when a parser loses or invents a block: a split that
+# is not fence-aware sees a heading inside a fenced correction as a block.
+guard="$(python3 - <<'PY'
+import re
+out = "\n".join(["### Low: one", "**Suggested correction:** x", "```", "### Task 3: in a fence", "```", "", "### Low: two", "**Suggested correction:** y", ""])
+FENCE = re.compile(r"\s*(```|~~~)[^`]*$")
+unfenced, f = 0, False
+for line in out.split("\n"):
+    if FENCE.match(line): f = not f
+    elif not f and line.startswith("### "): unfenced += 1
+naive = len(re.split(r"^### ", out, flags=re.M)) - 1
+print(unfenced, naive, "guard-blocks" if unfenced != naive else "guard-silent")
+PY
+)"
+ck "the count guard catches a split that ignored a fence" "2 3 guard-blocks" "$guard"
 
 # The UNVERIFIED count SKILL.md gives, run as written: fenced text and the
 # bare marker in a code span do not count; an annotation inside a span does.

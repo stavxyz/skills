@@ -13,7 +13,7 @@ This fixture is a minimal, accurate spec used to confirm that /validate produces
 
 ## Architecture
 
-The existing checker `skills/validate/check-citations.py` defines a function `citations` that returns every citation found in a document. This fixture acknowledges the function exists at that path and proposes no changes to it.
+The existing checker `skills/validate/check-citations.py` defines a function `citations` that returns every citation found in a document outside fenced code blocks. This fixture acknowledges the function exists at that path and proposes no changes to it.
 
 ## Components
 

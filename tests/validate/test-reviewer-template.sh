@@ -35,9 +35,10 @@ has   "SKILL.md applies the correction for every fact-check finding" "$S" "**\`f
 has   "and never writes the evidence into the spec"  "$S" "and is never written into the spec"
 lacks "the case that wrote the reality field over the claim" "$S" "replace verbatim with the verified reality"
 has   "additive findings are applied first"          "$S" "**additive findings first**"
-has   "superseded means the correction is already in place" "$S" "already reads as this finding's \`suggested_correction\` would leave it"
+has   "superseded means the changed part was already replaced" "$S" "every part of the claim that this finding's correction changes was already replaced by an earlier Edit"
 has   "a finding with work left is not superseded"   "$S" "**Overtaken, with work left**"
-has   "prose after a blank line is not applied"      "$S" "a blank line followed by a line that does not open a code fence"
+has   "the checker's line number wins a disagreement" "$S" "The earlier Edit stands: for a citation that is the checker's number"
+has   "prose after a blank line is not applied"      "$S" "a blank line followed by a non-blank line that does not open a code fence"
 has   "an UNVERIFIED annotation blocks auto-continue" "$S" "\`UNVERIFIED:\` annotations in the spec after the edits = 0"
 has   "a true assumption is not reported"            "$T" "The answer shows the steps work as written: **report nothing.**"
 has   "could-not-establish is Important"             "$T" "**Important**, never Critical"
@@ -57,9 +58,9 @@ has   "a correction that adds a section goes to the operator" "$S" "do not apply
 has   "every block is counted, bad severities too"   "$S" "must equal the number of blocks (findings parsed, plus both classes of parse failure, plus any block step 5 falls back on)"
 has   "a corrected value is not matched again"       "$S" "already contains this finding's whole \`suggested_correction\`"
 has   "other findings on an edited line still count" "$S" "Any other occurrence counts, including one in a line an earlier Edit changed"
-has   "several wrong values on a line are one finding" "$T" "Two wrong values on one line are two findings with separate claims"
+has   "wrong values on one line are separate findings" "$T" "Two wrong values on one line are two findings with separate claims"
 has   "an additive finding is never replace_all"     "$S" "never for an additive finding"
-has   "a wrong value is quoted with its whole line"  "$T" "The smallest part of that line that holds the wrong text and occurs once in the file"
+has   "a Claim is the smallest unique part of its line" "$T" "The smallest part of that line that holds the wrong text and occurs once in the file"
 has   "a wrapped wrong statement is one finding"     "$T" "report the line that carries the false part and rewrite it so the sentence is true"
 has   "corrections to a wrapped statement compose"   "$T" "write the corrections so the sentence reads correctly with all of them applied"
 has   "an unverified wrapped statement is one finding" "$T" "An unverified statement that wraps (Hard rule 1) gets one finding, on its first line"
@@ -208,6 +209,37 @@ trailing-prose-held
 hash-summary-held
 probes-kept" "$parsed"
 
+# Step 2's two classes, executed on the pairs reviewers reproduced: a finding
+# is superseded when the earlier Edit replaced every part of the claim that
+# its correction changes, and overtaken when its correction also changes text
+# the earlier Edit left alone.
+classes="$(python3 - <<'PY'
+import difflib
+def changed(claim, correction):
+    spans = []
+    for op, a0, a1, _, _ in difflib.SequenceMatcher(None, claim, correction, autojunk=False).get_opcodes():
+        if op != "equal":
+            spans.append((a0, max(a1, a0 + 1)))
+    return spans
+def classify(pre, earlier_old, claim, correction):
+    start = pre.index(claim); e0 = pre.index(earlier_old); e1 = e0 + len(earlier_old)
+    for a0, a1 in changed(claim, correction):
+        if not (e0 <= start + a0 and start + a1 <= e1 + 1):
+            return "overtaken"
+    return "superseded"
+line = "The helper at `src/app.py:5-6` (`def handle`) retries 3 times."
+cite = "`src/app.py:5-6` (`def handle`)"
+print(classify(line, cite, "src/app.py:5-6", "src/app.py:2-3"))                    # a range, where the checker wrote :2
+print(classify(line, cite, "`src/app.py:5-6` (`def handle`)", "`src/app.py:2` (`def handle`)"))  # identical
+print(classify(line, cite, line, "The helper at `src/app.py:2` (`def handle`) retries 5 times."))  # also fixes a value
+print(classify(line, cite, "retries 3 times", "retries 5 times") if False else "n/a")  # a claim the citation Edit never touched is still found, so it is not classified here
+PY
+)"
+ck "a differing correction for the same citation is superseded, and a finding that also fixes a value is overtaken" "superseded
+superseded
+overtaken
+n/a" "$classes"
+
 # The count guard fires when a parser loses or invents a block: a split that
 # is not fence-aware sees a heading inside a fenced correction as a block.
 guard="$(python3 - <<'PY'
@@ -229,6 +261,13 @@ ck "the count guard catches a split that ignored a fence" "2 3 guard-blocks" "$g
 cnt_cmd="$(grep -o "awk '/\^\[\[:space:\]\]\*.*END{print n+0}'" "$S" | head -n 1)"
 printf 'Rows are drafts. UNVERIFIED: is a write visible?\nThe marker `UNVERIFIED:` is named here.\nLimit is `UNVERIFIED: 500 rows`.\n```\nUNVERIFIED: in a fence\n```\n```inline``` starts this prose line.\nUNVERIFIED: after an inline span that looks like a fence\n' > "$tmp/doc.md"
 if [[ -n "$cnt_cmd" ]]; then ck "the UNVERIFIED count command counts 3 of 5" 3 "$(eval "$cnt_cmd \"$tmp/doc.md\"")"; else fail=$((fail + 1)); echo "FAIL: SKILL.md does not give the UNVERIFIED count command"; fi
+
+# The "clean" fixture is only clean if what it names exists in this repository.
+for f in $(grep -oE '`(skills|tests)/[A-Za-z0-9_./-]+`' "$F/fixture-clean.md" | tr -d '`' | sort -u); do
+  if [[ -f "$ROOT/$f" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: fixture-clean.md names a file that does not exist: $f"; fi
+done
+has "the clean fixture's function exists" "$ROOT/skills/validate/check-citations.py" "def citations("
+has "the clean fixture's variable exists" "$ROOT/tests/validate/test-citations.sh" 'CHECKER="$REPO_ROOT/skills/validate/check-citations.py"'
 
 # Every placeholder the template uses is one SKILL.md fills in.
 unknown="$(grep -oE '\{[a-z_]+\}' "$T" | sort -u | grep -vxE '\{(kind|spec_path|repo_root|head_sha)\}' || true)"

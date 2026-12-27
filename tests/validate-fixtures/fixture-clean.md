@@ -9,16 +9,16 @@ type: spec
 
 ## Goal
 
-This fixture is a minimal, accurate spec used to confirm that /validate produces few/no findings on a clean input. It references real files in this repository at known-stable line ranges and proposes no changes.
+This fixture is a minimal, accurate spec used to confirm that /validate produces few/no findings on a clean input. It references real files in this repository and proposes no changes.
 
 ## Architecture
 
-The existing utility module `admin/app/src/lib/rel-time.ts` exports a function `relTime` that returns human-readable relative timestamps like "5 minutes ago" or "3 days ago." This fixture acknowledges the function exists at that path and proposes no changes to it.
+The existing checker `skills/validate/check-citations.py` defines a function `citations` that returns every citation found in a document. This fixture acknowledges the function exists at that path and proposes no changes to it.
 
 ## Components
 
-- `admin/app/src/lib/rel-time.ts` — already contains `relTime`. No changes proposed.
-- `admin/app/src/components/sentinel/SourceList.tsx` — imports `relTime` from `../../lib/rel-time` near the top of the file. No changes proposed.
+- `skills/validate/check-citations.py`: already contains `citations`. No changes proposed.
+- `tests/validate/test-citations.sh`: sets a `CHECKER` variable to that script's path near the top of the file. No changes proposed.
 
 ## Out of scope
 

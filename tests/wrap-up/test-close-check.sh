@@ -97,6 +97,15 @@ has "a commit only in a submodule of a submodule: named" "$o" "^unpushed	$S/oute
 has "uncommitted work in a submodule is printed under its checkout, not its git folder" "$o" "^uncommitted	$S/outer/inner	"
 commit "$S/outer-wt/inner" nested-work n.txt; g -C "$S/outer-wt" add -A; g -C "$S/outer-wt" commit -q -m "move inner on the feature branch"; git -C "$S/outer-wt" push -q origin feature
 o="$(python3 "$C" branches "$S/outer" origin/main feature)"; has "a pushed branch whose worktree holds a submodule with work of its own: keep" "$o" "^keep	feature	.*only on this disk in the nested repository $S/outer-wt/inner"
+# A submodule whose one finding is a marked file: the branch is kept, and the reason does not say that anything is only on this disk.
+git init -q --bare "$S/remote3.git"; git --git-dir="$S/remote3.git" symbolic-ref HEAD refs/heads/main
+git init -q "$S/holder"; git -C "$S/holder" symbolic-ref HEAD refs/heads/main; commit "$S/holder" one a.txt
+g -C "$S/holder" submodule --quiet add "$S/remote.git" inner 2>/dev/null; g -C "$S/holder" commit -q -m "add inner"
+git -C "$S/holder" remote add origin "$S/remote3.git"; git -C "$S/holder" push -q -u origin main
+git -C "$S/holder" worktree add -q -b marked-inner "$S/holder-wt" main; g -C "$S/holder-wt" submodule --quiet update --init 2>/dev/null; git -C "$S/holder-wt" push -q origin marked-inner
+o="$(python3 "$C" branches "$S/holder" origin/main marked-inner)"; has "a pushed branch whose worktree holds a submodule with nothing of its own: removable" "$o" "^removable	marked-inner	"
+git -C "$S/holder-wt/inner" update-index --skip-worktree a.txt
+o="$(python3 "$C" branches "$S/holder" origin/main marked-inner)"; has "a pushed branch whose worktree holds a submodule with a marked file and nothing else: keep, as something to look at" "$o" "^keep	marked-inner	1 checkout\(s\) with marked paths to look at in the nested repository $S/holder-wt/inner$"
 git init -q --bare "$S/lib.git"; git --git-dir="$S/lib.git" symbolic-ref HEAD refs/heads/main; git init -q "$S/libw"; git -C "$S/libw" symbolic-ref HEAD refs/heads/main
 commit "$S/libw" one a.txt; commit "$S/libw" two a.txt; git -C "$S/libw" remote add origin "$S/lib.git"; git -C "$S/libw" push -q origin main
 git init -q --bare "$S/sup.git"; git init -q "$S/sup"; git -C "$S/sup" symbolic-ref HEAD refs/heads/main; commit "$S/sup" one a.txt
@@ -160,6 +169,16 @@ git -C "$S/assumed" update-index --assume-unchanged a.txt; echo "local tuning" >
 git -C "$S/skipped" update-index --skip-worktree a.txt; echo "local tuning" >> "$S/skipped/a.txt"
 git -C "$S/sparse" update-index --skip-worktree a.txt; rm "$S/sparse/a.txt"
 is "git status calls the three worktrees clean" "$(git -C "$S/assumed" status --porcelain; git -C "$S/skipped" status --porcelain; git -C "$S/sparse" status --porcelain)" ""
+# The commands SKILL.md gives for a marked file, run as it writes them, say which of these was edited.
+recipe="$(awk '/^   ```bash$/ {on = 1; next} /^   ```$/ {on = 0} on' "$ROOT/skills/wrap-up/SKILL.md")"
+has "SKILL.md gives commands that clear both marks in a copy of the index" "$(tr '\n' ' ' <<<"$recipe")" "--git-path index.*update-index --no-assume-unchanged -- <path>.*update-index --no-skip-worktree -- <path>.*status --porcelain -- <path>"
+asked_of_git() { local text="${recipe//<worktree>/$1}"; bash -c "${text//<path>/$2}"; }
+index_of() { cksum < "$(git -C "$1" rev-parse --path-format=absolute --git-path index)"; }
+was="$(index_of "$S/assumed") $(index_of "$S/skipped")"
+is "SKILL.md's commands: an edit to a file marked assume-unchanged shows" "$(asked_of_git "$S/assumed" a.txt)" " M a.txt"
+is "SKILL.md's commands: an edit to a file marked skip-worktree shows" "$(asked_of_git "$S/skipped" a.txt)" " M a.txt"
+is "SKILL.md's commands: a marked file that is not in the checkout shows as deleted" "$(asked_of_git "$S/sparse" a.txt)" " D a.txt"
+is "SKILL.md's commands leave each worktree's own index, and so its marks, as they were" "$(index_of "$S/assumed") $(index_of "$S/skipped") $(git -C "$S/assumed" ls-files -v a.txt) $(git -C "$S/skipped" ls-files -v a.txt)" "$was h a.txt S a.txt"
 o="$(python3 "$C" branches "$S/repo" origin/main assumed skipped sparse)"
 has "a pushed branch with an edit to a file marked assume-unchanged: keep, naming the file" "$o" "^keep	assumed	1 tracked path\(s\) in $S/assumed marked assume-unchanged or skip-worktree \(a\.txt\), where git status shows no edit$"
 has "a pushed branch with an edit to a file marked skip-worktree: keep, naming the file" "$o" "^keep	skipped	1 tracked path\(s\) in $S/skipped marked assume-unchanged or skip-worktree \(a\.txt\), where git status shows no edit$"
@@ -177,7 +196,14 @@ git init -q --bare "$S/marked.git"; git init -q "$S/marked"; git -C "$S/marked" 
 echo one > "$S/marked/a.txt"; g -C "$S/marked" add -A; g -C "$S/marked" commit -q -m base; git -C "$S/marked" push -q origin main; git -C "$S/marked" update-index --skip-worktree a.txt
 o="$(python3 "$C" unpushed "$S/marked")"; is "a marked file and nothing else: exit" "$?" 1
 is "a marked file and nothing else: the verdict says it is to look at, and not that anything is only here" "$(verdict "$o")" "VERDICT: 1 checkout(s) with marked paths to look at"
-is "the file was not edited, which the two commands the usage text names show" "$(git -C "$S/marked" hash-object -- a.txt)" "$(git -C "$S/marked" rev-parse :a.txt)"
+ln -s a.txt "$S/marked/l"; ln -s nowhere "$S/marked/dangling"; printf '#!/bin/sh\n' > "$S/marked/run.sh"; printf 'a\r\nb\r\n' > "$S/marked/crlf.txt"
+g -C "$S/marked" add -f l dangling run.sh crlf.txt; g -C "$S/marked" commit -q -m "a link, a link to nothing, a script, and a file with CRLF"; git -C "$S/marked" push -q origin main
+git -C "$S/marked" config core.autocrlf true
+for f in a.txt l dangling run.sh crlf.txt; do git -C "$S/marked" update-index --skip-worktree "$f"; done
+is "SKILL.md's commands: nothing for a file, a link, a link to nothing, a script, and a file with CRLF that nobody edited" "$(for f in a.txt l dangling run.sh crlf.txt; do asked_of_git "$S/marked" "$f" 2>&1; done)" ""
+ln -sfn crlf.txt "$S/marked/l"; chmod +x "$S/marked/run.sh"; rm "$S/marked/dangling"; printf nowhere > "$S/marked/dangling"
+is "git status shows none of the three edits" "$(git -C "$S/marked" status --porcelain)" ""
+is "SKILL.md's commands: a link pointed elsewhere, a link replaced by a file with its text, and a script made executable each show" "$(for f in l dangling run.sh; do asked_of_git "$S/marked" "$f" 2>/dev/null; done | tr '\n' '|')" " M l| T dangling| M run.sh|"
 # A marked symlink whose target is gone is still in the checkout, and still a thing an edit can hide in.
 git -C "$S/repo" worktree add -q -b linked "$S/linked" main; ln -s a.txt "$S/linked/l"; g -C "$S/linked" add l; g -C "$S/linked" commit -q -m "a link"; git -C "$S/linked" push -q origin linked
 git -C "$S/linked" update-index --assume-unchanged l; rm "$S/linked/l"; ln -s no-such-file "$S/linked/l"
@@ -244,7 +270,7 @@ has "a landed commit to a file whose name holds a newline, changed on the base s
 has "a landed commit to one file: removable" "$o" "^removable	one-file	origin/main has it as the branch left it, in "
 has "a landed rename of a file the base had changed first: removable" "$o" "^removable	renamed	origin/main has it as the branch left it, in "
 has "a new file and a move of a submodule's pointer, landed as two commits: removable, in the one that moved the pointer" "$o" "^removable	two-kinds	origin/main has it as the branch left it, in ${two_landed:0:12}$"
-has "a submodule's pointer moved and moved back within the branch: keep, naming the path" "$o" "^keep	pointer-back	1 path\(s\) it changed and then put back \(sub\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
+has "a submodule's pointer moved and moved back within the branch: keep, naming the path" "$o" "^keep	pointer-back	1 path\(s\) it changed and then put back, or used only in between as a file's name \(sub\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
 # The settings that decided what a comparison of patches read, as this one once was, those a merge
 # obeys, and the one that hides a submodule's path from git's own diff.
 for kv in log.follow=true diff.renames=false merge.renames=false color.ui=always diff.ignoreSubmodules=all diff.submodule=log diff.context=0 diff.relative=true merge.conflictStyle=diff3 submodule.sub.ignore=all; do git -C "$pid" config "${kv%%=*}" "${kv#*=}"; done
@@ -340,6 +366,12 @@ real_git="$(command -v git)"; mkdir "$S/no-merge" "$S/no-init"
 printf '%s\n' '#!/bin/sh' 'for a in "$@"; do [ "$a" = merge-tree ] && { n=$(cat "${STUB_SEEN:-/dev/null}" 2>/dev/null); n=${n:-0}; echo $((n + 1)) > "${STUB_SEEN:-/dev/null}"; [ "$n" -ge "${STUB_AFTER:-0}" ] && { echo "$STUB_SAYS" >&2; exit "$STUB_EXIT"; }; }; done' "exec \"$real_git\" \"\$@\"" > "$S/no-merge/git"
 printf '%s\n' '#!/bin/sh' 'for a in "$@"; do [ "$a" = init ] && { echo "fatal: cannot make a repository here" >&2; exit 128; }; done' "exec \"$real_git\" \"\$@\"" > "$S/no-init/git"
 chmod +x "$S/no-merge/git" "$S/no-init/git"
+# No git command in a repository asks its file monitor: with core.fsmonitor=true each one would start a daemon that outlives the check.
+mkdir "$S/logged"; printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$*\" >> \"$S/logged/log\"" "exec \"$real_git\" \"\$@\"" > "$S/logged/git"; chmod +x "$S/logged/git"
+o="$(PATH="$S/logged:$PATH" python3 "$C" branches "$mrg" origin/main squash)"; has "under a git that logs its arguments: the answer is the same" "$o" "^removable	squash	origin/main has it as the branch left it, in "
+PATH="$S/logged:$PATH" python3 "$C" unpushed "$mrg" >/dev/null
+for sub in merge-tree "ls-files -v" status rev-list for-each-ref; do has "the log holds a $sub in a repository" "$(cat "$S/logged/log")" " -C .* $sub"; done
+is "every git command in a repository is run with its file monitor off" "$(grep -- ' -C ' "$S/logged/log" | grep -vc -- '^-c core\.fsmonitor=false ')" 0
 o="$(STUB_SAYS="usage: git merge-tree <base-tree> <branch1> <branch2>" STUB_EXIT=129 PATH="$S/no-merge:$PATH" python3 "$C" branches "$mrg" origin/main rebased)"; is "a git that cannot make the merge: exit" "$?" 0
 has "a git that cannot make the merge: keep, with git's complaint" "$o" "^keep	rebased	3 commit\(s\) that could not be compared with origin/main \(usage: git merge-tree"
 o="$(STUB_SAYS="fatal: not something we can merge" STUB_EXIT=1 PATH="$S/no-merge:$PATH" python3 "$C" branches "$mrg" origin/main rebased)"
@@ -409,13 +441,13 @@ swap r2 five FIVE; swap t2 ten TEN; put z base; save "and change that line again
 git -C "$hst" push -q origin main; tip="$(git -C "$hst" rev-parse origin/main)"
 o="$(python3 "$C" branches "$hst" origin/main undo stacked parked steps local under took-back took-back-2 last deep renamed reworked under-still beside long many reverted dropped moved-twice restored)"; is "branches, in the third repository: exit" "$?" 0
 has "a branch cut from a merged line before that line's last commit, squashed onto the base after the merge: removable" "$o" "^removable	deep	origin/main has it as the branch left it, in ${deep_at:0:12}$"
-has "a file added and then renamed within the branch, landed under its last name: keep, since a move is not followed" "$o" "^keep	renamed	1 path\(s\) it changed and then put back \(draft\.txt\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
-has "a file added, then moved and changed in one commit, landed as it ended: keep" "$o" "^keep	reworked	1 path\(s\) it changed and then put back \(old\.py\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
-has "a file moved away, whose first name then held other work that was removed: keep, naming that name" "$o" "^keep	moved-twice	1 path\(s\) it changed and then put back \(n\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
-has "a file the fork had, changed, moved, and moved back without the change: keep, naming both names" "$o" "^keep	restored	2 path\(s\) it changed and then put back \(q, q2\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
+has "a file added and then renamed within the branch, landed under its last name: keep, since a move is not followed" "$o" "^keep	renamed	1 path\(s\) it changed and then put back, or used only in between as a file's name \(draft\.txt\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
+has "a file added, then moved and changed in one commit, landed as it ended: keep" "$o" "^keep	reworked	1 path\(s\) it changed and then put back, or used only in between as a file's name \(old\.py\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
+has "a file moved away, whose first name then held other work that was removed: keep, naming that name" "$o" "^keep	moved-twice	1 path\(s\) it changed and then put back, or used only in between as a file's name \(n\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
+has "a file the fork had, changed, moved, and moved back without the change: keep, naming both names" "$o" "^keep	restored	2 path\(s\) it changed and then put back, or used only in between as a file's name \(q, q2\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
 has "a branch that takes out what its fork added, where a commit of the base older than the fork never had it: keep" "$o" "^keep	undo	1 commit\(s\) of work found in none of the 2 commit\(s\) of origin/main that were tried: its newest, and each older one that changes the same files, and its head is on no remote$"
 has "a branch forked from a commit that reached the base through a merge, squashed onto the base after it: removable" "$o" "^removable	stacked	origin/main has it as the branch left it, in ${stacked_at:0:12}$"
-has "a file added and removed again within the branch, whose other work landed: keep, naming the file" "$o" "^keep	parked	1 path\(s\) it changed and then put back \(experiment.py\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
+has "a file added and removed again within the branch, whose other work landed: keep, naming the file" "$o" "^keep	parked	1 path\(s\) it changed and then put back, or used only in between as a file's name \(experiment.py\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
 has "two steps in one file, the second of which landed: removable, since what a branch ends up changing is what is compared" "$o" "^removable	steps	origin/main has it as the branch left it, in [0-9a-f]{12}$"
 has "work on no commit of the base: keep, and one commit was tried" "$o" "^keep	local	1 commit\(s\) of work found in none of the 1 commit\(s\) of origin/main that were tried"
 has "work that landed under the name the base gave the file, and that the base then changed again: keep, since the commit that holds it changes none of the branch's paths" "$o" "^keep	under	1 commit\(s\) of work found in none of the 2 commit\(s\) of origin/main that were tried"
@@ -425,8 +457,8 @@ has "two lines changed and landed, then one of them put back in a commit that is
 has "the same, where the base's newest commit changed the other line again: keep, naming the commit that landed the two lines" "$o" "^keep	took-back-2	2 commit\(s\) whose last state origin/main has \(in ${took2:0:12}\), with a later one"
 has "a line put in and taken out again, squashed, where the base changed the line beside it: keep, though nothing is missing, since git cannot merge the two" "$o" "^keep	beside	2 commit\(s\) whose last state origin/main has \(in ${tip:0:12}\), $partly$"
 has "four commits, three of them landed one by one and the last nowhere: keep" "$o" "^keep	long	4 commit\(s\) whose last state origin/main has \(in ${tip:0:12}\), with a later one"
-has "four paths changed and put back: three are named, one with its tab masked, and the rest counted" "$o" "^keep	many	4 path\(s\) it changed and then put back \(odd\?name, p1, p2, and 1 more\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
-has "a path changed and put back in a branch that landed commit by commit: keep, since nothing looks for what the path was in between" "$o" "^keep	reverted	1 path\(s\) it changed and then put back \(flag\.txt\), and its own commits may be the only ones"
+has "four paths changed and put back: three are named, one with its tab masked, and the rest counted" "$o" "^keep	many	4 path\(s\) it changed and then put back, or used only in between as a file's name \(odd\?name, p1, p2, and 1 more\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
+has "a path changed and put back in a branch that landed commit by commit: keep, since nothing looks for what the path was in between" "$o" "^keep	reverted	1 path\(s\) it changed and then put back, or used only in between as a file's name \(flag\.txt\), and its own commits may be the only ones"
 has "the removal of lines that the base moved further down in one commit: removable, which the usage text says is not seen" "$o" "^removable	dropped	origin/main has it as the branch left it, in "
 # The start that failed for one commit of the base is tried second for the next: 4 merges for the newest commit,
 # 1 each for the two that hold less than the branch ends with, and 2 each for the three that hold it.

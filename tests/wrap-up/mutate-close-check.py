@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
 """mutate-close-check.py: does test-close-check.sh notice when close-check.py is broken?
 
-Usage: tests/wrap-up/mutate-close-check.py [--jobs N] [--timeout SECONDS] [--only TEXT]...
+Usage: tests/wrap-up/mutate-close-check.py [--fuzz] [--jobs N] [--timeout SECONDS] [--only TEXT]...
 
 Each mutation below breaks one behaviour of skills/wrap-up/close-check.py. The
-script and the test are copied to a scratch folder, the one change is made
-there, and the test is run. A test that still passes has MISSED that
-mutation: the behaviour is untested. A test that does not finish is HUNG,
-which proves nothing. A mutation whose text is no longer in the script
-exactly once is STALE and has to be rewritten. The unchanged script is run
-first: if its test fails, no mutation's result would mean anything, and the
-run stops. Nothing in the repository is changed. Every test run gets its own
+script, the test, and SKILL.md, whose commands the test runs, are copied to
+a scratch folder, the one change is made there, and the test is run. A test
+that still passes has MISSED that mutation: the behaviour is untested. A
+test that does not finish is HUNG, which proves nothing. A mutation whose
+text is no longer in the script exactly once is STALE and has to be
+rewritten. The unchanged script is run first: if its test fails, no
+mutation's result would mean anything, and the run stops. Nothing in the
+repository is changed. Every test run gets its own
 process group, which is stopped when the run ends or when this script is
 interrupted, and its own temp folder inside the scratch folder, which is left
 under the system temp folder. A test that is stopped cannot make readable
 again a folder it had locked, so this script does that for it.
 
+--fuzz       break tests/wrap-up/fuzz-branches.py, the check that judges
+             `branches` on random histories, and run test-fuzz-branches.sh
+             on each copy: a check that passes whatever it is given proves
+             nothing about the script. Run it after changing either file
 --jobs N     run N tests at a time (default 4). The whole run is one run of
              the test for each mutation, and the test alone took 71 seconds
              on 2026-12-28, on a 10-core Mac at a load average of 18: start
@@ -44,7 +49,31 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = "skills/wrap-up/close-check.py"
 TEST = "tests/wrap-up/test-close-check.sh"
+BESIDE = ("skills/wrap-up/SKILL.md",)   # what else the test reads, copied beside the two as it is
+FUZZ = ("tests/wrap-up/fuzz-branches.py", "tests/wrap-up/test-fuzz-branches.sh", ("skills/wrap-up/close-check.py",))
 TIMEOUT = 240
+
+FUZZ_MUTATIONS = [
+    ('fuzz: a file the named commit lacks or still has is not judged', '    wrong += [(f, "<the file>") for f in sorted(files_touched) if (f in final) != (f in state)]\n', ''),
+    ("fuzz: only the branch's first commit says what it changed", '                files_touched.add(f)\n        before = after\n    return touched, files_touched', '                files_touched.add(f)\n        before = after\n        break\n    return touched, files_touched'),
+    ('fuzz: what the branch held only in between is not judged', '    touched, files_touched, before = set(), set(), base0\n    for _, after in commits:', '    touched, files_touched, before = set(), set(), base0\n    for _, after in commits[-1:]:'),
+    ('fuzz: a line the named commit still has is not judged, only one it lacks', 'if (t in final.get(f, [])) != (t in state.get(f, []))]', 'if (t in final.get(f, [])) and not (t in state.get(f, []))]'),
+    ('fuzz: one moved line excuses everything else that is wrong', '    if all(t not in final.get(f, []) and moved(f, t) for f, t in wrong):', '    if any(t not in final.get(f, []) and moved(f, t) for f, t in wrong):'),
+    ('fuzz: a removed line the named commit has is excused wherever it is', '    if all(t not in final.get(f, []) and moved(f, t) for f, t in wrong):', '    if all(t not in final.get(f, []) for f, t in wrong):'),
+    ('fuzz: a line the base took out for good counts as one it moved', 'and f"-{tok}".encode() in lines and f"+{tok}".encode() in lines', 'and f"-{tok}".encode() in lines'),
+    ("fuzz: whether the base moved a line is asked of another diff than git's merges use", '"diff", "--histogram", "--no-ext-diff"', '"diff", "--no-ext-diff"'),
+    ('fuzz: an answer at the stated limit is counted as a violation', '        if kind == "limit":\n            tally["limits"] += 1', '        if kind == "limit":\n            tally["violations"] += 1'),
+    ('fuzz: an answer at the stated limit is not counted', '        if kind == "limit":\n            tally["limits"] += 1', '        if kind == "limit":\n            pass'),
+    ('fuzz: an answer that breaks the rule is not counted', '        elif kind == "violation":\n            tally["violations"] += 1', '        elif kind == "violation":\n            pass'),
+    ('fuzz: a script that gives no answer is no violation', '    else:   # no answer is no pass: the script failed, and says why on its last line\n        tally["violations"] += 1', '    else:   # no answer is no pass: the script failed, and says why on its last line\n        pass'),
+    ('fuzz: a seed skipped as already there is not counted', '            tally["skipped"] += 1\n', ''),
+    ('fuzz: a seed that makes no history is not counted', '            tally["empty"] += 1\n', ''),
+    ('fuzz: a run in which no branch was called removable passes', ' else "no branch was called removable, so no answer was judged" if not tally["removable"] else "")', ' else "")'),
+    ('fuzz: a run in which a history could not be built passes', 'f"{tally[\'unbuilt\']} history(ies) could not be built" if tally["unbuilt"] else "no history', '"no history'),
+    ('fuzz: a run that built no history passes', '"no history was built" if not tally["built"]\n               else ', ''),
+    ('fuzz: branches kept for one reason on different paths are separate rows', 're.sub(r" \\([^)]*\\)", "", answer.split("\\t", 2)[2])', 'answer.split("\\t", 2)[2]'),
+    ('fuzz: the rows of kept branches are not sorted', 'sorted(why_kept.items(), key=lambda kv: -kv[1])', 'sorted(why_kept.items(), key=lambda kv: kv[1])'),
+]
 
 MUTATIONS = [
     ("unpushed: commits on a remote are counted too", '"rev-list", "--count", commit, "--not", "--remotes", "--"', '"rev-list", "--count", commit, "--"'),
@@ -137,7 +166,7 @@ MUTATIONS = [
     ("branches: base's commits are tried whatever they change", " in mainline(top, f\"{fork}..{base}\", ends_with) if ", " in mainline(top, f\"{fork}..{base}\", []) if "),
     ("branches: base's side branches are walked too", "\"rev-list\", \"--first-parent\", \"--reverse\", ", "\"rev-list\", \"--reverse\", "),
     ("branches: base's commits are tried newest first", "\"--first-parent\", \"--reverse\", \"--format=%T\"", "\"--first-parent\", \"--format=%T\""),
-    ("branches: a path is read as a pattern", "[\"git\", \"--literal-pathspecs\", \"-C\", repo, *args]", "[\"git\", \"-C\", repo, *args]"),
+    ("branches: a path is read as a pattern", "[*GIT, \"--literal-pathspecs\", \"-C\", repo, *args]", "[*GIT, \"-C\", repo, *args]"),
     ("branches: past 200 paths, the wrong part of each path is asked about", "paths = sorted({path.split(b\"/\", 1)[0] for path in paths})", "paths = sorted({path.split(b\"/\", 1)[-1] for path in paths})"),
     ("branches: every path is asked about, however many", "    if len(paths) > PATHS_ASKED:", "    if False:"),
     ("branches: a commit with a message and no change is not looked for", "    if empty:\n", "    if False:\n"),
@@ -192,7 +221,10 @@ MUTATIONS = [
     ("unpushed and branches: a file marked assume-unchanged is not looked for", "(tag == b\"S\" or tag.islower())", "tag == b\"S\""),
     ("unpushed and branches: a marked file that is not in the checkout is listed", " and os.path.lexists(os.path.join(top, name)):", ":"),
     ("unpushed and branches: a marked symlink that points at nothing is taken for one that is not in the checkout", " and os.path.lexists(os.path.join(top, name)):", " and os.path.exists(os.path.join(top, name)):"),
-    ("unpushed and branches: git's file monitor is believed about what was edited", "asked = (\"-c\", \"core.fsmonitor=false\", \"status\",", "asked = (\"status\","),
+    ("unpushed and branches: git's file monitor is believed about what was edited", "    return run([*GIT, \"-C\", repo, *args], env=git_env(), stdin=stdin)", "    return run([\"git\", \"-C\", repo, *args], env=git_env(), stdin=stdin)"),
+    ("every command: a git command read as bytes asks the repository's file monitor", "subprocess.run([*GIT, \"--literal-pathspecs\", \"-C\", repo, *args]", "subprocess.run([\"git\", \"--literal-pathspecs\", \"-C\", repo, *args]"),
+    ("branches: a merge asks the file monitor", "run([*GIT, \"-C\", made, \"merge-tree\",", "run([\"git\", \"-C\", made, \"merge-tree\","),
+    ("branches: a nested repository's marked paths are counted as items only on this disk", "reasons.append(f\"{summed(only_here)} in the nested repository {sub}\")", "reasons.append(f\"{len(only_here)} item(s) only on this disk in the nested repository {sub}\")"),
     ("every command: git's advice is printed as the complaint of a command read as bytes", "failed in {repo}: {complaint_of(p.stderr.decode('utf-8', 'replace'))}\")", "failed in {repo}: {p.stderr.decode('utf-8', 'replace').strip()}\")"),
     ("unpushed: a checkout with marked paths is counted as an item only on this disk", "    marked = sum(1 for line in lines if line.startswith(\"unwatched\\t\"))\n", "    marked = 0\n"),
     ("processes: a word of a command line ends only at white space", "WORD_BREAK = re.compile(r\"\"\"[\\s\"'`<>|;&()=:,]+\"\"\")", "WORD_BREAK = re.compile(r\"\"\"\\s+\"\"\")"),
@@ -262,8 +294,8 @@ def stop_all():
 def run_test(script, test, scratch):
     """(exit code or None if it hung, FAIL lines, the folder it ran in) for one copy of the script."""
     d = tempfile.mkdtemp(prefix="mut.", dir=scratch)
-    for rel, text in ((SCRIPT, script), (TEST, test)):
-        os.makedirs(os.path.dirname(os.path.join(d, rel)))
+    for rel, text in ((SCRIPT, script), (TEST, test), *((rel, open(os.path.join(ROOT, rel)).read()) for rel in BESIDE)):
+        os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
         with open(os.path.join(d, rel), "w") as f:
             f.write(text)
     os.mkdir(os.path.join(d, "tmp"))
@@ -311,10 +343,12 @@ def try_one(label, old, new, script, test, scratch):
 
 
 def main(argv):
-    global TIMEOUT
-    jobs, only, args = 4, [], argv[1:]
+    global TIMEOUT, SCRIPT, TEST, BESIDE
+    jobs, only, args, mutations = 4, [], argv[1:], MUTATIONS
     while args:
-        if args[0] == "--jobs" and len(args) > 1 and args[1].isdigit() and int(args[1]) > 0:
+        if args[0] == "--fuzz":
+            (SCRIPT, TEST, BESIDE), mutations, args = FUZZ, FUZZ_MUTATIONS, args[1:]
+        elif args[0] == "--jobs" and len(args) > 1 and args[1].isdigit() and int(args[1]) > 0:
             jobs, args = int(args[1]), args[2:]
         elif args[0] == "--timeout" and len(args) > 1 and args[1].isdigit() and int(args[1]) > 0:
             TIMEOUT, args = int(args[1]), args[2:]
@@ -324,7 +358,7 @@ def main(argv):
             sys.stderr.write(__doc__.split("\n\n", 1)[1])
             print("VERDICT: error (usage)")
             return 3
-    chosen = [m for m in MUTATIONS if not only or any(text in m[0] for text in only)]
+    chosen = [m for m in mutations if not only or any(text in m[0] for text in only)]
     if not chosen:
         print(f"VERDICT: error (no mutation's label contains any of {only!r})")
         return 3

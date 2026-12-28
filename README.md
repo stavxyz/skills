@@ -222,7 +222,8 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   the script or its tests); a test that the harness stops its test runs when it is
                            #   interrupted; fuzz-branches.py, which builds random branches and bases and checks
                            #   every `removable` answer against a rule of its own (run it after changing how a
-                           #   branch is compared with its base), with a test that it cannot pass on nothing;
+                           #   branch is compared with its base), with a test that it cannot pass on nothing
+                           #   and `mutate-close-check.py --fuzz`, which breaks it the same way;
                            #   and time-branches.sh, which times `branches` on the kinds of branch that cost it most
 ```
 

@@ -17,19 +17,23 @@ the script prints, the commit it names is checked against this rule:
 
 A `removable` that breaks the rule is printed as VIOLATION with its seed and repository. One
 kind is printed as LIMIT and is no violation: the named commit still has a line the branch
-removed, at another place than the branch took it from. The base took the line out and put it
-in elsewhere, which close-check.py's usage text lists as not seen. A `keep` is not judged,
-since a branch kept for nothing costs a look: the reasons are counted and printed, so a change
-that keeps far more than before shows. The histories hold no rename, no change of mode, and
-no merge commit, so the rule says nothing about those.
+removed, and git's diff from the fork to that commit takes the line out of the place it was
+at. The base took the line out and put it in elsewhere, which close-check.py's usage text
+lists as not seen. The diff asked for is the histogram one, which git's merges use, so a line
+that stayed while other lines moved past it is no such case. A `keep` is not judged, since a
+branch kept for nothing costs a look: the reasons are counted and printed, so a change that
+keeps far more than before shows. The histories hold no rename, no change of mode, and no
+merge commit, so the rule says nothing about those.
 
 Run it after changing how a branch is compared with its base (holder, held, mainline, and
 touched_paths in close-check.py). --script names another copy of close-check.py. The
 histories are written with `git fast-import` into bare repositories under DIR (default: a
 new folder under the system temp folder), which is left in place. A seed whose repository is
-already there is skipped. A seed builds the same history on every run. Exit 0 when no answer
-broke the rule, 1 when one did, 3 on a usage error, when a history could not be built, and
-when none was built. The last line is `VERDICT: ...`.
+already there is skipped, and some seeds make no history: the verdict counts both, so a run
+that judged fewer histories than it was given seeds says so. A seed builds the same history on
+every run. Exit 0 when no answer broke the rule, 1 when one did, and 3 on a usage error,
+when a history could not be built, when none was built, and when no branch was called
+removable, since a run that judged no answer shows nothing. The last line is `VERDICT: ...`.
 """
 import os
 import random
@@ -175,14 +179,7 @@ def build(seed):
             commits.append((ops, copy(state)))
     if not commits:
         return None
-    touched, files_touched, before = set(), set(), base0
-    for ops, after in commits:
-        for f in set(before) | set(after):
-            old, new = set(before.get(f, [])), set(after.get(f, []))
-            touched.update((f, t) for t in old ^ new if unique(t))
-            if (f in before) != (f in after):
-                files_touched.add(f)
-        before = after
+    touched, files_touched = changed(base0, commits)
     # the base
     main, base_commits, landed, applied_by_event = copy(base0), [], 0, []
     for _ in range(rng.randint(2, 8)):
@@ -218,6 +215,21 @@ def build(seed):
     return base0, commits, base_commits, touched, files_touched
 
 
+def changed(base0, commits):
+    """(tokens, files): every token a commit of the branch added or took out, with its file, and
+    every file a commit of the branch added or deleted. Each commit is compared with the one
+    before it, so what the branch held only in between is counted too."""
+    touched, files_touched, before = set(), set(), base0
+    for _, after in commits:
+        for f in set(before) | set(after):
+            old, new = set(before.get(f, [])), set(after.get(f, []))
+            touched.update((f, t) for t in old ^ new if unique(t))
+            if (f in before) != (f in after):
+                files_touched.add(f)
+        before = after
+    return touched, files_touched
+
+
 def stream(base0, commits, base_commits):
     out, mark, when = [], [0], [1700000000]
 
@@ -249,7 +261,7 @@ def stream(base0, commits, base_commits):
     for nth, (what, state) in enumerate(base_commits):
         at = commit("refs/remotes/origin/main", f"base {nth + 1}: {what}", state, at)
         marks[at] = state
-    return b"".join(out), marks
+    return b"".join(out), marks, root
 
 
 def run(cmd, data=None):
@@ -262,27 +274,73 @@ def breaks(state, final, touched, files_touched):
     return wrong
 
 
-def common(a, b):
-    """How many items a and b have in the same order, counting the longest such run of them."""
-    row = [0] * (len(b) + 1)
-    for x in a:
-        new = [0]
-        for at, y in enumerate(b):
-            new.append(row[at] + 1 if x == y else max(new[at], row[at + 1]))
-        row = new
-    return row[-1]
+def imported(repo, base0, commits, base_commits):
+    """Writes one history into a new bare repository at repo. (the fork's commit id, {the id of
+    each commit of the base: its state}, ""), or (None, {}, git's words) when it could not."""
+    data, marks, root = stream(base0, commits, base_commits)
+    run(["git", "init", "--quiet", "--bare", repo])
+    p = run(["git", "-C", repo, "fast-import", "--quiet", f"--export-marks={repo}/marks.txt"], data)
+    if p.returncode != 0:
+        return None, {}, " ".join(p.stderr.decode("utf-8", "replace").split())[:200]
+    by_mark = {int(m[1:]): sha for m, sha in (line.split() for line in open(f"{repo}/marks.txt"))}
+    return by_mark[root], {by_mark[m]: state for m, state in marks.items()}, ""
 
 
-def moved(tok, f, before, after):
-    """Whether a token that both states have sits at another place in `after` than in `before`:
-    the tokens the two share keep as long a common order without it as with it. A token that
-    stayed where it was, while the lines beside it moved, adds one to that order."""
-    old, new = before.get(f, []), after.get(f, [])
-    if not unique(tok) or tok not in old or tok not in new:
-        return False
-    shared = {t for t in old if unique(t)} & set(new)
-    was, now = [t for t in old if t in shared], [t for t in new if t in shared]
-    return common(was, now) == common([t for t in was if t != tok], [t for t in now if t != tok])
+def base_moved(repo, fork, commit, f, tok):
+    """Whether git's diff of file f, from the fork to a commit, takes the line tok out and puts
+    it in again: git reads the commit as having moved the line, out of its old place and in
+    at another. That is what a merge reads too, so the diff is the one git's merges use."""
+    p = run(["git", "-C", repo, "diff", "--histogram", "--no-ext-diff", "--no-textconv", "--no-color", "-U0",
+             f"{fork}:{f}", f"{commit}:{f}"])
+    lines = p.stdout.split(b"\n")
+    return p.returncode == 0 and f"-{tok}".encode() in lines and f"+{tok}".encode() in lines
+
+
+def judge(named, final, touched, files_touched, moved):
+    """("ok", "limit", or "violation", and what is wrong) for a `removable` answer that names a
+    commit whose state is `named`. The stated limit excuses an answer only when everything
+    wrong with it is a line the branch removed that moved(file, line) says the base moved."""
+    wrong = breaks(named, final, touched, files_touched)
+    if not wrong:
+        return "ok", wrong
+    if all(t not in final.get(f, []) and moved(f, t) for f, t in wrong):
+        return "limit", wrong
+    return "violation", wrong
+
+
+def one(seed, made, repo, script, tally, why_kept):
+    """Writes one history to repo, asks the script about its branch, judges the answer, prints
+    what is wrong with it, and counts it in tally and why_kept."""
+    base0, commits, base_commits, touched, files_touched = made
+    fork, sha_state, failed = imported(repo, base0, commits, base_commits)
+    if failed:
+        tally["unbuilt"] += 1
+        print(f"UNBUILT seed {seed}: fast-import failed: {failed}")
+        return
+    final = commits[-1][1]
+    tally["built"] += 1
+    p = run([sys.executable, script, "branches", repo, "origin/main", "topic"])
+    answer = (p.stdout.decode().splitlines() or [""])[0]
+    if answer.startswith("removable"):
+        tally["removable"] += 1
+        m = re.search(r" in ([0-9a-f]{12})", answer)
+        full = [sha for sha in sha_state if m and sha.startswith(m.group(1))]
+        kind, wrong = (judge(sha_state[full[0]], final, touched, files_touched, lambda f, t: base_moved(repo, fork, full[0], f, t))
+                       if full else ("violation", [("?", "no commit named")]))
+        if kind == "limit":
+            tally["limits"] += 1
+            print(f"LIMIT seed {seed} repo {repo}: the named commit has, at another place, what the branch removed: {wrong[:5]}")
+        elif kind == "violation":
+            tally["violations"] += 1
+            print(f"VIOLATION seed {seed} repo {repo}: {answer} but {wrong[:5]}")
+    elif answer.startswith("keep"):
+        tally["keep"] += 1
+        # One row per reason: without the paths a reason names, which differ from branch to branch.
+        reason = re.sub(r"\d+", "N", re.sub(r"[0-9a-f]{12}", "SHA", re.sub(r" \([^)]*\)", "", answer.split("\t", 2)[2])))[:60]
+        why_kept[reason] = why_kept.get(reason, 0) + 1
+    else:   # no answer is no pass: the script failed, and says why on its last line
+        tally["violations"] += 1
+        print(f"VIOLATION seed {seed} repo {repo}: no answer (exit {p.returncode}): {(p.stdout or p.stderr).decode()[-200:].strip()}")
 
 
 def main(argv):
@@ -302,59 +360,30 @@ def main(argv):
     if outdir is None:
         outdir = tempfile.mkdtemp(prefix="fuzz-branches.")
     os.makedirs(outdir, exist_ok=True)
-    tally = {"built": 0, "removable": 0, "keep": 0, "violations": 0, "limits": 0, "unbuilt": 0}
+    tally = {"built": 0, "removable": 0, "keep": 0, "violations": 0, "limits": 0, "unbuilt": 0, "empty": 0, "skipped": 0}
     why_kept = {}
     for seed in range(first, first + count):
         made = build(seed)
         if not made:
+            tally["empty"] += 1
             continue
-        base0, commits, base_commits, touched, files_touched = made
-        data, marks = stream(base0, commits, base_commits)
         repo = os.path.join(outdir, f"seed-{seed}.git")
         if os.path.exists(repo):
+            tally["skipped"] += 1
             continue
-        run(["git", "init", "--quiet", "--bare", repo])
-        p = run(["git", "-C", repo, "fast-import", "--quiet", f"--export-marks={repo}/marks.txt"], data)
-        if p.returncode != 0:
-            tally["unbuilt"] += 1
-            print(f"UNBUILT seed {seed}: fast-import failed: {' '.join(p.stderr.decode('utf-8', 'replace').split())[:200]}")
-            continue
-        sha_state = {}
-        for line in open(f"{repo}/marks.txt"):
-            m, sha = line.split()
-            if int(m[1:]) in marks:
-                sha_state[sha] = marks[int(m[1:])]
-        final = commits[-1][1]
-        tally["built"] += 1
-        p = run([sys.executable, script, "branches", repo, "origin/main", "topic"])
-        answer = (p.stdout.decode().splitlines() or [""])[0]
-        if answer.startswith("removable"):
-            tally["removable"] += 1
-            m = re.search(r" in ([0-9a-f]{12})", answer)
-            full = [sha for sha in sha_state if m and sha.startswith(m.group(1))]
-            wrong = breaks(sha_state[full[0]], final, touched, files_touched) if full else [("?", "no commit named")]
-            if wrong and full and all(t not in final.get(f, []) and moved(t, f, base0, sha_state[full[0]]) for f, t in wrong):
-                tally["limits"] += 1
-                print(f"LIMIT seed {seed} repo {repo}: the named commit has, at another place, what the branch removed: {wrong[:5]}")
-            elif wrong:
-                tally["violations"] += 1
-                print(f"VIOLATION seed {seed} repo {repo}: {answer} but {wrong[:5]}")
-        elif answer.startswith("keep"):
-            tally["keep"] += 1
-            reason = re.sub(r"\d+", "N", re.sub(r"[0-9a-f]{12}", "SHA", answer.split("\t", 2)[2]))[:60]
-            why_kept[reason] = why_kept.get(reason, 0) + 1
-        else:   # no answer is no pass: the script failed, and says why on its last line
-            tally["violations"] += 1
-            print(f"VIOLATION seed {seed} repo {repo}: no answer (exit {p.returncode}): {(p.stdout or p.stderr).decode()[-200:].strip()}")
+        one(seed, made, repo, script, tally, why_kept)
     for reason, n in sorted(why_kept.items(), key=lambda kv: -kv[1]):
         print(f"  kept {n:4}  {reason}")
     print(f"histories under {outdir}")
     tallied = (f"{tally['violations']} of {tally['removable']} removable answer(s) broke the rule, and {tally['limits']} more"
-               f" hit the stated limit; {tally['keep']} kept, of {tally['built']} histories built")
-    if not tally["violations"] and (tally["unbuilt"] or not tally["built"]):
-        # A run that checked less than it was asked to shows nothing, and must not read as a pass.
-        print(f"VERDICT: error ({tally['unbuilt']} history(ies) could not be built and {tally['built']} were: {tallied}."
-              f" A seed whose repository is already under the --out folder is skipped)")
+               f" hit the stated limit; {tally['keep']} kept, of {tally['built']} histories built from {count} seed(s):"
+               f" {tally['skipped']} already there and skipped, and {tally['empty']} that make no history")
+    # A run that judged no answer, or could not build a history, must not read as a pass. One
+    # that skipped some seeds and judged the rest is a pass for the rest, as its verdict says.
+    nothing = (f"{tally['unbuilt']} history(ies) could not be built" if tally["unbuilt"] else "no history was built" if not tally["built"]
+               else "no branch was called removable, so no answer was judged" if not tally["removable"] else "")
+    if nothing and not tally["violations"]:
+        print(f"VERDICT: error ({nothing}: {tallied})")
         return 3
     print(f"VERDICT: {tallied}")
     return 1 if tally["violations"] else 0

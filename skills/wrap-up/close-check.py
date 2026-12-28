@@ -13,18 +13,19 @@ Usage:
       branch holding its commit, is listed too: the remote's branches are
       all that is compared.
       Exit 0 when there are none, 1 when something is only on this disk
-      or a marked path is there to look at: whether one was edited is not
-      looked into, and `git hash-object -- PATH` prints the id that `git
-      rev-parse :PATH` prints for one that was not.
+      or a marked path is there to look at. Whether a marked path was
+      edited is not looked into: git says, when it is asked for the path's
+      status with the mark cleared in a copy of the index, and SKILL.md
+      gives the commands.
   close-check.py branches [--scan N] REPO BASE BRANCH...
       Per local branch, `removable`, or `keep` with the reason. A branch is
       kept when it is checked out in the repository's main worktree; when
       its worktree holds uncommitted paths, or a tracked path marked
       assume-unchanged or skip-worktree, or a nested repository with work
-      of its own, or cannot be read; when it is stopped in the middle
-      of a rebase or a bisect; and when its head is on no remote and either
-      no commit of BASE that was tried holds what it changes, or it holds a
-      merge commit that BASE lacks.
+      or a marked path of its own, or cannot be read; when it is stopped in
+      the middle of a rebase or a bisect; and when its head is on no remote
+      and either no commit of BASE that was tried holds what it changes, or
+      it holds a merge commit that BASE lacks.
       A commit holds what the branch changes when git can merge the branch
       into it cleanly and the merge changes nothing. The merge is made as
       work done since the branch forked, and again for each later commit
@@ -52,10 +53,11 @@ Usage:
       and then put back, also where BASE holds every commit of the branch
       one by one, as after a rebase; and a later commit that undoes part of
       an earlier one where BASE has changed the lines beside that place,
-      since git cannot merge the two. A file the branch added and then moved
-      to another name is such a path, under its first name: the move is not
-      followed, since what git calls a rename may drop up to half of the
-      file on the way. Not seen, and gone with the branch: lines it added
+      since git cannot merge the two. A name the branch used only in
+      between, for a file it moved more than once or added and then moved,
+      is such a path: a move is not followed, since what git calls a rename
+      may drop up to half of the file on the way. Not seen, and gone with
+      the branch: lines it added
       and took out again, where BASE has that place as the branch left it;
       and the removal of lines that BASE has moved to another place or
       another file, which reads as landed, since BASE has them gone from the
@@ -196,6 +198,10 @@ def run(cmd, env=None, stdin=None):
     return p.returncode, p.stdout, complaint_of(p.stderr)
 
 
+# Git in a repository is run without its file monitor. Git believes a monitor about what was
+# edited, so one that reports no change hides an edit, and with core.fsmonitor=true git
+# starts a daemon that outlives this check and watches a worktree that may be about to go.
+GIT = ("git", "-c", "core.fsmonitor=false")
 ELSEWHERE = []   # filled once: the variables that point git at a repository
 SETTINGS = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")   # how `git -c` and a caller's environment hand git a setting
 
@@ -218,7 +224,7 @@ def git_env():
 
 
 def git_try(repo, *args, stdin=None):
-    return run(["git", "-C", repo, *args], env=git_env(), stdin=stdin)
+    return run([*GIT, "-C", repo, *args], env=git_env(), stdin=stdin)
 
 
 def git(repo, *args):
@@ -263,9 +269,8 @@ def worktrees(repo):
 
 def status(path, *more):
     # Both options are explicit because the user's settings would hide paths: new files under
-    # status.showUntrackedFiles=no, and a submodule under submodule.<name>.ignore. The file
-    # monitor is left out because git believes it: one that reports no change hides an edit.
-    asked = ("-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", *more)
+    # status.showUntrackedFiles=no, and a submodule under submodule.<name>.ignore.
+    asked = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", *more)
     code, out, err = git_try(path, *asked)
     if code != 0 and git_try(path, "rev-parse", "--is-inside-work-tree")[1].strip() == "false":
         # Git lists the git folder of a repository made with --separate-git-dir as its main
@@ -304,7 +309,8 @@ def nested_repositories(path):
 
 
 def unpushed_in(repo, seen):
-    """What is only on this disk in one repository, as lines to print. A repository already in seen gives none."""
+    """What is only on this disk in one repository, and each checkout of it with marked paths,
+    as lines to print. A repository already in seen gives none."""
     bare = git(repo, "rev-parse", "--is-bare-repository").strip() == "true"
     top = os.path.abspath(repo) if bare else git(repo, "rev-parse", "--show-toplevel").strip()
     key = os.path.realpath(os.path.join(repo, git(repo, "rev-parse", "--git-common-dir").strip()))
@@ -369,6 +375,14 @@ def unpushed_in(repo, seen):
     return lines
 
 
+def summed(lines):
+    """What the lines unpushed_in() found amount to, in words, or "" for none. A checkout with
+    marked paths is something to look at, and is not known to hold anything only on this disk."""
+    marked = sum(1 for line in lines if line.startswith("unwatched\t"))
+    return " and ".join(([f"{len(lines) - marked} item(s) only on this disk"] if len(lines) > marked else [])
+                        + ([f"{marked} checkout(s) with marked paths to look at"] if marked else []))
+
+
 def cmd_unpushed(repos):
     if not repos:
         raise Failed("unpushed needs at least one repository")
@@ -377,10 +391,7 @@ def cmd_unpushed(repos):
         lines += unpushed_in(repo, seen)
     for line in lines:
         print(line)
-    marked = sum(1 for line in lines if line.startswith("unwatched\t"))
-    said = ([f"{len(lines) - marked} item(s) only on this disk"] if len(lines) > marked else []) \
-        + ([f"{marked} checkout(s) with marked paths to look at"] if marked else [])
-    print(f"VERDICT: {' and '.join(said) or 'clean'}")
+    print(f"VERDICT: {summed(lines) or 'clean'}")
     return 1 if lines else 0
 
 
@@ -425,7 +436,7 @@ def merge_changes_nothing(made, env, start, commit, tree, ref):
     that both left the commit start, is clean and leaves that tree as it is; git's complaint
     when the merge could not be made at all). Git is told where they parted and does not look
     for it: in a shallow clone that search runs into a commit that was left out."""
-    code, out, err = run(["git", "-C", made, "merge-tree", "--write-tree", "--no-messages", f"--merge-base={start}", commit, ref],
+    code, out, err = run([*GIT, "-C", made, "merge-tree", "--write-tree", "--no-messages", f"--merge-base={start}", commit, ref],
                          env=env)
     built = out.split("\n", 1)[0].strip()
     if code == 0 and OBJECT_ID.match(built):
@@ -481,7 +492,7 @@ def git_bytes(repo, *args, stdin=None):
     """A git command's output as bytes, with paths on its standard input read as they are
     written: a path is bytes, need not be UTF-8, and may look like a pattern."""
     try:
-        p = subprocess.run(["git", "--literal-pathspecs", "-C", repo, *args], input=stdin, capture_output=True,
+        p = subprocess.run([*GIT, "--literal-pathspecs", "-C", repo, *args], input=stdin, capture_output=True,
                            env=git_env())
     except FileNotFoundError:
         raise Failed("git is not installed")
@@ -579,8 +590,8 @@ def holder(repo, base, ref, ahead, scan):
     ends_with = changed_paths(top, fork, ref)
     put_back = touched_paths(top, f"{base}..{ref}") - ends_with
     if put_back:
-        return None, (f"{len(put_back)} path(s) it changed and then put back ({shown(put_back)}),"
-                      f" and its own commits may be the only ones that hold what they were in between")
+        return None, (f"{len(put_back)} path(s) it changed and then put back, or used only in between as a file's name"
+                      f" ({shown(put_back)}), and its own commits may be the only ones that hold what they were in between")
     rows = [line.split() for line in git(repo, "rev-list", "--reverse", "--no-merges", "--parents", f"{base}..{ref}", "--").splitlines()]
     starts = list(dict.fromkeys([fork, *[row[1] for row in rows if len(row) == 2]]))
     try:
@@ -678,7 +689,7 @@ def cmd_branches(args):
                     for sub in nested_repositories(path):
                         only_here = unpushed_in(sub, set())
                         if only_here:
-                            reasons.append(f"{len(only_here)} item(s) only on this disk in the nested repository {sub}")
+                            reasons.append(f"{summed(only_here)} in the nested repository {sub}")
                 except Failed as e:
                     reasons.append(f"its worktree cannot be read ({e})")
         ahead = int(git(repo, "rev-list", "--count", "--no-merges", f"{base}..{ref}", "--").strip())
@@ -916,8 +927,9 @@ def spelled(command, spellings):
     of it (/tmp//work, /tmp/./work/a, /tmp/x/../work). The path is read from the word's first
     slash, so one glued to an option is found (-C/tmp//work), and so is a relative path that
     ends the same, which costs a look. What ends the word after the path (a full stop, a
-    question mark, an exclamation mark, a closing bracket or brace) is not part of it. Not found by either search: a
-    folder reached through a symlink that neither spelling goes through, one written with an
+    question mark, an exclamation mark, a closing bracket or brace) is not part of it. Not
+    found by either search: a folder reached through a symlink that neither spelling goes
+    through, one written with an
     escaped space or as %20, and one whose name holds a space, which is no one word: the
     search for a folder as it was given finds that one, after a doubled slash or a `..` too."""
     for word in WORD_BREAK.split(command):

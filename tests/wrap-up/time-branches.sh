@@ -86,7 +86,7 @@ check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 spent, runs, run = collections.Counter(), collections.Counter(), subprocess.run
 def timed(cmd, *args, **kwargs):
-    words = [word for at, word in enumerate(cmd) if at and not word.startswith("-") and cmd[at - 1] != "-C"]
+    words = [word for at, word in enumerate(cmd) if at and not word.startswith("-") and cmd[at - 1] not in ("-C", "-c")]
     name = " ".join([cmd[0], *words[:1]])
     started = time.monotonic()
     try:

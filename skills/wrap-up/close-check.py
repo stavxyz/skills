@@ -27,9 +27,12 @@ Usage:
       unedited. `edited` comes with the two letters `git status
       --porcelain` gives the path, and `could not tell` with git's
       complaint. A folder inside a checkout is answered for with the whole
-      checkout. The checkout and its own index are left as they were. What
-      a `clean` filter takes out of a file on its way into a commit is not
-      something git compares. Two git commands are run for each marked
+      checkout. The checkout and its own index are left as they were, and
+      what git stores while it answers goes to the temporary folder. What
+      git does not count as a change reads as `same`: what a `clean` filter
+      takes out of a file on its way into a commit, a line ending that the
+      file's `text` attribute converts, and a change of mode where
+      `core.fileMode` is false. Two git commands are run for each marked
       path.
       Exit 0 when every marked path is the same, or there is none, and 1
       when one was edited or could not be told.
@@ -87,9 +90,9 @@ Usage:
       trees a merge builds would otherwise be written here. History is read
       as it is stored, without this checkout's replace refs or grafts file.
       BASE must itself be on a remote (origin/main, not main). It removes
-      nothing and adds no object. Git may set the modification time of an
-      object or pack that a merge finds already there, which only puts off
-      when git prunes it. Exit 0.
+      nothing, and its merges add no object to the repository. Git may set
+      the modification time of an object or pack that a merge finds already
+      there, which only puts off when git prunes it. Exit 0.
   close-check.py boxes OWNER/REPO PR...
       Unticked test-plan boxes in each pull request's description (needs gh).
       A box inside a comment is skipped when the comment opens a line,
@@ -120,11 +123,16 @@ Usage:
       or a `..`, glued to an option, or followed by a bracket or a question
       mark. One that reaches a DIR through another symlink, writes it with
       an escaped space or as %20, or respells the inside of a DIR whose
-      name holds a space, is found only by its working directory. A PID
-      that is not running is refused: what it started no longer descends
-      from it. This process, its ancestors, and its own children are never
-      listed. Run it bare: the other commands of a pipeline it is part of
-      descend from the same PID and would be listed.
+      name holds a space, is found only by its working directory. So is one
+      that names a DIR whose path holds a character outside printable ASCII:
+      ps is asked in the C locale, where it prints such a character in
+      another form. Working directories are read from /proc, or with lsof
+      where there is none; what lsof prints in another form is read back,
+      and a caret before a letter is read both as itself and as lsof's form
+      for a control character. A PID that is not running is refused: what it
+      started no longer descends from it. This process, its ancestors, and
+      its own children are never listed. Run it bare: the other commands of
+      a pipeline it is part of descend from the same PID and would be listed.
       Exit 0 when there are none, 1 when some are running.
   close-check.py stop PID START
       Stop one process, only if PID's start time is still START as
@@ -133,13 +141,23 @@ Usage:
 
 Every subcommand ends its stdout with one `VERDICT:` line. Exit 3 is a usage
 error or a command (git, gh, ps, lsof) that could not be run. Nothing here
-deletes, pushes, fetches, or edits (`branches` says what its merges can do to
-a modification time); `stop` sends SIGTERM to the one process named.
+deletes, pushes, fetches, or edits; `stop` sends SIGTERM to the one process
+named. Git itself may still write in two cases. A merge that `branches` asks
+for may set the modification time of an object the repository already holds
+(`branches` says more). And in a checkout with a sparse index, git builds the
+trees of what the index holds when it is asked to list the index file by
+file, as `unpushed`, `branches`, and `marked` ask it to: it sets the
+modification time of the trees the repository already has, and stores those
+it lacks, which are the trees of what is staged, as a commit would. `marked`
+has them stored in its temporary folder.
 `branches` and `marked` work in a temporary folder, which is removed when
 they end, and also when HUP, INT, or TERM stops the script: it then ends
-with no `VERDICT:` line, at 128 plus the signal's number, and ignores any
-further one of the three while it ends. `kill -9` leaves the folder under
-the system temp folder.
+with no `VERDICT:` line, at 128 plus the signal's number, and a further one
+of the three does nothing while it ends. `kill -9` leaves the folder under
+the system temp folder. In a path or a name that is printed, a `?` stands
+for a tab, a line break, or another control character, or for a byte that is
+not text. A worktree whose path holds a line break is read by a git whose
+`worktree list` takes -z; an older git cuts the path at the break.
 `unpushed` and `branches` read the remote refs as they are, so run
 `git fetch --prune` on every remote first: without --prune, a branch deleted
 on the remote still reads as pushed. `processes` and `stop` need a ps that
@@ -203,7 +221,32 @@ class Failed(Exception):
     printed: it goes into a branch's line and into the verdict line."""
 
     def __str__(self):
-        return " ".join(super().__str__().split())
+        return plain(" ".join(super().__str__().split()))
+
+
+class Scratch(tempfile.TemporaryDirectory):
+    """A temporary folder that is gone when its block ends, also when a signal arrives while
+    it is being removed. `stopped` then raises inside the removal, which leaves the rest of
+    the folder, so the rest is removed here. A further signal does nothing by then."""
+
+    def __exit__(self, *exc):
+        try:
+            self.cleanup()
+        except SystemExit:
+            shutil.rmtree(self.name, ignore_errors=True)
+            raise
+
+
+def plain(text):
+    """text as one field of one line: a tab, a line break, or another control character in
+    it is shown as `?`. A path may hold any of them."""
+    return re.sub(r"[\x00-\x1f\x7f]", "?", text)
+
+
+def one_line(out):
+    """The one line a command printed, as it printed it. A path may end in a space, or in a
+    line break of its own, so only the line's end is taken off."""
+    return out[:-1] if out.endswith("\n") else out
 
 
 def complaint_of(stderr):
@@ -213,11 +256,15 @@ def complaint_of(stderr):
 
 
 def run(cmd, env=None, stdin=None):
+    """(exit code, what the command printed, what it complained of). Both are decoded as a
+    file's name is, so that a path a command prints is that path, whatever bytes it holds.
+    Read as text, a carriage return in it becomes a line feed and a byte that is not UTF-8
+    becomes a mark, and the path that results names another folder or none."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env, input=stdin)
+        p = subprocess.run(cmd, capture_output=True, env=env, input=None if stdin is None else os.fsencode(stdin))
     except FileNotFoundError:
         raise Failed(f"{cmd[0]} is not installed")
-    return p.returncode, p.stdout, complaint_of(p.stderr)
+    return p.returncode, os.fsdecode(p.stdout), complaint_of(os.fsdecode(p.stderr))
 
 
 # Git in a repository is run without its file monitor. Git believes a monitor about what was
@@ -258,14 +305,25 @@ def git(repo, *args):
 
 def in_main_worktree(folder):
     code, out, _ = git_try(folder, "rev-parse", "--git-dir", "--git-common-dir")
-    dirs = [os.path.realpath(os.path.join(folder, d)) for d in out.splitlines()]
+    dirs = [os.path.realpath(os.path.join(folder, d)) for d in one_line(out).split("\n")]
     return code == 0 and len(dirs) == 2 and dirs[0] == dirs[1]
+
+
+def worktree_lines(repo):
+    """What `git worktree list --porcelain` prints, a line at a time, with an empty one after
+    each worktree. Asked with -z, a path comes as it is, a line break in it and all
+    (git-worktree(1), under -z). A git that has no -z there is asked without it, and a path
+    with a line break in it is then cut short at the break."""
+    code, out, _ = git_try(repo, "worktree", "list", "--porcelain", "-z")
+    if code == 0:
+        return out.split("\0")
+    return git(repo, "worktree", "list", "--porcelain").split("\n") + [""]
 
 
 def worktrees(repo):
     """[(path, branch or None, present, is_main)] for a repository's worktrees; a bare entry is left out."""
     found, entry, first = [], None, True
-    for line in git(repo, "worktree", "list", "--porcelain").splitlines() + [""]:
+    for line in worktree_lines(repo):
         if line.startswith("worktree "):
             entry = {"path": line[len("worktree "):], "branch": None, "bare": False}
         elif entry is not None and line.startswith("branch refs/heads/"):
@@ -283,7 +341,7 @@ def worktrees(repo):
                     code, out, _ = git_try(path, "rev-parse", "--show-toplevel")
                     if code != 0 and in_main_worktree(repo):
                         code, out, _ = git_try(repo, "rev-parse", "--show-toplevel")
-                    path = out.strip() if code == 0 and out.strip() else path   # else its git folder: status() says so
+                    path = one_line(out) if code == 0 and one_line(out) else path   # else its git folder: status() says so
                 found.append((path, entry["branch"], present, first))
             entry, first = None, False   # git lists the main worktree first
     return found
@@ -301,7 +359,9 @@ def status(path, *more):
                      " give the main checkout of the repository")
     if code != 0:
         raise Failed(f"git status failed in {path}: {err}")
-    return [l for l in out.splitlines() if l]
+    # A line ends at a line feed and nowhere else: with core.quotePath off, git prints a name
+    # as it is, and str.splitlines() would also break one at a character such as U+2028.
+    return [l for l in out.split("\n") if l]
 
 
 def marked_entries(path, env=None):
@@ -334,6 +394,9 @@ def unwatched(path):
     return [name for name, _, _ in marked_entries(path)]
 
 
+AS_NAMED = "core.precomposeUnicode=false"   # a name is looked up as the index holds it
+
+
 def without_its_mark(top, env, name, mode, object_id):
     """("edited", the two letters of git's status), ("same", ""), or ("could not tell", git's
     complaint) for one marked path of the checkout at top, in the copy of the index that env
@@ -342,33 +405,48 @@ def without_its_mark(top, env, name, mode, object_id):
     try:
         # With core.ignoreStat set, git marks an entry it writes as one not to look at. With
         # core.splitIndex set, writing an index can add a shared index file to the git folder.
+        # With index.sparse set, the copy can hold a folder outside a sparse checkout's cone as
+        # one entry, and git then finds no entry for a file in it to write again. With
+        # core.precomposeUnicode set, as `git init` sets it on macOS, git composes the name it
+        # is given, and finds no entry for a name the index holds decomposed.
         git_bytes(top, "update-index", "--cacheinfo", b",".join([mode, object_id, name]), env=env,
-                  settings=("core.ignoreStat=false", "core.splitIndex=false"))
+                  settings=("core.ignoreStat=false", "core.splitIndex=false", "index.sparse=false", AS_NAMED))
         said = git_bytes(top, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none",
-                         "--", name, env=env)
+                         "--", name, env=env, settings=(AS_NAMED,))
     except Failed as e:
         return "could not tell", str(e)
     return ("edited", said[:2].decode("ascii", "replace")) if said else ("same", "")
 
 
+def as_alternate(path):
+    """path as one entry of GIT_ALTERNATE_OBJECT_DIRECTORIES, whose entries a colon divides.
+    git(1): an entry that begins with a double quote is read as a C-style quoted path."""
+    return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"' if ":" in path else path
+
+
 def marked_in(top):
     """[(name, "edited", "same", or "could not tell", and what goes with it)] for the marked
     paths of the checkout at top. Its index is copied to a temporary folder, the marked paths
-    are read from that copy, and every write goes to it."""
-    index = os.path.join(top, git(top, "rev-parse", "--git-path", "index").rstrip("\n"))
+    are read from that copy, and every write goes to that folder: the index entries, and
+    the objects git stores. Git stores the trees of what is staged when it lists a sparse
+    index file by file."""
+    index = os.path.join(top, one_line(git(top, "rev-parse", "--git-path", "index")))
     if not os.path.exists(index):   # a repository that has never staged a file has no index, and so no marked path
         return []
+    objects = os.path.abspath(os.path.join(top, one_line(git(top, "rev-parse", "--git-path", "objects"))))
     try:
-        holding = tempfile.TemporaryDirectory()
+        holding = Scratch()
     except OSError as e:
         raise Failed(f"no temporary folder for a copy of the index of {top}: {e.strerror}")
     with holding as folder:
-        copy = os.path.join(folder, "index")
+        copy, stored = os.path.join(folder, "index"), os.path.join(folder, "objects")
         try:
             shutil.copyfile(index, copy)
+            os.mkdir(stored)
         except OSError as e:
             raise Failed(f"the index of {top} could not be copied: {e.strerror}")
-        env = {**git_env(), "GIT_INDEX_FILE": copy}
+        env = {**git_env(), "GIT_INDEX_FILE": copy, "GIT_OBJECT_DIRECTORY": stored,
+               "GIT_ALTERNATE_OBJECT_DIRECTORIES": as_alternate(objects)}
         return [(name, *without_its_mark(top, env, name, mode, object_id)) for name, mode, object_id in marked_entries(top, env)]
 
 
@@ -377,13 +455,13 @@ def cmd_marked(folders):
         raise Failed("marked needs at least one worktree")
     counts, seen = {"edited": 0, "same": 0, "could not tell": 0}, set()
     for folder in folders:
-        top = git(folder, "rev-parse", "--show-toplevel").rstrip("\n")
+        top = one_line(git(folder, "rev-parse", "--show-toplevel"))
         if top in seen:
             continue
         seen.add(top)
         for name, word, more in marked_in(top):
             counts[word] += 1
-            print("\t".join([word, top, shown([name]), *([more] if more else [])]))
+            print("\t".join([word, plain(top), shown([name]), *([more] if more else [])]))
     total = sum(counts.values())
     print(f"VERDICT: {total} marked path(s): {counts['edited']} edited, {counts['same']} the same, and"
           f" {counts['could not tell']} that could not be told" if total else "VERDICT: no marked path")
@@ -406,8 +484,8 @@ def unpushed_in(repo, seen):
     checkouts, and each checkout of them with marked paths, as lines to print. A repository
     already in seen gives none."""
     bare = git(repo, "rev-parse", "--is-bare-repository").strip() == "true"
-    top = os.path.abspath(repo) if bare else git(repo, "rev-parse", "--show-toplevel").strip()
-    key = os.path.realpath(os.path.join(repo, git(repo, "rev-parse", "--git-common-dir").strip()))
+    top = os.path.abspath(repo) if bare else one_line(git(repo, "rev-parse", "--show-toplevel"))
+    key = os.path.realpath(os.path.join(repo, one_line(git(repo, "rev-parse", "--git-common-dir"))))
     if key in seen:
         return []
     seen.add(key)
@@ -415,7 +493,9 @@ def unpushed_in(repo, seen):
     note = "" if git(top, "remote").split() else " (this repository has no remote)"
     refs = []
     fields = "%(refname)%09%(objectname)%09%(objecttype)%09%(*objectname)%09%(*objecttype)"
-    for line in git(top, "for-each-ref", f"--format={fields}").splitlines():
+    # A ref's name holds no line feed. It may hold a character that str.splitlines() also
+    # breaks a line at, such as U+2028, and the ref would be read as two halves of a line.
+    for line in git(top, "for-each-ref", f"--format={fields}").split("\n"):
         ref, sha, kind, peeled_sha, peeled_kind = (line.split("\t") + [""] * 4)[:5]
         # refs/prefetch is git maintenance's own copy of the remotes, not local work.
         if ref.startswith(("refs/remotes/", "refs/prefetch/")) or ref == "refs/stash":
@@ -438,35 +518,42 @@ def unpushed_in(repo, seen):
         if commit not in counted:
             counted[commit] = int(git(top, "rev-list", "--count", commit, "--not", "--remotes", "--").strip())
         if ref.startswith("refs/heads/"):
-            lines.append(f"unpushed\t{top}\tbranch {ref[len('refs/heads/'):]}\t{counted[commit]} commit(s) on no remote{note}")
+            lines.append(listed("unpushed", top, f"branch {ref[len('refs/heads/'):]}\t{counted[commit]} commit(s) on no remote{note}"))
         elif ref.startswith("refs/tags/"):
-            lines.append(f"unpushed\t{top}\t{ref}\t{counted[commit]} commit(s) on no remote branch{note}; "
-                         "a tag pushed by itself is not seen here, and `git ls-remote --tags` says whether it was")
+            lines.append(listed("unpushed", top, f"{ref}\t{counted[commit]} commit(s) on no remote branch{note}; "
+                         "a tag pushed by itself is not seen here, and `git ls-remote --tags` says whether it was"))
         else:
-            lines.append(f"unpushed\t{top}\t{ref}\t{counted[commit]} commit(s) on no remote{note}")
+            lines.append(listed("unpushed", top, f"{ref}\t{counted[commit]} commit(s) on no remote{note}"))
     subs = []
     for path, branch, present, _ in worktrees(top):
         if not present:
-            lines.append(f"missing worktree\t{path}\t{branch or 'detached HEAD'}\tits folder is gone; `git worktree prune` forgets it")
+            lines.append(listed("missing worktree", path, f"{branch or 'detached HEAD'}\tits folder is gone; `git worktree prune` forgets it"))
             continue
         if branch is None:
             code, out, _ = git_try(path, "rev-list", "--count", "HEAD", "--not", "--remotes", "--branches", "--")
             if code == 0 and int(out.strip()):
-                lines.append(f"unpushed\t{path}\tdetached HEAD\t{int(out.strip())} commit(s) on no remote or branch{note}")
+                lines.append(listed("unpushed", path, f"detached HEAD\t{int(out.strip())} commit(s) on no remote or branch{note}"))
         changed = status(path)
         if changed:
-            lines.append(f"uncommitted\t{path}\t{branch or 'detached HEAD'}\t{len(changed)} path(s)")
+            lines.append(listed("uncommitted", path, f"{branch or 'detached HEAD'}\t{len(changed)} path(s)"))
         unseen = unwatched(path)
         if unseen:
-            lines.append(f"unwatched\t{path}\t{branch or 'detached HEAD'}\t{len(unseen)} tracked path(s) marked assume-unchanged"
-                         f" or skip-worktree ({shown(unseen)}): git status shows no edit to one")
+            lines.append(listed("unwatched", path, f"{branch or 'detached HEAD'}\t{len(unseen)} tracked path(s) marked assume-unchanged"
+                         f" or skip-worktree ({shown(unseen)}): git status shows no edit to one"))
         subs += nested_repositories(path)
-    stashes = [] if bare else [l for l in git(top, "stash", "list").splitlines() if l]   # a bare repository has no stash
+    # A bare repository has no stash. A stash's line holds its message, which may hold a
+    # character that str.splitlines() breaks a line at.
+    stashes = [] if bare else [l for l in git(top, "stash", "list").split("\n") if l]
     if stashes:
-        lines.append(f"stash\t{top}\t-\t{len(stashes)} stash(es)")
+        lines.append(listed("stash", top, f"-\t{len(stashes)} stash(es)"))
     for sub in subs:
         lines += unpushed_in(sub, seen)
     return lines
+
+
+def listed(kind, where, rest):
+    """One line of `unpushed`: what was found, the checkout or repository it is in, and the rest of the line."""
+    return "\t".join([kind, plain(where), rest])
 
 
 def summed(lines):
@@ -505,7 +592,7 @@ def apart(repo, folder):
     reaches the repository: when a merge builds an object that is already there, git sets
     that object's file, or its pack, to the present time, which puts off when git prunes it.
     """
-    objects = os.path.abspath(os.path.join(repo, git(repo, "rev-parse", "--git-path", "objects").strip()))
+    objects = os.path.abspath(os.path.join(repo, one_line(git(repo, "rev-parse", "--git-path", "objects"))))
     kind = git(repo, "rev-parse", "--show-object-format").strip()
     # No setting of the caller's reaches it: not one given in the environment, and not the
     # user's own files, which git looks for under HOME and XDG_CONFIG_HOME. The system's files
@@ -682,7 +769,7 @@ def holder(repo, base, ref, ahead, scan):
     # Git reads a path from the folder it runs in and prints it from the top of the checkout,
     # so the two must be the same folder. A bare repository has no checkout, and is its own top.
     code, out, _ = git_try(repo, "rev-parse", "--show-toplevel")
-    top = out.strip() if code == 0 and out.strip() else repo
+    top = one_line(out) if code == 0 and one_line(out) else repo
     ends_with = changed_paths(top, fork, ref)
     put_back = touched_paths(top, f"{base}..{ref}") - ends_with
     if put_back:
@@ -691,7 +778,7 @@ def holder(repo, base, ref, ahead, scan):
     rows = [line.split() for line in git(repo, "rev-list", "--reverse", "--no-merges", "--parents", f"{base}..{ref}", "--").splitlines()]
     starts = list(dict.fromkeys([fork, *[row[1] for row in rows if len(row) == 2]]))
     try:
-        holding = tempfile.TemporaryDirectory()
+        holding = Scratch()
     except OSError as e:
         return None, f"{ahead} commit(s) that could not be compared with {base} (no temporary folder: {e.strerror})"
     with holding as folder:
@@ -751,7 +838,7 @@ def cmd_branches(args):
             continue
         for what, note in (("rebase", "rebase-merge/head-name"), ("rebase", "rebase-apply/head-name"), ("bisect", "BISECT_START")):
             code, out, _ = git_try(path, "rev-parse", "--git-path", note)
-            marker = os.path.join(path, out.strip()) if code == 0 and out.strip() else ""
+            marker = os.path.join(path, one_line(out)) if code == 0 and one_line(out) else ""
             if os.path.isfile(marker):
                 head = open(marker).read().strip()
                 midway[head[len("refs/heads/"):] if head.startswith("refs/heads/") else head] = (what, path)
@@ -760,7 +847,7 @@ def cmd_branches(args):
         ref = f"refs/heads/{name}"   # the full ref: a tag of the same name would win a bare one
         code, _, _ = git_try(repo, "rev-parse", "--verify", "--quiet", ref)
         if code != 0:
-            print(f"keep\t{name}\tno such local branch")
+            print(f"keep\t{plain(name)}\tno such local branch")
             continue
         reasons, ignored = [], 0
         if name in midway:
@@ -799,14 +886,14 @@ def cmd_branches(args):
         if not on_remote and merges:
             reasons.append(f"{merges} merge commit(s) that {base} lacks, which may hold changes of their own, and its head is on no remote")
         if reasons:
-            print(f"keep\t{name}\t{'; '.join(reasons)}")
+            print(f"keep\t{plain(name)}\t{plain('; '.join(reasons))}")
         else:
             removable += 1
             how = ("head is on a remote" if on_remote and (ahead or merges)
                    else f"{base} has it as the branch left it, in {holds[:12]}" if holds else f"all commits on {base}")
             at = f"; checked out, clean, in {where[name][0]}" if name in where else ""
             extra = f"; {ignored} ignored path(s) there would go with it" if ignored else ""
-            print(f"removable\t{name}\t{how}{at}{extra}")
+            print(f"removable\t{plain(name)}\t{plain(how + at + extra)}")
     print(f"VERDICT: {removable} removable, {len(names) - removable} to keep")
     return 0
 
@@ -865,7 +952,9 @@ def cmd_ledger(files):
     found = 0
     for path in files:
         try:
-            lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+            # Lines are numbered as an editor and `grep -n` number them: str.splitlines() would
+            # also start a new one at a form feed and at a few other characters.
+            lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
         except OSError as e:
             raise Failed(f"cannot read {path}: {e.strerror}")
         for number, line in enumerate(lines, 1):
@@ -881,7 +970,7 @@ def tracked_files(directory, cache):
     code, out, _ = git_try(directory, "rev-parse", "--show-toplevel")
     if code != 0:
         return set()
-    top = out.strip()
+    top = one_line(out)
     if top not in cache:
         code, out, _ = git_try(top, "ls-files", "-z")
         cache[top] = {os.path.join(top, f) for f in out.split("\0") if f} if code == 0 else set()
@@ -894,7 +983,7 @@ def cmd_secrets(dirs):
     found, cache = [], {}
 
     def unreadable(error):
-        found.append(f"unreadable\t{error.filename}\tthis folder could not be listed, so nothing in it was looked at")
+        found.append(f"unreadable\t{plain(error.filename)}\tthis folder could not be listed, so nothing in it was looked at")
 
     for d in dirs:
         if not os.path.isdir(d):
@@ -925,7 +1014,7 @@ def cmd_secrets(dirs):
                     why.append("it could not be read")
                 why += [label for label, _ in SECRET_MARKERS if label in seen]
                 if why:
-                    found.append(f"secret-shaped\t{path}\t{', '.join(why)}")
+                    found.append(f"secret-shaped\t{plain(path)}\t{', '.join(why)}")
     for line in found:
         print(line)
     print(f"VERDICT: {len(found)} file(s) or folder(s) to read")
@@ -939,7 +1028,7 @@ def process_table():
     if code != 0:
         raise Failed(f"ps failed: {err}")
     table = {}
-    for line in out.splitlines():
+    for line in out.split("\n"):   # str.splitlines() would also break a command line at a form feed
         parts = line.split(None, 9)   # pid ppid rss state, five words of start time, the command
         if len(parts) >= 9 and parts[0].isdigit():
             table[int(parts[0])] = (int(parts[1]), int(parts[2]), " ".join(parts[4:9]),
@@ -951,13 +1040,36 @@ def running(row):
     return row is not None and not row[4].startswith("Z")   # a zombie has exited and waits to be reaped
 
 
+# lsof prints a character of a name that it calls non-printable in another form: `\n` and
+# its like, `^A` for another control character, and `\xab` for a byte (lsof(8), under
+# OUTPUT). In the C locale every byte outside ASCII is such a byte. A backslash of the name's
+# own comes doubled (lsof 4.91, as run on 2026-12-28; the manual does not say). A caret of
+# the name's own comes as it is, so `^A` is two characters of the name or one.
+LSOF_BACKSLASH = rb"\\(?:([\\bfnrt])|x([0-9a-fA-F]{2}))"
+LSOF_READINGS = (re.compile(LSOF_BACKSLASH), re.compile(LSOF_BACKSLASH + rb"|\^([@-_?])"))
+LSOF_LETTERS = {b"\\": b"\\", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t"}
+
+
+def lsof_names(printed):
+    """The paths that a name lsof printed can stand for: first with a caret and the
+    character after it left as they are, then with the two read as a control character."""
+    def read_back(m):
+        if m.group(1):
+            return LSOF_LETTERS[m.group(1)]
+        if m.group(2):
+            return bytes([int(m.group(2), 16)])
+        return bytes([m.group(3)[0] ^ 0x40])
+    return [os.fsdecode(forms.sub(read_back, os.fsencode(printed))) for forms in LSOF_READINGS]
+
+
 def working_dirs(pids):
-    """{pid: cwd} where it can be read: /proc on Linux, lsof elsewhere."""
+    """{pid: the paths its working directory can be} where it can be read: /proc on Linux,
+    which names it exactly, and lsof elsewhere."""
     dirs = {}
     if os.path.isdir("/proc/self"):
         for pid in pids:
             try:
-                dirs[pid] = os.readlink(f"/proc/{pid}/cwd")
+                dirs[pid] = [os.readlink(f"/proc/{pid}/cwd")]
             except OSError:
                 pass
         return dirs
@@ -966,11 +1078,11 @@ def working_dirs(pids):
     # lsof did not work.
     _, out, err = run(["lsof", "-a", "-d", "cwd", "-Fpn", "-p", ",".join(map(str, [os.getpid(), *pids]))])
     pid = None
-    for line in out.splitlines():
+    for line in out.split("\n"):   # a name may hold a character that str.splitlines() breaks a line at
         if line.startswith("p"):
             pid = int(line[1:])
         elif line.startswith("n") and pid is not None:
-            dirs[pid] = line[1:]
+            dirs[pid] = lsof_names(line[1:])
     if os.getpid() not in dirs:
         raise Failed(f"lsof could not read working directories: {(err or out).splitlines()[0] if (err or out) else 'it printed nothing'}")
     return dirs
@@ -1067,8 +1179,9 @@ def cmd_processes(args):
     for pid in sorted(candidates):
         ppid, rss, start, command, _ = table[pid]
         why = []
-        cwd = dirs.get(pid, "")
-        if cwd and under(os.path.realpath(cwd), roots):
+        cwds = dirs.get(pid, [])
+        inside = [cwd for cwd in cwds if under(os.path.realpath(cwd), roots)]
+        if inside:
             why.append("cwd")
         if any(names(command, spelling) for spelling in spellings) or spelled(command, spellings):
             why.append("command")
@@ -1081,7 +1194,7 @@ def cmd_processes(args):
             up = table[up][0]
         if why:
             orphan = " orphan" if ppid == 1 else ""
-            rows.append(f"{pid}\t{start}\t{rss // 1024}MB\tppid {ppid}{orphan}\t{'+'.join(why)}\t{cwd or '?'}\t{command[:200]}")
+            rows.append(f"{pid}\t{start}\t{rss // 1024}MB\tppid {ppid}{orphan}\t{'+'.join(why)}\t{plain((inside or cwds or ['?'])[0])}\t{command[:200]}")
     for row in rows:
         print(row)
     print(f"VERDICT: {'clean' if not rows else f'{len(rows)} process(es) running'}")
@@ -1127,13 +1240,18 @@ COMMANDS = {"unpushed": cmd_unpushed, "marked": cmd_marked, "branches": cmd_bran
 STOPS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 
 
+def ending(_signum, _frame):
+    """A further signal while the script is ending: nothing."""
+
+
 def stopped(signum, _frame):
     """Ends the script as an exit, so that a temporary folder is removed on the way out. Left
     to itself, HUP or TERM ends Python where it stands, and the folder stays. A further
-    signal, as from a key pressed twice, is ignored from here on: it would end the removal
-    of that folder halfway."""
+    signal, as from a key pressed twice, does nothing from here on: it would end the removal
+    of that folder halfway. It is handed to `ending` and not ignored, because Python prints a
+    complaint for a signal that arrived together with this one and is ignored at its turn."""
     for other in STOPS:
-        signal.signal(other, signal.SIG_IGN)
+        signal.signal(other, ending)
     raise SystemExit(128 + signum)
 
 
@@ -1145,7 +1263,14 @@ def main(argv):
     for signum in STOPS:
         if signal.getsignal(signum) is not signal.SIG_IGN:   # a caller that ignores one, as nohup does, goes on ignoring it
             signal.signal(signum, stopped)
+    # A path may hold bytes that are no text in the output's encoding. Printed, each is a `?`,
+    # where Python would otherwise end the script with an error in the middle of its answer.
+    sys.stdout.reconfigure(errors="replace")
     try:
+        if "" in argv[2:]:
+            # A variable that was not set arrives as an empty argument, and git reads an empty
+            # name for a folder as the folder it runs in: the answer would be for another checkout.
+            raise Failed("an argument is empty, as a variable that was not set is")
         return COMMANDS[argv[1]](argv[2:])
     except Failed as e:
         sys.stderr.write(f"close-check: {e}\n")

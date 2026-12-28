@@ -117,6 +117,33 @@ git -C "$S/sup/lib" checkout -q --detach HEAD~1; git -C "$S/sup" config submodul
 is "with submodule.lib.ignore=all, git status shows nothing of a submodule checked out at another commit" "$(git -C "$S/sup" status --porcelain)" ""
 o="$(python3 "$C" unpushed "$S/sup")"; is "a submodule at another commit than the one recorded, under the setting that hides it: exit" "$?" 1
 has "a submodule at another commit than the one recorded, under the setting that hides it: listed" "$o" "^uncommitted	$S/sup	"
+# A nested repository in a folder whose name holds a carriage return. Git prints the name as it is. Read as text, the carriage
+# return would be a line feed, the folder would not be found under that name, and its commit would be missed.
+git init -q "$S/crsup"; git -C "$S/crsup" symbolic-ref HEAD refs/heads/main; commit "$S/crsup" base a.txt
+crsub="$S/crsup/odd"$'\r'"name"; git init -q "$crsub"; git -C "$crsub" symbolic-ref HEAD refs/heads/main; commit "$crsub" only-here f.txt
+g -C "$S/crsup" add -A 2>/dev/null; g -C "$S/crsup" commit -q -m "a clone, committed with no .gitmodules entry"
+git init -q --bare "$S/crsup.git"; git -C "$S/crsup" remote add origin "$S/crsup.git"; git -C "$S/crsup" push -q origin main
+is "git status calls the checkout that holds such a nested repository clean" "$(git -C "$S/crsup" status --porcelain)" ""
+o="$(python3 "$C" unpushed "$S/crsup")"; is "a commit only in a nested repository whose folder's name holds a carriage return: exit" "$?" 1
+is "a commit only in a nested repository whose folder's name holds a carriage return: named, on one line, with a ? for the carriage return" "$o" "$(printf 'unpushed\t%s\tbranch main\t1 commit(s) on no remote (this repository has no remote)\nVERDICT: 1 item(s) only on this disk' "$S/crsup/odd?name")"
+# A branch's name holds no line feed, and may hold a character that Python's splitlines() also breaks a line at: the branch is read whole.
+long="$(printf 'two\342\200\250halves')"; git -C "$S/crsup" checkout -q -b "$long"; commit "$S/crsup" more a.txt
+o="$(python3 "$C" unpushed "$S/crsup")"; has "a branch whose name holds U+2028, with a commit on no remote: listed under its whole name" "$o" "^unpushed	$S/crsup	branch $long	1 commit\(s\) on no remote$"
+# The same holds for a file's name where the checkout prints names as they are, and for a stash's line, which names its branch: each
+# is one line of what git prints.
+git -C "$S/crsup" config core.quotePath false; echo new > "$S/crsup/$long"
+o="$(python3 "$C" unpushed "$S/crsup")"; has "an uncommitted file whose name holds U+2028, in a checkout that prints names as they are: one path" "$o" "^uncommitted	$S/crsup	$long	1 path\(s\)$"
+g -C "$S/crsup" stash push -q -u -m "$long"
+o="$(python3 "$C" unpushed "$S/crsup")"; has "a stash whose line holds U+2028: one stash" "$o" "^stash	$S/crsup	-	1 stash\(es\)$"
+g -C "$S/crsup" stash drop -q; git -C "$S/crsup" config --unset core.quotePath
+# A name with a byte that is no text, as a stand-in git lists it: the line is printed with a ? for the byte, and the script does not end
+# in an error of Python's in the middle of its answer.
+mkdir "$S/latin-bin"
+printf '%s\n' '#!/bin/sh' 'case " $* " in *" for-each-ref "*) printf "refs/heads/caf\351\t%s\tcommit\t\t\n" "$('"\"$(command -v git)\""' -C "$TIP_OF" rev-parse HEAD)"; exit 0;; esac' "exec \"$(command -v git)\" \"\$@\"" > "$S/latin-bin/git"; chmod +x "$S/latin-bin/git"
+git init -q "$S/latin-repo"; git -C "$S/latin-repo" symbolic-ref HEAD refs/heads/main; commit "$S/latin-repo" base a.txt
+o="$(TIP_OF="$S/latin-repo" PATH="$S/latin-bin:$PATH" python3 "$C" unpushed "$S/latin-repo" 2>&1)"; is "a branch whose name holds a byte that is not UTF-8: exit" "$?" 1
+has "a branch whose name holds a byte that is not UTF-8: listed, with a ? for the byte" "$o" "^unpushed	$S/latin-repo	branch caf\?	1 commit\(s\) on no remote \(this repository has no remote\)$"
+hasnt "a branch whose name holds a byte that is not UTF-8: no error of Python's" "$o" "Traceback|UnicodeEncodeError"
 python3 "$C" unpushed "$S/nowhere" >/dev/null 2>&1; is "not a repository: exit" "$?" 3
 o="$(python3 "$C" no-such-subcommand 2>/dev/null)"; is "an unknown subcommand: exit" "$?" 3; is "an unknown subcommand: verdict" "$(verdict "$o")" "VERDICT: error (usage)"
 o="$(python3 "$C" unpushed 2>/dev/null)"; is "no argument: exit" "$?" 3; has "no argument: a verdict line all the same" "$o" "^VERDICT: error"
@@ -246,7 +273,7 @@ git -C "$S/odd" update-index --skip-worktree -- "${odd[@]}"; for f in "${odd[@]}
 is "marked: an edit shows for each of ${#odd[@]} marked files whose names read as something else to git or to a shell" "$(python3 "$C" marked "$S/odd" | grep -c '^edited	')" "${#odd[@]}"
 is "marked: a line break in a name is printed as a question mark, so every path is one line" "$(python3 "$C" marked "$S/odd" | grep -c '	two?lines	')" "1"
 # A folder inside a checkout is not its top. Git reads a name from the folder it runs in when it lists entries, and from the top when it
-# writes one. So `marked` works from the top of the checkout, whatever folder of it is named.
+# writes one with `update-index --cacheinfo`. So `marked` works from the top of the checkout, whatever folder of it is named.
 git init -q "$S/folder"; mkdir "$S/folder/src"; echo one > "$S/folder/src/k"; echo one > "$S/folder/top"; g -C "$S/folder" add -A; g -C "$S/folder" commit -q -m base
 git -C "$S/folder" update-index --skip-worktree src/k; echo two > "$S/folder/src/k"
 git init -q "$S/same name"; mkdir "$S/same name/pkg"; echo one > "$S/same name/README.md"; echo one > "$S/same name/pkg/README.md"
@@ -283,16 +310,16 @@ if [[ "$(id -u)" != 0 ]]; then   # root reads the file whatever its mode says
 fi
 chmod 600 "$S/sealed-index/.git/index"
 # It asks no file monitor (with core.fsmonitor=true each command that reads the index would start a daemon), and removes the copy it made.
-mkdir "$S/recipe-bin" "$S/recipe-tmp"
+mkdir "$S/logged-bin" "$S/logged-tmp"
 # The stand-in git also notes a status that writes the index it was given. Git needs no such write here: it would record a size
 # and a time in a copy that is about to be removed. A status writes them for a file it found unedited, so one such file is asked about too.
-printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$*\" >> \"$S/recipe-bin/git.log\"" 'case " $* " in *" status "*) ;; *) exec '"\"$(command -v git)\""' "$@";; esac' \
-  'was="$(cksum < "$GIT_INDEX_FILE")"' "\"$(command -v git)\""' "$@"; rc=$?' "[ \"\$was\" = \"\$(cksum < \"\$GIT_INDEX_FILE\")\" ] || echo written >> \"$S/recipe-bin/written\"" 'exit "$rc"' > "$S/recipe-bin/git"
-chmod +x "$S/recipe-bin/git"
-is "marked, under a git that logs its arguments: the answer is the same" "$(PATH="$S/recipe-bin:$PATH" TMPDIR="$S/recipe-tmp" marks_of "$S/names")" "edited :colon.txt  M|same st*r|"
-is "marked: eight git commands for two marked paths, each with the file monitor off but the one that asks git for its list of variables" "$(grep -c . "$S/recipe-bin/git.log") $(grep -v -- '^-c core\.fsmonitor=false ' "$S/recipe-bin/git.log" | tr '\n' '|')" "8 rev-parse --local-env-vars|"
-is "marked: the status it asks for does not write the copy of the index" "$(cat "$S/recipe-bin/written" 2>/dev/null)" ""
-is "marked: the temporary folder that held its copy of the index is gone afterwards" "$(ls -A "$S/recipe-tmp")" ""
+printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$*\" >> \"$S/logged-bin/git.log\"" 'case " $* " in *" status "*) ;; *) exec '"\"$(command -v git)\""' "$@";; esac' \
+  'was="$(cksum < "$GIT_INDEX_FILE")"' "\"$(command -v git)\""' "$@"; rc=$?' "[ \"\$was\" = \"\$(cksum < \"\$GIT_INDEX_FILE\")\" ] || echo written >> \"$S/logged-bin/written\"" 'exit "$rc"' > "$S/logged-bin/git"
+chmod +x "$S/logged-bin/git"
+is "marked, under a git that logs its arguments: the answer is the same" "$(PATH="$S/logged-bin:$PATH" TMPDIR="$S/logged-tmp" marks_of "$S/names")" "edited :colon.txt  M|same st*r|"
+is "marked: nine git commands for two marked paths, each with the file monitor off but the one that asks git for its list of variables" "$(grep -c . "$S/logged-bin/git.log") $(grep -v -- '^-c core\.fsmonitor=false ' "$S/logged-bin/git.log" | tr '\n' '|')" "9 rev-parse --local-env-vars|"
+is "marked: the status it asks for does not write the copy of the index" "$(cat "$S/logged-bin/written" 2>/dev/null)" ""
+is "marked: the temporary folder that held its copy of the index is gone afterwards" "$(ls -A "$S/logged-tmp")" ""
 # A file monitor that reports no change, in a checkout whose index holds what the monitor said: the edit shows, and the monitor is not asked.
 git init -q "$S/lied"; echo one > "$S/lied/k"; g -C "$S/lied" add k; g -C "$S/lied" commit -q -m base
 printf '%s\n' '#!/bin/sh' "echo asked >> \"$S/lied-monitor.log\"" 'printf "token\0"' > "$S/lies.sh"; chmod +x "$S/lies.sh"
@@ -338,6 +365,23 @@ is "git status calls the sparse checkout with the edited marked file clean" "$(g
 is "the sparse checkout's index holds the folder it left out as one entry" "$(git -C "$S/cone" ls-files --sparse -s | grep -c '^040000 ')" "1"
 is "marked, in a sparse checkout: an edit to a marked file that is checked out shows, and the files left out are no marked paths" "$(marks_of "$S/cone")" "edited in/k  M|"
 is "marked leaves the sparse checkout's own index as it was" "$(index_of "$S/cone")" "$was_cone"
+# Git stores the trees of what is staged when it lists a sparse index file by file, as a commit would. `marked` has git store them in
+# its temporary folder, so the repository holds the objects it held. The second case shows that git does store them when left to.
+echo staged > "$S/cone/in/z"; git -C "$S/cone" add in/z; was_cone="$(index_of "$S/cone")"; had="$(git -C "$S/cone" count-objects | cut -d' ' -f1)"
+is "marked, in a sparse checkout with a file staged: the same answer, and the repository's objects and the checkout's index are as they were" "$(marks_of "$S/cone") $(git -C "$S/cone" count-objects | cut -d' ' -f1) $(index_of "$S/cone")" "edited in/k  M| $had $was_cone"
+GIT_OPTIONAL_LOCKS=0 git -C "$S/cone" ls-files >/dev/null 2>&1
+has "git, listing that index file by file with nowhere else to store them, adds objects to the repository" "$(( $(git -C "$S/cone" count-objects | cut -d' ' -f1) - had ))" "^[1-9]"
+# The repository's own objects are named to git in a list that a colon divides, so a path with a colon in it is quoted there, and a
+# double quote and a backslash in a quoted path are escaped (git(1), under GIT_ALTERNATE_OBJECT_DIRECTORIES).
+quoted="$S/a:b\"c\\d"; git init -q "$quoted"; echo one > "$quoted/k"; echo one > "$quoted/u"; g -C "$quoted" add -A; g -C "$quoted" commit -q -m base
+git -C "$quoted" update-index --skip-worktree k u; echo two > "$quoted/k"
+is "marked, in a checkout whose path holds a colon, a double quote, and a backslash: git still reads the repository's objects" "$(marks_of "$quoted")" "edited k  M|same u|"
+# A clone that borrows its objects from another repository (objects/info/alternates): git goes on from the repository's objects, which
+# it is given, to the ones that repository borrows.
+git init -q "$S/lender"; echo one > "$S/lender/k"; echo one > "$S/lender/u"; g -C "$S/lender" add -A; g -C "$S/lender" commit -q -m base
+git clone -q --shared "$S/lender" "$S/borrower" 2>/dev/null; git -C "$S/borrower" update-index --skip-worktree k u; echo two > "$S/borrower/k"
+is "the clone holds no object of its own" "$(git -C "$S/borrower" count-objects -v | grep -c '^count: 0$')" "1"
+is "marked, in a clone that borrows its objects from another repository: git still reads them" "$(marks_of "$S/borrower")" "edited k  M|same u|"
 # A split index keeps most entries in a shared file in the git folder, which the copy goes on reading.
 # With splitIndex.maxPercentChange at 0, every write of a split index writes a new shared file into the git folder.
 git init -q "$S/split"; for f in a b k; do echo one > "$S/split/$f"; done; g -C "$S/split" add -A; g -C "$S/split" commit -q -m base
@@ -384,6 +428,13 @@ for sig in HUP INT TERM; do
   kill "-$sig" "$stopped" 2>/dev/null; wait "$stopped" 2>/dev/null; rc=$?; forget "$stopped"
   is "marked, stopped by $sig: the exit is 128 and the signal's number, the temporary folder is gone, and it printed no answer and no complaint" "$rc [$(ls -A "$d/tmp")] [$(cat "$d/out")] [$(cat "$d/err")]" "$((128 + $(kill -l "$sig"))) [] [] []"
 done
+# Every subcommand ends that way, and not only the two that hold a temporary folder: unpushed, stopped while git works.
+d="$S/stop-unpushed"; mkdir "$d"
+STARTED="$d/started" PATH="$S/stop-bin:$PATH" "$PY" -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' "$PY" "$C" unpushed "$S/names" > "$d/out" 2> "$d/err" &
+stopped=$!; started="$started $stopped"
+for _ in $(seq 1 100); do [[ -e "$d/started" ]] && break; sleep 0.1; done
+kill -INT "$stopped" 2>/dev/null; wait "$stopped" 2>/dev/null; rc=$?; forget "$stopped"
+is "unpushed, stopped by INT under a git whose status does not return: it was reached, the exit is 130, and it printed no answer and no complaint" "$(cat "$d/started" 2>/dev/null) $rc [$(cat "$d/out")] [$(cat "$d/err")]" "started 130 [] []"
 # Signalled again and again while it ends, as by a key pressed twice: the folder still goes. The stand-in fills the folder first, so that
 # removing it takes long enough for the later signals to arrive meanwhile.
 mkdir "$S/again-bin" "$S/stop-again" "$S/stop-again/tmp"
@@ -404,6 +455,103 @@ kill -HUP "$stopped" 2>/dev/null; sleep 0.5
 is "marked, started where HUP is ignored: HUP does not stop it" "$(cat "$d/started" 2>/dev/null) $(kill -0 "$stopped" 2>/dev/null && echo running)" "started running"
 kill -TERM "$stopped" 2>/dev/null; wait "$stopped" 2>/dev/null; rc=$?; forget "$stopped"
 is "marked, started where HUP is ignored: TERM stops it, and its temporary folder goes" "$rc [$(ls -A "$d/tmp")]" "143 []"
+# The signal arrives while the folder is being removed, after git has answered. Python's own removal of the folder ends where the exit
+# is raised, so the script removes what is left. The stand-in sends the script TERM at the first file it removes once a temporary
+# folder has been made: before that, Python makes and removes a file of its own to find out where a temporary folder can go.
+during='import os, runpy, signal, sys, tempfile
+unlink, mkdtemp, made, sent = os.unlink, tempfile.mkdtemp, [], []
+def make(*args, **kwargs):
+    made.append(mkdtemp(*args, **kwargs))
+    return made[-1]
+def remove(*args, **kwargs):
+    if made and not sent:
+        sent.append(1)
+        os.kill(os.getpid(), signal.SIGTERM)
+    return unlink(*args, **kwargs)
+tempfile.mkdtemp, os.unlink = make, remove
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")'
+mkdir "$S/stop-during" "$S/stop-during/tmp"
+o="$(TMPDIR="$S/stop-during/tmp" python3 -c "$during" "$C" marked "$S/names" 2> "$S/stop-during/err")"; rc=$?
+is "marked, sent TERM while it removes its temporary folder: the exit is 143, the folder is gone, and it printed no answer and no complaint" "$rc [$(ls -A "$S/stop-during/tmp")] [$o] [$(cat "$S/stop-during/err")]" "143 [] [] []"
+# HUP and TERM at the same instant, as when a terminal closes while a supervisor stops its children: the first one handled ends the
+# script, and the other does nothing. Python prints a complaint of its own for a signal that is ignored by the time its turn comes.
+both='import os, runpy, shutil, signal, sys
+real = shutil.copyfile
+def copyfile(*args, **kwargs):
+    made = real(*args, **kwargs)
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP, signal.SIGTERM})
+    os.kill(os.getpid(), signal.SIGHUP)
+    os.kill(os.getpid(), signal.SIGTERM)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGHUP, signal.SIGTERM})
+    return made
+shutil.copyfile = copyfile
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")'
+mkdir "$S/stop-both" "$S/stop-both/tmp"
+o="$(TMPDIR="$S/stop-both/tmp" python3 -c "$both" "$C" marked "$S/names" 2> "$S/stop-both/err")"; rc=$?
+is "marked, sent HUP and TERM at once: the exit is 129, the temporary folder is gone, and it printed no answer and no complaint" "$rc [$(ls -A "$S/stop-both/tmp")] [$o] [$(cat "$S/stop-both/err")]" "129 [] [] []"
+# No temporary folder for the copy of the index.
+o="$(PYTHONDONTWRITEBYTECODE=1 python3 - "$C" "$S/names" 2>/dev/null <<'PYEOF'
+import importlib.util, sys, tempfile
+spec = importlib.util.spec_from_file_location("check", sys.argv[1])
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+def none(*args, **kwargs):
+    raise OSError(28, "No space left on device")
+tempfile.mkdtemp = none
+sys.exit(check.main(["close-check.py", "marked", sys.argv[2]]))
+PYEOF
+)"; is "marked, where no temporary folder can be made: an error that says so" "$? $o" "3 VERDICT: error (no temporary folder for a copy of the index of $S/names: No space left on device)"
+# A checkout's path may hold a line break, a tab, and a carriage return. In a line that is printed each is a ?, so that the line stays
+# one line of as many fields. Git is asked for its worktrees with -z, so that a path is read past a line break in it.
+ctl="$S/odd"$'\n'"line"$'\t'"tab"$'\r'"cr"; git init -q "$ctl"; git -C "$ctl" symbolic-ref HEAD refs/heads/main; echo one > "$ctl/k"; g -C "$ctl" add -A; g -C "$ctl" commit -q -m base
+git -C "$ctl" update-index --skip-worktree k; echo two > "$ctl/k"; echo new > "$ctl/u"
+is "marked, in a checkout whose path holds a line break, a tab, and a carriage return: one line for the path, of four fields, with a ? for each" "$(python3 "$C" marked "$ctl")" "$(printf 'edited\t%s\tk\t M\nVERDICT: 1 marked path(s): 1 edited, 0 the same, and 0 that could not be told' "$S/odd?line?tab?cr")"
+is "unpushed, in that checkout: its commit, its uncommitted file, and its marked file, each on one line of four fields" "$(python3 "$C" unpushed "$ctl" | sed '$d')" "$(printf 'unpushed\t%s\tbranch main\t1 commit(s) on no remote (this repository has no remote)\nuncommitted\t%s\tmain\t1 path(s)\nunwatched\t%s\tmain\t1 tracked path(s) marked assume-unchanged or skip-worktree (k): git status shows no edit to one' "$S/odd?line?tab?cr" "$S/odd?line?tab?cr" "$S/odd?line?tab?cr")"
+broken="$S/br"$'\n'"oken"; git -C "$S/repo" worktree add -q -b broken "$broken" main; git -C "$broken" push -q origin broken
+is "branches: a pushed branch checked out clean in a worktree whose path holds a line break: removable, on one line, with a ? for the line break" "$(python3 "$C" branches "$S/repo" origin/main broken)" "$(printf 'removable\tbroken\tall commits on origin/main; checked out, clean, in %s\nVERDICT: 1 removable, 0 to keep' "$S/br?oken")"
+echo new > "$broken/v"
+o="$(python3 "$C" unpushed "$S/repo")"; has "unpushed: a linked worktree whose path holds a line break is read, and its uncommitted file listed" "$o" "^uncommitted	$S/br\?oken	broken	1 path\(s\)$"
+hasnt "unpushed: such a worktree is not called missing" "$o" "^missing worktree"
+o="$(python3 "$C" branches "$S/repo" origin/main broken)"; has "branches: a pushed branch with an uncommitted file in a worktree whose path holds a line break: keep, for that file" "$o" "^keep	broken	1 uncommitted path\(s\) in $S/br\?oken$"
+git -C "$S/repo" worktree remove --force "$broken"; git -C "$S/repo" branch -q -D broken
+# A path that ends in a space is read with its space: only the end of the line git printed is taken off.
+spaced="$S/ends in a space "; git init -q "$spaced"; git -C "$spaced" symbolic-ref HEAD refs/heads/main; echo one > "$spaced/k"; g -C "$spaced" add -A; g -C "$spaced" commit -q -m base
+git -C "$spaced" update-index --skip-worktree k; echo two > "$spaced/k"
+is "marked and unpushed, in a checkout whose path ends in a space: the checkout is read, and named with its space" "$(marks_of "$spaced") $(python3 "$C" unpushed "$spaced" | grep -c "^unwatched	$spaced	main	")" "edited k  M| 1"
+# A checkout whose name ends in a line break, beside one of the same name without it: each is answered for under its own name.
+twin="$S/twin"; for t in "$twin" "$twin"$'\n'; do git init -q "$t"; echo one > "$t/k"; g -C "$t" add -A; g -C "$t" commit -q -m base; git -C "$t" update-index --skip-worktree k; done
+echo two > "$twin"$'\n'"/k"
+is "marked, in a checkout whose name ends in a line break, beside one of the same name without it: the edited one is answered for as edited, and the other as the same" "$(marks_of "$twin"$'\n') $(marks_of "$twin")" "edited k  M| same k|"
+# An argument that is empty, as a variable that was not set leaves it, is an error for every subcommand. Git reads an empty name for a
+# folder as the folder it runs in, and the answer would be for that one: the case runs in a checkout, where that answer is a clean one.
+empty() { local o; o="$(cd "$S/repo" && python3 "$C" "$@" 2>/dev/null)"; is "$1 with an empty argument: exit and verdict" "$? $o" "3 VERDICT: error (an argument is empty, as a variable that was not set is)"; }
+empty marked ""; empty unpushed ""; empty branches "" origin/main main; empty secrets ""; empty processes ""; empty ledger ""; empty boxes o/r ""; empty stop "" "Mon Jan  1 00:00:00 2001"
+# A marked file whose name the index holds decomposed, as a commit made on Linux records it, in a checkout set to compose names, as
+# `git init` sets one up on macOS: the entry is looked up under the name the index holds.
+git init -q "$S/nfd"; git -C "$S/nfd" config core.precomposeunicode false; nfd="$(printf 'cafe\314\201.txt')"
+echo one > "$S/nfd/$nfd"; echo one > "$S/nfd/plain"; g -C "$S/nfd" add -A; g -C "$S/nfd" commit -q -m base
+git -C "$S/nfd" update-index --skip-worktree -- "$nfd" plain; git -C "$S/nfd" config core.precomposeunicode true
+is "marked, a file whose name the index holds decomposed, in a checkout set to compose names: unedited, it reads the same" "$(marks_of "$S/nfd")" "same cafe?.txt|same plain|"
+echo two > "$S/nfd/$nfd"
+is "marked, a file whose name the index holds decomposed, in a checkout set to compose names: edited, it shows" "$(marks_of "$S/nfd")" "edited cafe?.txt  M|same plain|"
+# A sparse checkout with a sparse index that is set to expect files outside its cone: such a file is in the checkout and marked, and
+# the copy of the index holds its folder as one entry. The file's own entry is still found and written again.
+git init -q "$S/outside"; mkdir "$S/outside/in" "$S/outside/out"; echo one > "$S/outside/in/k"; echo one > "$S/outside/out/g"; echo one > "$S/outside/out/h"
+g -C "$S/outside" add -A; g -C "$S/outside" commit -q -m base
+git -C "$S/outside" sparse-checkout set --cone --sparse-index in >/dev/null 2>&1; git -C "$S/outside" config sparse.expectFilesOutsideOfPatterns true
+mkdir -p "$S/outside/out"; echo edited > "$S/outside/out/g"; echo one > "$S/outside/out/h"
+is "the index of that checkout holds the folder outside the cone as one entry" "$(git -C "$S/outside" ls-files --sparse | tr '\n' '|')" "in/k|out/|"
+is "marked, in a sparse checkout with a sparse index that expects files outside its cone: an edited file there shows, and an unedited one reads the same" "$(marks_of "$S/outside" 2>/dev/null)" "edited out/g  M|same out/h|"
+# An error names the path it was given. An escape character in it would be acted on by a terminal, so it is printed as a ? too.
+o="$(python3 "$C" unpushed "$S/no"$'\033'"[31mwhere" 2>&1)"; is "a folder that is not there, with an escape character in its name: exit" "$?" 3
+has "a folder that is not there, with an escape character in its name: the error names it with a ? for the character" "$(verdict "$o")" "^VERDICT: error \(git rev-parse --is-bare-repository failed in $S/no\?\[31mwhere: "
+hasnt "a folder that is not there, with an escape character in its name: neither line it printed holds the character" "$o" $'\033'
+# A git that has no -z for its list of worktrees is asked without it, and the worktrees are read as before.
+mkdir "$S/no-z-bin"
+printf '%s\n' '#!/bin/sh' 'case " $* " in *" worktree list --porcelain -z "*) echo "error: unknown switch" >&2; exit 129;; esac' "exec \"$(command -v git)\" \"\$@\"" > "$S/no-z-bin/git"; chmod +x "$S/no-z-bin/git"
+o="$(PATH="$S/no-z-bin:$PATH" python3 "$C" unpushed "$S/repo")"; has "unpushed, under a git whose list of worktrees takes no -z: a linked worktree is still read" "$o" "^unwatched	$S/assumed	assumed	1 tracked path"
 # A marked symlink whose target is gone is still in the checkout, and still a thing an edit can hide in.
 git -C "$S/repo" worktree add -q -b linked "$S/linked" main; ln -s a.txt "$S/linked/l"; g -C "$S/linked" add l; g -C "$S/linked" commit -q -m "a link"; git -C "$S/linked" push -q origin linked
 git -C "$S/linked" update-index --assume-unchanged l; rm "$S/linked/l"; ln -s no-such-file "$S/linked/l"
@@ -556,6 +704,9 @@ for _ in $(seq 1 100); do [[ -e "$S/stop-merge/started" ]] && break; sleep 0.1; 
 is "branches, under a git whose merge does not return: it was reached, with one temporary folder made" "$(cat "$S/stop-merge/started" 2>/dev/null) $(find "$S/stop-merge/tmp" -mindepth 1 -maxdepth 1 | grep -c .)" "started 1"
 kill -TERM "$stopped" 2>/dev/null; wait "$stopped" 2>/dev/null; rc=$?; forget "$stopped"
 is "branches, stopped by TERM: the exit is 143, its temporary repository is gone, and it printed no answer and no complaint" "$rc [$(ls -A "$S/stop-merge/tmp")] [$(cat "$S/stop-merge/out")] [$(cat "$S/stop-merge/err")]" "143 [] [] []"
+mkdir "$S/stop-during-merge" "$S/stop-during-merge/tmp"
+o="$(TMPDIR="$S/stop-during-merge/tmp" python3 -c "$during" "$C" branches "$mrg" origin/main squash 2> "$S/stop-during-merge/err")"; rc=$?
+is "branches, sent TERM while it removes its temporary repository: the exit is 143, the repository is gone, and it printed no answer and no complaint" "$rc [$(ls -A "$S/stop-during-merge/tmp")] [$o] [$(cat "$S/stop-during-merge/err")]" "143 [] [] []"
 o="$(python3 "$C" branches --scan 0 "$mrg" origin/main squash)"
 has "--scan 0: only the base's newest commit is tried, and the line says so" "$o" "^keep	squash	3 commit\(s\) of work not found on origin/main, where 2 older commits change the same files and only the first 0 and the newest were tried \(--scan N tries more\)"
 o="$(python3 "$C" branches "$mrg" origin/main squash --scan 1)"; has "--scan 1, given last: the oldest commit that changes the same files is the one tried" "$o" "^removable	squash	"
@@ -737,7 +888,7 @@ check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 def none(*args, **kwargs):
     raise OSError(28, "No space left on device")
-tempfile.TemporaryDirectory = none
+tempfile.mkdtemp = none
 sys.exit(check.main(["close-check.py", "branches", sys.argv[2], "origin/main", "steps"]))
 PYEOF
 )"; is "no temporary folder can be made: exit" "$?" 0
@@ -829,6 +980,9 @@ has "a marked line carries its file and line" "$o" "^$S/ledger.md:2	"
 hasnt "a ticked box is skipped" "$o" "ledger.md:1	"; hasnt "a ticked box in a numbered list is skipped" "$o" "ledger.md:7	"
 has "later is a mark" "$o" "ledger.md:8	"; has "deferred is a mark" "$o" "ledger.md:9	"; has "todo is a mark" "$o" "ledger.md:10	"
 python3 "$C" ledger "$S/no-such-file" >/dev/null 2>&1; is "a missing ledger: exit" "$?" 3
+# A line is numbered as grep -n numbers it: a form feed starts no new line.
+printf 'one page\fand the next\n- [ ] an open line\n' > "$S/paged.md"
+is "ledger: a line after one that holds a form feed keeps its number" "$(python3 "$C" ledger "$S/paged.md" | head -n 1)" "$S/paged.md:2	- [ ] an open line"
 
 # --- secrets (the token-shaped values are built here, so that this file holds none)
 mkdir -p "$S/sec/project"; token="gh""p_$(printf 'a%.0s' $(seq 1 36))"
@@ -842,6 +996,8 @@ git init -q "$S/sec/project"; mkdir "$S/sec/project/deep"; echo "fixture" > "$S/
 as_root=0; [[ "$(id -u)" -eq 0 ]] && as_root=1   # root reads what the two locked fixtures deny everyone else
 o="$(python3 "$C" secrets "$S/sec")"; is "secrets: exit" "$?" 0; is "secrets: verdict" "$(verdict "$o")" "VERDICT: $((9 - as_root)) file(s) or folder(s) to read"
 chmod 700 "$S/sec/locked"; chmod 600 "$S/sec/sealed.txt"
+mkdir "$S/sec-odd"; echo k > "$S/sec-odd/two"$'\n'"lines.key"
+is "secrets: a file whose name holds a line break is one line, with a ? for the line break" "$(python3 "$C" secrets "$S/sec-odd")" "$(printf 'secret-shaped\t%s\tits name\nVERDICT: 1 file(s) or folder(s) to read' "$S/sec-odd/two?lines.key")"
 has "a name is matched whatever its case" "$o" "$S/sec/Credentials	its name"
 has "a token past the first megabyte of a file" "$o" "$S/sec/big.log	a GitHub token prefix"
 has "a token that lies across the end of the first megabyte" "$o" "$S/sec/edge.log	a GitHub token prefix"
@@ -949,6 +1105,22 @@ has "a grandchild of the given pid" "$o" "^$grandchild	.*descendant"
 sh -c 'exit 0' & gone=$!; wait "$gone"
 o="$(python3 "$C" processes --descendants-of "$gone" 2>/dev/null)"; is "descendants of a pid that is not running: exit" "$?" 3; has "descendants of a pid that is not running: an error, not clean" "$o" "^VERDICT: error .*no such process is running"
 o="$(bash -c 'python3 "$0" processes --descendants-of $$; exit $?' "$C")"; is "a pid with no other descendant: exit" "$?" 0; is "a pid with no other descendant: this script's own ps is not counted" "$(verdict "$o")" "VERDICT: clean"
+# A folder whose path holds what lsof prints in another form: a backslash, a letter with an accent (where the locale is C), a line
+# break, another control character, and U+2028, which Python's splitlines() breaks a line at. A process whose working directory it is
+# is found all the same, in the C locale and in a UTF-8 one, and a caret and a letter of the folder's own name are read as they are.
+# The folder is printed with a ? for a control character, whichever way it was read.
+sep="$(printf '\342\200\250')"; odd1="$S/back\\slash café ^B"$'\n'"x${sep}y"; odd2="$S/ctl"$'\001'"x"; mkdir "$odd1" "$odd2"
+(cd "$odd1" && exec sleep 340) & in_odd1=$!; started="$started $in_odd1"
+(cd "$odd2" && exec sleep 341) & in_odd2=$!; started="$started $in_odd2"; sleep 0.5
+for loc in C en_US.UTF-8; do
+  o="$(LC_ALL=$loc python3 "$C" processes "$odd1")"; is "processes, in the $loc locale, a folder with a backslash, an accent, a caret, a line break, and U+2028 in its name: the process in it is found by its working directory" "$? $(grep "^$in_odd1	" <<<"$o" | cut -f5,6)" "1 cwd	$S/back\\slash café ^B?x${sep}y"
+  o="$(LC_ALL=$loc python3 "$C" processes "$odd2")"; is "processes, in the $loc locale, a folder with a control character in its name: the process in it is found by its working directory" "$? $(grep "^$in_odd2	" <<<"$o" | cut -f5,6)" "1 cwd	$S/ctl?x"
+done
+kill "$in_odd1" "$in_odd2" 2>/dev/null; wait "$in_odd1" "$in_odd2" 2>/dev/null; forget "$in_odd1"; forget "$in_odd2"
+# A command line may hold a form feed, which Python's splitlines() breaks a line at: what follows it is no row of ps. The stand-in
+# adds one row to what ps prints, for a pid no system gives out, with a form feed and then what reads as the row of another.
+mkdir "$S/ff-ps"; printf '%s\n' '#!/bin/sh' "\"$(command -v ps)\" \"\$@\" || exit" 'printf "99999998 %s 0 S Mon Dec 28 00:00:00 2026 x\f99999999 %s 0 S Mon Dec 28 00:00:00 2026 y\n" "$ANC" "$ANC"' > "$S/ff-ps/ps"; chmod +x "$S/ff-ps/ps"
+o="$(ANC=$$ PATH="$S/ff-ps:$PATH" python3 "$C" processes --descendants-of $$)"; is "a row of ps whose command holds a form feed is one process, and what follows the form feed is none" "$(grep -c '^9999999[89]	' <<<"$o") $(grep -c '^99999998	' <<<"$o")" "1 1"
 if [[ ! -d /proc/self ]]; then
   mkdir "$S/no-lsof"; ln -s "$(command -v ps)" "$S/no-lsof/ps"
   o="$(PATH="$S/no-lsof" "$PY" "$C" processes "$S/work" 2>/dev/null)"; is "lsof missing, so working directories cannot be read: exit" "$?" 3; has "lsof missing: an error, not clean" "$o" "^VERDICT: error .*lsof"
@@ -972,7 +1144,8 @@ bash -c 'trap "echo term > \"$0\"; exit 0" TERM; while :; do sleep 0.2; done' "$
 bash -c 'trap "" TERM; while :; do sleep 0.2; done' & deaf=$!; started="$started $deaf"; sleep 0.5
 polite_start="$(started_at "$polite")"
 o="$(python3 "$C" stop "$polite" "${polite_start/ /   }")"; is "a start time with extra spaces is the same start time" "$(verdict "$o")" "VERDICT: stopped (pid $polite)"
-is "the signal sent is the one a process can catch" "$(cat "$S/term.flag" 2>/dev/null)" term; wait "$polite" 2>/dev/null; forget "$polite"
+is "the signal sent is the one a process can catch" "$(cat "$S/term.flag" 2>/dev/null)" term
+kill -KILL "$polite" 2>/dev/null; wait "$polite" 2>/dev/null; forget "$polite"   # the kill is for a failed stop, which would otherwise hang this wait
 o="$(python3 "$C" stop "$deaf" "$(started_at "$deaf")")"; is "a process that ignores the signal: exit" "$?" 1; has "a process that ignores the signal: still running, said so" "$o" "^VERDICT: still running"
 is "a process that ignores the signal: nothing stronger was sent" "$(kill -0 "$deaf" 2>/dev/null && echo yes || echo no)" yes
 python3 -c 'import subprocess, sys, time; p = subprocess.Popen(["true"]); open(sys.argv[1], "w").write(str(p.pid)); time.sleep(60)' "$S/zombie.pid" & keeper=$!; started="$started $keeper"

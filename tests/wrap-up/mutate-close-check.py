@@ -26,11 +26,11 @@ again a folder it had locked, so this script does that for it.
              on each copy: a check that passes whatever it is given proves
              nothing about the script. Run it after changing either file
 --jobs N     run N tests at a time (default 4). The whole run is one run of
-             the test for each mutation, and the test alone took 71 seconds
-             on 2026-12-28, on a 10-core Mac at a load average of 18: start
-             it in the background
+             the test for each mutation, and the test alone took 73 seconds
+             at a load average of 5 and 182 seconds at one of 22 on
+             2026-12-28, on a 10-core Mac: start it in the background
 --timeout SECONDS
-             how long one test may run before it is HUNG (default 240); raise
+             how long one test may run before it is HUNG (default 600); raise
              it on a loaded machine, where a slow test reads as a hung one
 --only TEXT  run only the mutations whose label contains TEXT; given more than
              once, those whose label contains any of them
@@ -55,12 +55,11 @@ SCRIPT = "skills/wrap-up/close-check.py"
 TEST = "tests/wrap-up/test-close-check.sh"
 BESIDE = ("skills/wrap-up/SKILL.md",)   # what else the test reads, copied beside the two as it is
 FUZZ = ("tests/wrap-up/fuzz-branches.py", "tests/wrap-up/test-fuzz-branches.sh", ("skills/wrap-up/close-check.py",))
-TIMEOUT = 240
+TIMEOUT = 600
 SIGNALS = {int(s) for s in signal.valid_signals()}
 
 FUZZ_MUTATIONS = [
-    ('fuzz: a base event that is called part of a commit lands every change of the commit', 'todo = [op for op in ops if rng.random() < 0.6]', 'todo = [op for op in ops if rng.random() < 2]'),
-    ('fuzz: a base event that leaves the base as a whole commit would is still called part of one', '            if kind == "partial" and any(main == with_all(before, whole) for whole, _ in commits):\n                what = "land"', '            if kind == "partial" and not commits:\n                what = "land"'),
+    ('fuzz: a base event that leaves the base as a whole commit would is still called part of one', '            if kind in ("partial", "squash") and any(main == with_all(before, whole) for whole, _ in commits):\n', '            if kind == "squash" and any(main == with_all(before, whole) for whole, _ in commits):\n'),
     ('fuzz: a base event that is called a revert applies the change again', 'todo = list(reversed([inv for _, inv in rng.choice(applied_by_event)]))', 'todo = [op for op, _ in rng.choice(applied_by_event)]'),
     ('fuzz: the merges are asked from the fork and from the parent of the last commit only', 'for start in [fork, *(f"refs/heads/topic~{back}" for back in range(own - 1, 0, -1))]:', 'for start in [fork, *(f"refs/heads/topic~{back}" for back in range(min(own - 1, 1), 0, -1))]:'),
     ('fuzz: a file the named commit lacks or still has is not judged', '    wrong += [(f, "<the file>") for f in sorted(files_touched) if (f in final) != (f in state)]\n', ''),
@@ -100,26 +99,33 @@ FUZZ_MUTATIONS = [
     ("fuzz: the base's own changes are placed anywhere, and not at the lines the branch changed", 'w.random_op(main, near=touched)', 'w.random_op(main)'),
     ('fuzz: a run whose only wrong answers are at the stated limit is no pass', 'return (1 if tally["violations"] else 0), f"VERDICT: {tallied}"', 'return (1 if tally["violations"] or tally["limits"] else 0), f"VERDICT: {tallied}"'),
     ('fuzz: a line the base has for a reason of its own counts as one it moved', 'and f"-{tok}".encode() in lines and f"+{tok}".encode() in lines', 'and f"+{tok}".encode() in lines'),
+    ('fuzz: a base event that leaves the base as it was still makes a commit', '        if applied and main != before:\n', '        if applied:\n'),
+    ('fuzz: with_all stops at the first change that does not apply', '        except (KeyError, ValueError):\n            continue\n        apply(out, op)\n    return out\n', '        except (KeyError, ValueError):\n            break\n        apply(out, op)\n    return out\n'),
+    ('fuzz: with_all changes the state it was given', '    out = copy(state)\n    for op in ops:\n        try:\n            inverse(out, op)\n', '    out = state\n    for op in ops:\n        try:\n            inverse(out, op)\n'),
+    ('fuzz: an event that leaves the base as one whole commit would is called a squash', '                # other changes the base had already.\n                what = "land"\n', '                # other changes the base had already.\n                what = "squash"\n'),
+    ('fuzz: with_all applies nothing, so no state is what a whole commit would leave', '        apply(out, op)\n    return out', '        pass\n    return out'),
+    ('fuzz: the merges are asked from the fork and from the parent of the second commit only', 'for back in range(own - 1, 0, -1))]:', 'for back in range(own - 1, max(own - 2, 0), -1))]:'),
+    ('fuzz: a squash that leaves the base as one whole commit would is still called a squash', '            if kind in ("partial", "squash") and any(main == with_all(before, whole) for whole, _ in commits):\n', '            if kind == "partial" and any(main == with_all(before, whole) for whole, _ in commits):\n'),
 ]
 
 MUTATIONS = [
-    ('marked: the entry is not written again, so git goes by its mark', '        git_bytes(top, "update-index", "--cacheinfo", b",".join([mode, object_id, name]), env=env,\n                  settings=("core.ignoreStat=false", "core.splitIndex=false"))\n', ''),
+    ('marked: the entry is not written again, so git goes by its mark', '        git_bytes(top, "update-index", "--cacheinfo", b",".join([mode, object_id, name]), env=env,\n                  settings=("core.ignoreStat=false", "core.splitIndex=false", "index.sparse=false", AS_NAMED))\n', ''),
     ('marked: the marks are cleared in the copy and the entry keeps its size and time, so git goes by those', '"update-index", "--cacheinfo", b",".join([mode, object_id, name]), env=env,', '"update-index", "--no-skip-worktree", "--", name, env=env); git_bytes(top, "update-index", "--no-assume-unchanged", "--", name, env=env,'),
-    ('marked: in a checkout set to trust every file it records, the entry written again is one git does not look at', 'settings=("core.ignoreStat=false", "core.splitIndex=false")', 'settings=("core.splitIndex=false",)'),
-    ('marked: writing the entry again may add a shared index to the git folder', 'settings=("core.ignoreStat=false", "core.splitIndex=false")', 'settings=("core.ignoreStat=false",)'),
+    ('marked: in a checkout set to trust every file it records, the entry written again is one git does not look at', 'settings=("core.ignoreStat=false", "core.splitIndex=false", "index.sparse=false", AS_NAMED))', 'settings=("core.splitIndex=false", "index.sparse=false", AS_NAMED))'),
+    ('marked: writing the entry again may add a shared index to the git folder', 'settings=("core.ignoreStat=false", "core.splitIndex=false", "index.sparse=false", AS_NAMED))', 'settings=("core.ignoreStat=false", "index.sparse=false", AS_NAMED))'),
     ('marked: a marked submodule is read as the checkout is set to ignore it', '"status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none",\n', '"status", "--porcelain", "-z", "--untracked-files=normal",\n'),
-    ("marked: the checkout's own index is the one read and written", 'env = {**git_env(), "GIT_INDEX_FILE": copy}', 'env = git_env()'),
+    ("marked: the checkout's own index is the one read and written", 'env = {**git_env(), "GIT_INDEX_FILE": copy, "GIT_OBJECT_DIRECTORY": stored,', 'env = {**git_env(), "GIT_OBJECT_DIRECTORY": stored,'),
     ("marked: the marked paths are listed from the checkout's own index, and their entries written to the copy", 'for name, mode, object_id in marked_entries(top, env)]', 'for name, mode, object_id in marked_entries(top)]'),
     ('marked: a git command that fails for a path reads as the same', '        return "could not tell", str(e)\n', '        return "same", ""\n'),
     ('marked: an edited path reads as the same', 'return ("edited", said[:2].decode("ascii", "replace")) if said else ("same", "")', 'return ("same", "")'),
-    ('marked: a folder inside a checkout is taken for its top', '        top = git(folder, "rev-parse", "--show-toplevel").rstrip("\\n")\n', '        top = folder\n'),
+    ('marked: a folder inside a checkout is taken for its top', '        top = one_line(git(folder, "rev-parse", "--show-toplevel"))\n', '        top = folder\n'),
     ('marked: a checkout given twice is answered for twice', '        if top in seen:\n            continue\n', ''),
-    ('marked: the temporary folder with the copy of the index is left behind', '    with holding as folder:\n        copy = os.path.join(folder, "index")\n', '    folder = tempfile.mkdtemp()\n    if folder:\n        copy = os.path.join(folder, "index")\n'),
+    ('marked: the temporary folder with the copy of the index is left behind', '    with holding as folder:\n        copy, stored = os.path.join(folder, "index"), os.path.join(folder, "objects")\n', '    folder = tempfile.mkdtemp()\n    if folder:\n        copy, stored = os.path.join(folder, "index"), os.path.join(folder, "objects")\n'),
     ('every command: HUP and TERM end the script where it stands, and a temporary folder stays', '    for signum in STOPS:', '    for signum in (signal.SIGINT,):'),
     ('every command: HUP ends the script where it stands', '    for signum in STOPS:', '    for signum in (signal.SIGINT, signal.SIGTERM):'),
     ('every command: TERM ends the script where it stands', '    for signum in STOPS:', '    for signum in (signal.SIGHUP, signal.SIGINT):'),
     ("every command: INT ends the script with Python's own complaint", '    for signum in STOPS:', '    for signum in (signal.SIGHUP, signal.SIGTERM):'),
-    ('every command: a second signal while the script is ending stops the removal of its temporary folder', '    for other in STOPS:\n        signal.signal(other, signal.SIG_IGN)\n', ''),
+    ('every command: a second signal while the script is ending stops the removal of its temporary folder', '    for other in STOPS:\n        signal.signal(other, ending)\n', ''),
     ('every command: a signal the caller ignores stops the script', '        if signal.getsignal(signum) is not signal.SIG_IGN:', '        if signum:'),
     ('marked: exit 0 when a path was edited', 'return 1 if counts["edited"] or counts["could not tell"] else 0', 'return 1 if counts["could not tell"] else 0'),
     ('marked: exit 0 when a path could not be told', 'return 1 if counts["edited"] or counts["could not tell"] else 0', 'return 1 if counts["edited"] else 0'),
@@ -134,7 +140,7 @@ MUTATIONS = [
     ("unpushed: git maintenance's prefetch refs are read as local work", '("refs/remotes/", "refs/prefetch/")', '("refs/remotes/",)'),
     ("unpushed: a repository given twice is read twice", "    if key in seen:\n        return []", "    if False:\n        return []"),
     ("unpushed: a submodule's main worktree is taken to be its git folder", "                if first and present:", "                if False:"),
-    ("unpushed: a tag's line does not say what it cannot tell", 'lines.append(f"unpushed\\t{top}\\t{ref}\\t{counted[commit]} commit(s) on no remote branch{note}; "', 'lines.append(f"unpushed\\t{top}\\t{ref}\\t{counted[commit]} commit(s) on no remote{note}"'),
+    ("unpushed: a tag's line does not say what it cannot tell", 'lines.append(listed("unpushed", top, f"{ref}\\t{counted[commit]} commit(s) on no remote branch{note}; "', 'lines.append(listed("unpushed", top, f"{ref}\\t{counted[commit]} commit(s) on no remote{note}"'),
     ("unpushed: a detached HEAD is compared with remotes only", '"HEAD", "--not", "--remotes", "--branches", "--"', '"HEAD", "--not", "--remotes", "--"'),
     ("unpushed: the repository's untracked-files setting is obeyed", "\"--porcelain\", \"--untracked-files=normal\", ", "\"--porcelain\", "),
     ("unpushed: stashes are ignored", "    if stashes:\n        lines.append", "    if False:\n        lines.append"),
@@ -142,7 +148,7 @@ MUTATIONS = [
     ("unpushed: nested repositories are not read", "        subs += nested_repositories(path)\n", ""),
     ("unpushed: git may take locks and rewrite the index", "\"GIT_OPTIONAL_LOCKS\": \"0\", \"GIT_NO_LAZY_FETCH\": \"1\", ", ""),
     ("unpushed: the exit code is always 0", "    return 1 if lines else 0", "    return 0"),
-    ("branches: paths are read from the folder that was given, not from the top of the checkout", "top = out.strip() if code == 0 and out.strip() else repo", "top = repo"),
+    ('branches: paths are read from the folder that was given, not from the top of the checkout', 'top = one_line(out) if code == 0 and one_line(out) else repo', 'top = repo'),
     ("branches: a path that holds a newline is sent as two paths", "    if any(b\"\\n\" in path or path.endswith(b\"\\r\") for path in paths):\n        paths = []\n", ""),
     ("unpushed: a repository whose git folder is kept elsewhere stops the run", "if code != 0 and in_main_worktree(repo):", "if False:"),
     ("secrets: a marker that lies across two chunks is missed", "tail = text[-READ_OVERLAP:]", 'tail = ""'),
@@ -243,7 +249,7 @@ MUTATIONS = [
     ("every command: a setting the caller gave git with GIT_CONFIG_COUNT is dropped", "SETTINGS = (\"GIT_CONFIG_PARAMETERS\", \"GIT_CONFIG_COUNT\")", "SETTINGS = (\"GIT_CONFIG_PARAMETERS\",)"),
     ("every command: a setting the caller gave git with GIT_CONFIG_PARAMETERS is dropped", "SETTINGS = (\"GIT_CONFIG_PARAMETERS\", \"GIT_CONFIG_COUNT\")", "SETTINGS = (\"GIT_CONFIG_COUNT\",)"),
     ("every command: git's advice is read as its complaint", "for line in stderr.splitlines() if not line.startswith(\"hint:\"))", "for line in stderr.splitlines())"),
-    ("every command: a failure a command printed on several lines is printed on several", "        return \" \".join(super().__str__().split())\n", "        return super().__str__()\n"),
+    ('every command: a failure a command printed on several lines is printed on several', '        return plain(" ".join(super().__str__().split()))\n', '        return super().__str__()\n'),
     ("processes: a path glued to an option is read only as it was given", "        at = word.find(\"/\")\n", "        at = 0 if word.startswith(\"/\") else -1\n"),
     ("processes: only a full stop may end a word after a path", "word[at:].rstrip(WORD_END)}:", "word[at:].rstrip(\".\")}:"),
     ("processes: an exclamation mark after a path is read as part of it", "WORD_END = \".?!]}\"", "WORD_END = \".?]}\""),
@@ -290,6 +296,46 @@ MUTATIONS = [
     ("branches: a put-back place found while scanning is forgotten", "                partly = partly or commit\n", "                pass\n"),
     ("branches: a merge git cannot make at the newest commit is scanned past", "        if answer == \"failed\":   # the newest commit is tried first, and a git too old for the merge fails here\n", "        if False:\n"),
     ("main: a failure prints no verdict line", '        print(f"VERDICT: error ({e})")\n', ""),
+    ('every command: a signal that arrives while a temporary folder is being removed leaves the rest of the folder', '        except SystemExit:\n            shutil.rmtree(self.name, ignore_errors=True)\n            raise\n', '        except SystemExit:\n            raise\n'),
+    ('marked: its temporary folder is one that a signal during its removal leaves half removed', '        holding = Scratch()\n    except OSError as e:\n        raise Failed(', '        holding = tempfile.TemporaryDirectory()\n    except OSError as e:\n        raise Failed('),
+    ('branches: its temporary folder is one that a signal during its removal leaves half removed', '        holding = Scratch()\n    except OSError as e:\n        return None,', '        holding = tempfile.TemporaryDirectory()\n    except OSError as e:\n        return None,'),
+    ('every command: a signal that arrives together with the one that ends the script is ignored, and Python complains of it', '        signal.signal(other, ending)\n', '        signal.signal(other, signal.SIG_IGN)\n'),
+    ('marked: what git stores while it answers goes into the repository', '"GIT_INDEX_FILE": copy, "GIT_OBJECT_DIRECTORY": stored,\n               "GIT_ALTERNATE_OBJECT_DIRECTORIES": as_alternate(objects)}', '"GIT_INDEX_FILE": copy}'),
+    ("marked: a colon in the path of the repository's objects is not quoted, and git reads two paths", '    return \'"\' + path.replace("\\\\", "\\\\\\\\").replace(\'"\', \'\\\\"\') + \'"\' if ":" in path else path\n', '    return path\n'),
+    ("marked: a double quote in the quoted path of the repository's objects is not escaped", 'path.replace("\\\\", "\\\\\\\\").replace(\'"\', \'\\\\"\')', 'path.replace("\\\\", "\\\\\\\\")'),
+    ("marked: a backslash in the quoted path of the repository's objects is not escaped", 'path.replace("\\\\", "\\\\\\\\").replace(\'"\', \'\\\\"\')', 'path.replace(\'"\', \'\\\\"\')'),
+    ('marked: no temporary folder for the copy of the index is a crash', '    except OSError as e:\n        raise Failed(f"no temporary folder for a copy of the index of {top}: {e.strerror}")\n', '    except OSError as e:\n        raise\n'),
+    ('every command: a control character in a path is printed as it is', '    return re.sub(r"[\\x00-\\x1f\\x7f]", "?", text)\n', '    return text\n'),
+    ('every command: a path that ends in a space loses the space', '    return out[:-1] if out.endswith("\\n") else out\n', '    return out.strip()\n'),
+    ('every command: what a command prints is read as text, and a carriage return in a path becomes a line feed', '        p = subprocess.run(cmd, capture_output=True, env=env, input=None if stdin is None else os.fsencode(stdin))\n    except FileNotFoundError:\n        raise Failed(f"{cmd[0]} is not installed")\n    return p.returncode, os.fsdecode(p.stdout), complaint_of(os.fsdecode(p.stderr))\n', '        p = subprocess.run(cmd, capture_output=True, text=True, errors="surrogateescape", env=env, input=stdin)\n    except FileNotFoundError:\n        raise Failed(f"{cmd[0]} is not installed")\n    return p.returncode, p.stdout, complaint_of(p.stderr)\n'),
+    ('every command: a byte that is not UTF-8 in what a command prints is read as a mark', '    return p.returncode, os.fsdecode(p.stdout), complaint_of(os.fsdecode(p.stderr))\n', '    return p.returncode, p.stdout.decode("utf-8", "replace"), complaint_of(p.stderr.decode("utf-8", "replace"))\n'),
+    ("every command: a name that is no text ends the script with an error of Python's", '    sys.stdout.reconfigure(errors="replace")\n', ''),
+    ('unpushed and branches: git is asked for its worktrees a line at a time, and a path is cut at a line break', 'git_try(repo, "worktree", "list", "--porcelain", "-z")', '(1, "", "")'),
+    ('unpushed and branches: a git that has no -z for its worktrees is an error', '    return git(repo, "worktree", "list", "--porcelain").split("\\n") + [""]\n', '    raise Failed("this git lists its worktrees with no -z")\n'),
+    ("unpushed: a ref's line is cut wherever Python's splitlines() ends a line", '    for line in git(top, "for-each-ref", f"--format={fields}").split("\\n"):', '    for line in git(top, "for-each-ref", f"--format={fields}").splitlines():'),
+    ('unpushed: the checkout in a line is printed with whatever characters its path holds', '    return "\\t".join([kind, plain(where), rest])\n', '    return "\\t".join([kind, where, rest])\n'),
+    ("branches: a kept branch's reasons are printed with whatever characters a path in them holds", '            print(f"keep\\t{plain(name)}\\t{plain(\'; \'.join(reasons))}")\n', '            print(f"keep\\t{plain(name)}\\t{\'; \'.join(reasons)}")\n'),
+    ("branches: a removable branch's line is printed with whatever characters its worktree's path holds", '            print(f"removable\\t{plain(name)}\\t{plain(how + at + extra)}")\n', '            print(f"removable\\t{plain(name)}\\t{how + at + extra}")\n'),
+    ('secrets: a file is printed with whatever characters its name holds', '                    found.append(f"secret-shaped\\t{plain(path)}\\t{\', \'.join(why)}")\n', '                    found.append(f"secret-shaped\\t{path}\\t{\', \'.join(why)}")\n'),
+    ('marked: the checkout in a line is printed with whatever characters its path holds', '            print("\\t".join([word, plain(top), shown([name]), *([more] if more else [])]))\n', '            print("\\t".join([word, top, shown([name]), *([more] if more else [])]))\n'),
+    ('every command: an empty argument is answered for the folder the script runs in', '        if "" in argv[2:]:\n', '        if "" in argv[:0]:\n'),
+    ('marked: a file outside the cone of a sparse checkout, in a sparse index, has no entry of its own to write again', '"core.splitIndex=false", "index.sparse=false", AS_NAMED))', '"core.splitIndex=false", AS_NAMED))'),
+    ('marked: a name the index holds decomposed is composed before its entry is written (seen on macOS only)', '"index.sparse=false", AS_NAMED))', '"index.sparse=false"))'),
+    ('marked: a name the index holds decomposed is composed before its status is asked (seen on macOS only)', '"--", name, env=env, settings=(AS_NAMED,))', '"--", name, env=env)'),
+    ('every command: a checkout whose name ends in a line break is answered for by the one beside it without the line break', '    return out[:-1] if out.endswith("\\n") else out\n', '    return out.rstrip("\\n")\n'),
+    ('every command: only marked and branches turn a signal into an exit', '    for signum in STOPS:\n        if signal.getsignal(signum)', '    for signum in (STOPS if argv[1] in ("marked", "branches") else ()):\n        if signal.getsignal(signum)'),
+    ('processes: a working directory is taken as lsof printed it', '            dirs[pid] = lsof_names(line[1:])\n', '            dirs[pid] = [line[1:]]\n'),
+    ('processes: a caret and a letter that lsof printed are never read as a control character', 'LSOF_READINGS = (re.compile(LSOF_BACKSLASH), re.compile(LSOF_BACKSLASH + rb"|\\^([@-_?])"))', 'LSOF_READINGS = (re.compile(LSOF_BACKSLASH),)'),
+    ('processes: a caret and a letter that lsof printed are always read as a control character', 'LSOF_READINGS = (re.compile(LSOF_BACKSLASH), re.compile(LSOF_BACKSLASH + rb"|\\^([@-_?])"))', 'LSOF_READINGS = (re.compile(LSOF_BACKSLASH + rb"|\\^([@-_?])"),)'),
+    ('processes: a byte that lsof printed as two hexadecimal digits is not read back', '            return bytes([int(m.group(2), 16)])\n', '            return m.group(0)\n'),
+    ('processes: a backslash or a line break that lsof printed with a letter is not read back', '            return LSOF_LETTERS[m.group(1)]\n', '            return m.group(0)\n'),
+    ("processes: what lsof prints is cut wherever Python's splitlines() ends a line", '    for line in out.split("\\n"):   # a name may hold a character that str.splitlines() breaks a line at\n', '    for line in out.splitlines():\n'),
+    ('processes: the working directory shown is the first way of reading what lsof printed, and not the one that is in the folder', "plain((inside or cwds or ['?'])[0])", "plain((cwds or ['?'])[0])"),
+    ('processes: a working directory is printed with whatever characters it holds', "plain((inside or cwds or ['?'])[0])", "(inside or cwds or ['?'])[0]"),
+    ("processes: what ps prints is cut wherever Python's splitlines() ends a line", '    for line in out.split("\\n"):   # str.splitlines() would also break a command line at a form feed\n', '    for line in out.splitlines():\n'),
+    ("unpushed: what git status prints is cut wherever Python's splitlines() ends a line", '    return [l for l in out.split("\\n") if l]\n', '    return [l for l in out.splitlines() if l]\n'),
+    ("unpushed: the list of stashes is cut wherever Python's splitlines() ends a line", 'git(top, "stash", "list").split("\\n") if l]', 'git(top, "stash", "list").splitlines() if l]'),
+    ("ledger: a file is cut into lines wherever Python's splitlines() ends one", 'lines = open(path, encoding="utf-8", errors="replace").read().split("\\n")', 'lines = open(path, encoding="utf-8", errors="replace").read().splitlines()'),
 ]
 
 

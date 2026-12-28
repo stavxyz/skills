@@ -205,17 +205,16 @@ def build(seed):
     main, base_commits, landed, applied_by_event = copy(base0), [], 0, []
     for _ in range(rng.randint(2, 8)):
         kind = rng.choices(["land", "squash", "partial", "own", "revert"], [35, 15, 10, 30, 10])[0]
-        applied, what = [], kind
+        applied, what, before = [], kind, copy(main)
         if kind == "land" and landed < len(commits):
             todo = commits[landed][0]
             landed += 1
         elif kind == "squash" and landed < len(commits):
             upto = rng.randint(landed + 1, len(commits))
             todo = [op for ops, _ in commits[landed:upto] for op in ops]
-            what = "squash" if upto - landed > 1 else "land"   # one commit joined to no other is a commit landed
             landed = upto
         elif kind == "partial":
-            ops, before = rng.choice(commits)[0], copy(main)
+            ops = rng.choice(commits)[0]
             todo = [op for op in ops if rng.random() < 0.6]
         elif kind == "revert" and applied_by_event:
             todo = list(reversed([inv for _, inv in rng.choice(applied_by_event)]))
@@ -229,9 +228,14 @@ def build(seed):
                 continue
             if apply(main, op):
                 applied.append((op, inv))
-        if applied:
-            if kind == "partial" and any(main == with_all(before, whole) for whole, _ in commits):
-                what = "land"   # the base is as a whole commit of the branch would leave it: that is a commit landed, and no part of one
+        # An event whose changes undo each other, or a revert that puts back what is already
+        # there, leaves the base as it was: that is no event, and no commit is made for it.
+        if applied and main != before:
+            if kind in ("partial", "squash") and any(main == with_all(before, whole) for whole, _ in commits):
+                # The base is as one whole commit of the branch would leave it: that is a commit landed,
+                # whatever was drawn. A squash of one commit is one, and so is a part or a squash whose
+                # other changes the base had already.
+                what = "land"
             applied_by_event.append(applied)
             base_commits.append((what, copy(main)))
     if not base_commits:

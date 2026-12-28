@@ -17,10 +17,16 @@ the script prints, the commit it names is checked against this rule:
 
 A `removable` that breaks the rule is printed as VIOLATION with its seed and repository. One
 kind is printed as LIMIT and is no violation: the named commit still has a line the branch
-removed, and git's diff from the fork to that commit takes the line out of the place it was
-at. The base took the line out and put it in elsewhere, which close-check.py's usage text
-lists as not seen. The diff asked for is the histogram one, which git's merges use, so a line
-that stayed while other lines moved past it is no such case. A `keep` is not judged, since a
+removed, git's diff from the fork to that commit takes the line out of the place it was
+at, and git merges the branch into that commit with no conflict and no change to it. The
+base took the line out and put it in elsewhere, which close-check.py's usage text lists as
+not seen. Where the merge conflicts, or changes the commit, close-check.py itself keeps the
+branch, so a `removable` there is a VIOLATION. The diff asked for is the histogram one, which git's merges use, so a line
+that stayed while other lines moved past it is no such case. The diff is asked from the fork
+only: a line the branch added and took out again, which the base has at another place for a
+reason of its own, is printed as a VIOLATION though the answer is right. The check errs
+towards printing. A `removable` that names no commit of the base is a VIOLATION too, since
+there is nothing to check it against. A `keep` is not judged, since a
 branch kept for nothing costs a look: the reasons are counted and printed, so a change that
 keeps far more than before shows. The histories hold no rename, no change of mode, and no
 merge commit, so the rule says nothing about those.
@@ -29,8 +35,8 @@ Run it after changing how a branch is compared with its base (holder, held, main
 touched_paths in close-check.py). --script names another copy of close-check.py. The
 histories are written with `git fast-import` into bare repositories under DIR (default: a
 new folder under the system temp folder), which is left in place. A seed whose repository is
-already there is skipped, and some seeds make no history: the verdict counts both, so a run
-that judged fewer histories than it was given seeds says so. A seed builds the same history on
+already there is skipped, some seeds make no history, and git may fail to write one: the
+verdict counts all three, so a run that judged fewer histories than it was given seeds says so. A seed builds the same history on
 every run. Exit 0 when no answer broke the rule, 1 when one did, and 3 on a usage error,
 when a history could not be built, when none was built, and when no branch was called
 removable, since a run that judged no answer shows nothing. The last line is `VERDICT: ...`.
@@ -296,14 +302,23 @@ def base_moved(repo, fork, commit, f, tok):
     return p.returncode == 0 and f"-{tok}".encode() in lines and f"+{tok}".encode() in lines
 
 
-def judge(named, final, touched, files_touched, moved):
+def merges_into(repo, fork, commit):
+    """Whether git merges the branch into a commit of the base, from the fork, with no conflict
+    and into that commit's own tree: what close-check.py asks before it says removable."""
+    merged = run(["git", "-C", repo, "merge-tree", "--write-tree", "--no-messages", f"--merge-base={fork}", commit, "refs/heads/topic"])
+    tree = run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}"])
+    return merged.returncode == 0 and tree.returncode == 0 and merged.stdout.split() == tree.stdout.split() != []
+
+
+def judge(named, final, touched, files_touched, moved, merges):
     """("ok", "limit", or "violation", and what is wrong) for a `removable` answer that names a
     commit whose state is `named`. The stated limit excuses an answer only when everything
-    wrong with it is a line the branch removed that moved(file, line) says the base moved."""
+    wrong with it is a line the branch removed that moved(file, line) says the base moved,
+    and merges() says git merges the branch into the named commit without changing it."""
     wrong = breaks(named, final, touched, files_touched)
     if not wrong:
         return "ok", wrong
-    if all(t not in final.get(f, []) and moved(f, t) for f, t in wrong):
+    if all(t not in final.get(f, []) and moved(f, t) for f, t in wrong) and merges():
         return "limit", wrong
     return "violation", wrong
 
@@ -313,9 +328,9 @@ def one(seed, made, repo, script, tally, why_kept):
     what is wrong with it, and counts it in tally and why_kept."""
     base0, commits, base_commits, touched, files_touched = made
     fork, sha_state, failed = imported(repo, base0, commits, base_commits)
-    if failed:
+    if fork is None:
         tally["unbuilt"] += 1
-        print(f"UNBUILT seed {seed}: fast-import failed: {failed}")
+        print(f"UNBUILT seed {seed}: fast-import failed: {failed or 'git gave no reason'}")
         return
     final = commits[-1][1]
     tally["built"] += 1
@@ -325,7 +340,8 @@ def one(seed, made, repo, script, tally, why_kept):
         tally["removable"] += 1
         m = re.search(r" in ([0-9a-f]{12})", answer)
         full = [sha for sha in sha_state if m and sha.startswith(m.group(1))]
-        kind, wrong = (judge(sha_state[full[0]], final, touched, files_touched, lambda f, t: base_moved(repo, fork, full[0], f, t))
+        kind, wrong = (judge(sha_state[full[0]], final, touched, files_touched,
+                             lambda f, t: base_moved(repo, fork, full[0], f, t), lambda: merges_into(repo, fork, full[0]))
                        if full else ("violation", [("?", "no commit named")]))
         if kind == "limit":
             tally["limits"] += 1
@@ -377,10 +393,11 @@ def main(argv):
     print(f"histories under {outdir}")
     tallied = (f"{tally['violations']} of {tally['removable']} removable answer(s) broke the rule, and {tally['limits']} more"
                f" hit the stated limit; {tally['keep']} kept, of {tally['built']} histories built from {count} seed(s):"
-               f" {tally['skipped']} already there and skipped, and {tally['empty']} that make no history")
+               f" {tally['skipped']} already there and skipped, {tally['empty']} that make no history, and"
+               f" {tally['unbuilt']} that could not be built")
     # A run that judged no answer, or could not build a history, must not read as a pass. One
     # that skipped some seeds and judged the rest is a pass for the rest, as its verdict says.
-    nothing = (f"{tally['unbuilt']} history(ies) could not be built" if tally["unbuilt"] else "no history was built" if not tally["built"]
+    nothing = ("a history could not be built" if tally["unbuilt"] else "no history was built" if not tally["built"]
                else "no branch was called removable, so no answer was judged" if not tally["removable"] else "")
     if nothing and not tally["violations"]:
         print(f"VERDICT: error ({nothing}: {tallied})")

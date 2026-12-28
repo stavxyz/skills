@@ -219,11 +219,15 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     └── wrap-up/           # automated tests for close-check.py; mutate-close-check.py, which breaks the script
                            #   one behaviour at a time and checks that the tests notice (one run of the tests
                            #   for each mutation, so start it in the background; run both after any change to
-                           #   the script or its tests); a test that the harness stops its test runs when it is
-                           #   interrupted; fuzz-branches.py, which builds random branches and bases and checks
-                           #   every `removable` answer against a rule of its own (run it after changing how a
-                           #   branch is compared with its base), with a test that it cannot pass on nothing
-                           #   and `mutate-close-check.py --fuzz`, which breaks it the same way;
+                           #   the script or its tests; a test that a signal stopped is KILLED, which is no
+                           #   result: run that mutation again), and with --skill breaks the commands SKILL.md
+                           #   gives for a marked file the same way (run it after changing them); a test that
+                           #   the harness stops its test runs when it is interrupted and tells a stopped test
+                           #   from a failed one; fuzz-branches.py, which builds random branches and bases and
+                           #   checks every `removable` answer against a rule of its own (run it after changing
+                           #   how a branch is compared with its base), with a test that it cannot pass on
+                           #   nothing or on histories it could not build, and `mutate-close-check.py --fuzz`,
+                           #   which breaks it the same way;
                            #   and time-branches.sh, which times `branches` on the kinds of branch that cost it most
 ```
 

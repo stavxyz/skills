@@ -2,13 +2,17 @@
 # test-mutate-interrupt.sh: does mutate-close-check.py stop its tests when it is interrupted?
 #
 # Usage: tests/wrap-up/test-mutate-interrupt.sh
-# Three checks of the harness, the first two on a run of two mutations:
+# Five checks of the harness, the first two on a run of two mutations:
 #   1. SIGTERM while the unchanged script's test is running. The main thread
 #      is waiting on that test, and stops it as it unwinds.
 #   2. SIGTERM after the mutation runs have started. Worker threads are
 #      waiting on those tests, and the harness stops them all at once.
 #   3. A signal that arrives while the main thread holds the lock on the list
 #      of running tests. The handler must unwind, and not wait for that lock.
+#   4. A test that a signal stopped is KILLED, and not a caught mutation: a
+#      stray signal on the machine would otherwise read as a tested behaviour.
+#   5. What the test reads beside the script is the text read at the start,
+#      for every run.
 # In 1 and 2 the harness must exit 3 and end with
 # `VERDICT: error (interrupted)`, and the processes of its tests that were
 # listed just before the signal must be gone five seconds after it exits.
@@ -127,6 +131,53 @@ except subprocess.TimeoutExpired:
 PYEOF
 )"
 is "a test that ignores SIGTERM is stopped all the same" "$deaf" "ended by signal 9"
+
+# What a test's end is read as, on a toy script and a toy test that the harness runs as it runs the real ones. The harness is
+# pointed at a folder that is not there, so a file it read again for a run would fail that run.
+toy="$(PYTHONDONTWRITEBYTECODE=1 python3 - "$H" "$T" 2>&1 <<'PYEOF'
+import contextlib, importlib.util, io, os, re, sys, tempfile
+spec = importlib.util.spec_from_file_location("harness", sys.argv[1])
+harness = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(harness)
+harness.ROOT = os.path.join(sys.argv[2], "no-such-folder")
+scratch = tempfile.mkdtemp(prefix="toy.", dir=sys.argv[2])
+test = r"""here="$(cd "$(dirname "$0")/../.." && pwd)"
+case "$(cat "$here/skills/wrap-up/close-check.py")" in
+  *stops-itself*) kill -TERM $$;;
+  *stops-its-last-command*) sh -c 'kill -TERM $$'; exit $?;;
+  *fails-and-says-so*) echo "FAIL: it is broken"; exit 1;;
+  *fails-with-a-high-code-and-says-so*) echo "FAIL: it is broken"; exit 143;;
+  *fails-without-a-word*) exit 1;;
+esac
+[ "$(cat "$here/skills/wrap-up/SKILL.md")" = "as it was read" ] || { echo "FAIL: the file beside the script is not the text that was read"; exit 1; }
+"""
+beside = ((harness.BESIDE[0], "as it was read\n"),)
+for new in ("stops-itself", "stops-its-last-command", "fails-and-says-so", "fails-with-a-high-code-and-says-so", "fails-without-a-word", "plain"):
+    state, _, detail = harness.try_one(new, "plain", new, "plain\n", test, beside, scratch)
+    print(new, state, "" if state == "MISSED" else detail.split(", in ")[0])
+
+
+def verdict(mutations, script="plain\n"):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = harness.mutate([(new, "plain", new) for new in mutations], script, test, beside, scratch, 2)
+    print("run", "+".join(mutations), code, re.sub(r", in \S+:", ":", out.getvalue().strip().split("\n")[-1]))
+
+
+verdict(["fails-and-says-so", "fails-without-a-word"])
+verdict(["fails-and-says-so", "stops-itself"])
+verdict(["fails-and-says-so"], script="stops-itself\n")
+PYEOF
+)"
+is "a test that a signal stopped is KILLED, with the signal" "$(grep '^stops-itself ' <<<"$toy")" "stops-itself KILLED signal 15 stopped the test"
+is "a test whose last command a signal stopped, and which printed no FAIL line, is KILLED too" "$(grep '^stops-its-last-command ' <<<"$toy")" "stops-its-last-command KILLED signal 15 stopped the test"
+is "a test that fails and says so is CAUGHT, with its first FAIL line" "$(grep '^fails-and-says-so ' <<<"$toy")" "fails-and-says-so CAUGHT FAIL: it is broken"
+is "a test that fails with a code above 128 and says so is CAUGHT: it was not stopped" "$(grep '^fails-with-a-high-code-and-says-so ' <<<"$toy")" "fails-with-a-high-code-and-says-so CAUGHT FAIL: it is broken"
+is "a test that fails without a word is CAUGHT, with its exit code" "$(grep '^fails-without-a-word ' <<<"$toy")" "fails-without-a-word CAUGHT the test exited 1"
+is "a test that passes on a changed script has MISSED it, and each run was given the text beside the script that was read at the start" "$(grep '^plain ' <<<"$toy")" "plain MISSED "
+is "a run in which every mutation is caught: exit 0" "$(grep '^run fails-and-says-so+fails-without-a-word ' <<<"$toy")" "run fails-and-says-so+fails-without-a-word 0 VERDICT: all 2 mutations caught"
+is "a run in which a signal stopped one test: exit 1, and the verdict counts it" "$(grep '^run fails-and-says-so+stops-itself ' <<<"$toy")" "run fails-and-says-so+stops-itself 1 VERDICT: 0 missed, 0 hung, 0 stale, 1 stopped by a signal"
+is "a signal that stops the unchanged script's test: exit 3, and the verdict names the signal" "$(grep '^run fails-and-says-so 3 ' <<<"$toy")" "run fails-and-says-so 3 VERDICT: error (the test fails on the unchanged script: it was stopped by signal 15)"
 
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

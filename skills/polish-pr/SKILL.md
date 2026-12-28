@@ -191,7 +191,7 @@ Give each reviewer the change once: the git range, or the files, not both, and n
 
 A reviewer that has written nothing for 15 minutes is stuck, and nothing notifies you of that. So when you first dispatch, also start one background `sleep 900`. When it finishes, and whenever another reviewer reports, look at the modification time of each running reviewer's output file (the dispatch result names it), not at its content. If a reviewer is still running when the timer finishes, start another `sleep 900`, and keep one running until the last reviewer, replacements included, reports. Neither the look nor the timer is the polling and chained sleeps the CI section forbids; that rule is about the checks watcher. Stop a reviewer whose file is more than 15 minutes old (the `TaskStop` tool in Claude Code, or your harness's equivalent), and split its brief between two new reviewers of the same system that together cover everything the stopped one was given, so no part of the change loses that system's review.
 
-### Append these two blocks to every reviewer dispatch
+### Append these three blocks to every reviewer dispatch
 
 Polish-pr's controller does NOT own the reviewer prompt templates (they live inside `pr-review-toolkit` and `superpowers:requesting-code-review`). It DOES own the prompt envelope it sends to each reviewer. When dispatching either reviewer, append the block below (copy it exactly as written) to the prompt envelope:
 
@@ -210,6 +210,12 @@ Append this second block to every reviewer dispatch as well, copied exactly:
 A report that does not say what was run and what was stubbed is incomplete: ask that reviewer for it before acting on its findings.
 
 Why this exists: a reviewer probing tests with in-memory mutations pushed four real jobs onto a job server that happened to be running on the developer's machine, because the code under test connected to its default address.
+
+And this third block, copied exactly:
+
+> **Stop only what you started, and delete nothing (REQUIRED).** When you start a background process, write its pid to a file in your scratch folder at once, and stop it with `kill <that pid>` and nothing else. Never run `pkill` or `killall`, and never `kill` by a pattern, a name, a process group, or a user: the machine is running other sessions and the user's own programs, and a pattern matches more than you can see. Delete no file and no folder, your own scratch files included: leave them where they are and list their paths in your report. A command that waits on an approval prompt waits for ever when nobody is at the keyboard, so if a command of yours has not returned in ten minutes, stop it by its pid and say so in your report.
+
+Why this exists: a reviewer cleaning up after its own probes ran `pkill -f <pattern> -u <uid>` on macOS. `pkill` there reads every argument after the first pattern as one more pattern (the read-only `pgrep -f no-such-thing -u <uid>` lists every process whose command line holds `-u` or the number, and none when the flag is written first), so the user's other sessions and several of their applications were ended. The same reviewer had earlier waited 39 minutes on an approval prompt that a loop of `rm` commands raised. Whether a reviewer that is given this block keeps to it has not been measured.
 
 ## Default disposition: address every finding in this PR
 

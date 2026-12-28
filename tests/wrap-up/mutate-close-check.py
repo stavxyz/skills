@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """mutate-close-check.py: does test-close-check.sh notice when close-check.py is broken?
 
-Usage: tests/wrap-up/mutate-close-check.py [--fuzz] [--jobs N] [--timeout SECONDS] [--only TEXT]...
+Usage: tests/wrap-up/mutate-close-check.py [--fuzz | --skill] [--jobs N] [--timeout SECONDS] [--only TEXT]...
 
 Each mutation below breaks one behaviour of skills/wrap-up/close-check.py. The
 script, the test, and SKILL.md, whose commands the test runs, are copied to
 a scratch folder, the one change is made there, and the test is run. A test
 that still passes has MISSED that mutation: the behaviour is untested. A
-test that does not finish is HUNG, which proves nothing. A mutation whose
+test that does not finish is HUNG, which proves nothing. A test that a
+signal stopped is KILLED, which proves nothing either: something outside
+this script stopped it, and the mutation has to be run again. A mutation whose
 text is no longer in the script exactly once is STALE and has to be
 rewritten. The unchanged script is run first: if its test fails, no
 mutation's result would mean anything, and the run stops. Nothing in the
@@ -21,6 +23,10 @@ again a folder it had locked, so this script does that for it.
              `branches` on random histories, and run test-fuzz-branches.sh
              on each copy: a check that passes whatever it is given proves
              nothing about the script. Run it after changing either file
+--skill      break the commands skills/wrap-up/SKILL.md gives for a file
+             git is told not to look at, and run test-close-check.sh on
+             each copy: the test runs those commands as the file writes
+             them. Run it after changing those commands or their tests
 --jobs N     run N tests at a time (default 4). The whole run is one run of
              the test for each mutation, and the test alone took 71 seconds
              on 2026-12-28, on a 10-core Mac at a load average of 18: start
@@ -35,7 +41,7 @@ Run it after changing close-check.py or its test, as an ordinary user: as root
 the test skips its two cases about files a user may not read, and their
 mutations read as MISSED. The last line of stdout is
 `VERDICT: all N mutations caught` (exit 0) or `VERDICT: M missed, H hung,
-S stale` (exit 1). Exit 3 is a usage error, or a test that fails on the
+S stale, K stopped by a signal` (exit 1). Exit 3 is a usage error, or a test that fails on the
 unchanged script.
 """
 import concurrent.futures
@@ -51,28 +57,64 @@ SCRIPT = "skills/wrap-up/close-check.py"
 TEST = "tests/wrap-up/test-close-check.sh"
 BESIDE = ("skills/wrap-up/SKILL.md",)   # what else the test reads, copied beside the two as it is
 FUZZ = ("tests/wrap-up/fuzz-branches.py", "tests/wrap-up/test-fuzz-branches.sh", ("skills/wrap-up/close-check.py",))
+SKILL = ("skills/wrap-up/SKILL.md", "tests/wrap-up/test-close-check.sh", ("skills/wrap-up/close-check.py",))
 TIMEOUT = 240
+
+SKILL_MUTATIONS = [
+    ('skill: the copy of the index keeps its own date, so git goes by size and time', '     touch -t 198001010000 "$I" &&\n', ''),
+    ('skill: the assume-unchanged mark is not cleared in the copy', '     GIT_INDEX_FILE="$I" git -c core.fsmonitor=false -C "$W" update-index --no-assume-unchanged -- "$P" &&\n', ''),
+    ('skill: the skip-worktree mark is not cleared in the copy', '     GIT_INDEX_FILE="$I" git -c core.fsmonitor=false -C "$W" update-index --no-skip-worktree -- "$P" &&\n', ''),
+    ('skill: a marked submodule is read as the checkout is set to ignore it', 'status --porcelain --ignore-submodules=none -- "$P"', 'status --porcelain -- "$P"'),
+    ('skill: the path is read as a pattern', 'git --no-optional-locks --literal-pathspecs -c', 'git --no-optional-locks -c'),
+    ('skill: status may rewrite the copy of the index', 'git --no-optional-locks --literal-pathspecs -c', 'git --literal-pathspecs -c'),
+    ('skill: clearing the assume-unchanged mark asks the file monitor', 'git -c core.fsmonitor=false -C "$W" update-index --no-assume-unchanged', 'git -C "$W" update-index --no-assume-unchanged'),
+    ('skill: clearing the skip-worktree mark asks the file monitor', 'git -c core.fsmonitor=false -C "$W" update-index --no-skip-worktree', 'git -C "$W" update-index --no-skip-worktree'),
+    ('skill: status asks the file monitor', '--literal-pathspecs -c core.fsmonitor=false -C "$W" status', '--literal-pathspecs -C "$W" status'),
+    ('skill: a question that cannot be answered prints nothing', ' &&\n     echo "asked" || echo "could not tell" )', ' &&\n     echo "asked" )'),
+    ('skill: an answer does not say that git was asked', ' &&\n     echo "asked" || echo "could not tell" )', ' || echo "could not tell" )'),
+    ('skill: the copy of the index is left behind', """ && trap 'rm -f "$I"' EXIT""", ''),
+    ('skill: the copy of the index is left behind when the commands are stopped', """ && trap 'exit 1' HUP INT TERM""", ''),
+    ('skill: the worktree and the file are named without quotes', "W='<worktree>'; P='<path>';", 'W=<worktree>; P=<path>;'),
+    ('skill: the name of the checkout is split at a space where its index is found', 'cp "$(git -C "$W" rev-parse', 'cp "$(git -C $W rev-parse'),
+    ('skill: the name of the checkout is split at a space where the assume-unchanged mark is cleared', '-C "$W" update-index --no-assume-unchanged', '-C $W update-index --no-assume-unchanged'),
+    ('skill: the name of the checkout is split at a space where the skip-worktree mark is cleared', '-C "$W" update-index --no-skip-worktree', '-C $W update-index --no-skip-worktree'),
+    ('skill: the name of the checkout is split at a space where the status is asked', '-C "$W" status --porcelain', '-C $W status --porcelain'),
+    ('skill: the name of the file is split at a space where the assume-unchanged mark is cleared', 'update-index --no-assume-unchanged -- "$P"', 'update-index --no-assume-unchanged -- $P'),
+    ('skill: the name of the file is split at a space where the skip-worktree mark is cleared', 'update-index --no-skip-worktree -- "$P"', 'update-index --no-skip-worktree -- $P'),
+    ('skill: the name of the file is split at a space where the status is asked', 'status --porcelain --ignore-submodules=none -- "$P"', 'status --porcelain --ignore-submodules=none -- $P'),
+]
 
 FUZZ_MUTATIONS = [
     ('fuzz: a file the named commit lacks or still has is not judged', '    wrong += [(f, "<the file>") for f in sorted(files_touched) if (f in final) != (f in state)]\n', ''),
     ("fuzz: only the branch's first commit says what it changed", '                files_touched.add(f)\n        before = after\n    return touched, files_touched', '                files_touched.add(f)\n        before = after\n        break\n    return touched, files_touched'),
     ('fuzz: what the branch held only in between is not judged', '    touched, files_touched, before = set(), set(), base0\n    for _, after in commits:', '    touched, files_touched, before = set(), set(), base0\n    for _, after in commits[-1:]:'),
     ('fuzz: a line the named commit still has is not judged, only one it lacks', 'if (t in final.get(f, [])) != (t in state.get(f, []))]', 'if (t in final.get(f, [])) and not (t in state.get(f, []))]'),
-    ('fuzz: one moved line excuses everything else that is wrong', '    if all(t not in final.get(f, []) and moved(f, t) for f, t in wrong):', '    if any(t not in final.get(f, []) and moved(f, t) for f, t in wrong):'),
-    ('fuzz: a removed line the named commit has is excused wherever it is', '    if all(t not in final.get(f, []) and moved(f, t) for f, t in wrong):', '    if all(t not in final.get(f, []) for f, t in wrong):'),
+    ('fuzz: one moved line excuses everything else that is wrong', '    if all(t not in final.get(f, []) and moved(f, t) for f, t in wrong) and merges():', '    if any(t not in final.get(f, []) and moved(f, t) for f, t in wrong) and merges():'),
+    ('fuzz: a removed line the named commit has is excused wherever it is', '    if all(t not in final.get(f, []) and moved(f, t) for f, t in wrong) and merges():', '    if all(t not in final.get(f, []) for f, t in wrong) and merges():'),
+    ('fuzz: a moved line is excused where a merge of the branch conflicts', 'and moved(f, t) for f, t in wrong) and merges():', 'and moved(f, t) for f, t in wrong):'),
+    ('fuzz: a merge that goes through and changes the named commit counts as changing nothing', 'and merged.stdout.split() == tree.stdout.split() != []', 'and tree.stdout.split() != []'),
+    ('fuzz: a merge that conflicts counts as changing nothing', 'return merged.returncode == 0 and tree.returncode == 0 and', 'return tree.returncode == 0 and'),
+    ("fuzz: the merge is asked from another commit than the fork", 'f"--merge-base={fork}", commit, "refs/heads/topic"]', 'f"--merge-base={commit}", commit, "refs/heads/topic"]'),
     ('fuzz: a line the base took out for good counts as one it moved', 'and f"-{tok}".encode() in lines and f"+{tok}".encode() in lines', 'and f"-{tok}".encode() in lines'),
     ("fuzz: whether the base moved a line is asked of another diff than git's merges use", '"diff", "--histogram", "--no-ext-diff"', '"diff", "--no-ext-diff"'),
     ('fuzz: an answer at the stated limit is counted as a violation', '        if kind == "limit":\n            tally["limits"] += 1', '        if kind == "limit":\n            tally["violations"] += 1'),
     ('fuzz: an answer at the stated limit is not counted', '        if kind == "limit":\n            tally["limits"] += 1', '        if kind == "limit":\n            pass'),
     ('fuzz: an answer that breaks the rule is not counted', '        elif kind == "violation":\n            tally["violations"] += 1', '        elif kind == "violation":\n            pass'),
+    ('fuzz: a removable that names no commit of the base passes', 'if full else ("violation", [("?", "no commit named")]))', 'if full else ("ok", []))'),
     ('fuzz: a script that gives no answer is no violation', '    else:   # no answer is no pass: the script failed, and says why on its last line\n        tally["violations"] += 1', '    else:   # no answer is no pass: the script failed, and says why on its last line\n        pass'),
     ('fuzz: a seed skipped as already there is not counted', '            tally["skipped"] += 1\n', ''),
     ('fuzz: a seed that makes no history is not counted', '            tally["empty"] += 1\n', ''),
     ('fuzz: a run in which no branch was called removable passes', ' else "no branch was called removable, so no answer was judged" if not tally["removable"] else "")', ' else "")'),
-    ('fuzz: a run in which a history could not be built passes', 'f"{tally[\'unbuilt\']} history(ies) could not be built" if tally["unbuilt"] else "no history', '"no history'),
-    ('fuzz: a run that built no history passes', '"no history was built" if not tally["built"]\n               else ', ''),
+    ('fuzz: a run in which a history could not be built passes', '"a history could not be built" if tally["unbuilt"] else "no history', '"no history'),
+    ('fuzz: a run that built no history says that no answer was judged, and not why', '"no history was built" if not tally["built"]\n               else ', ''),
+    ('fuzz: an import that fails without a word counts as a history', '    if fork is None:\n        tally["unbuilt"] += 1', '    if failed:\n        tally["unbuilt"] += 1'),
+    ('fuzz: a history that could not be built is not counted', '    if fork is None:\n        tally["unbuilt"] += 1', '    if fork is None:'),
+    ('fuzz: the verdict leaves out the histories that could not be built', " that make no history, and\"\n               f\" {tally['unbuilt']} that could not be built\")", ' that make no history")'),
+    ('fuzz: every branch is one commit', '    for _ in range(rng.randint(1, 4)):\n        ops = []', '    for _ in range(1):\n        ops = []'),
+    ('fuzz: the base never squashes', '["land", "squash", "partial", "own", "revert"], [35, 15, 10, 30, 10]', '["land", "squash", "partial", "own", "revert"], [50, 0, 10, 30, 10]'),
+    ('fuzz: the base never reverts', '["land", "squash", "partial", "own", "revert"], [35, 15, 10, 30, 10]', '["land", "squash", "partial", "own", "revert"], [35, 15, 10, 40, 0]'),
     ('fuzz: branches kept for one reason on different paths are separate rows', 're.sub(r" \\([^)]*\\)", "", answer.split("\\t", 2)[2])', 'answer.split("\\t", 2)[2]'),
-    ('fuzz: the rows of kept branches are not sorted', 'sorted(why_kept.items(), key=lambda kv: -kv[1])', 'sorted(why_kept.items(), key=lambda kv: kv[1])'),
+    ('fuzz: the rows of kept branches are sorted least frequent first', 'sorted(why_kept.items(), key=lambda kv: -kv[1])', 'sorted(why_kept.items(), key=lambda kv: kv[1])'),
 ]
 
 MUTATIONS = [
@@ -291,10 +333,12 @@ def stop_all():
             stop_group(pgid)
 
 
-def run_test(script, test, scratch):
-    """(exit code or None if it hung, FAIL lines, the folder it ran in) for one copy of the script."""
+def run_test(script, test, beside, scratch):
+    """(exit code or None if it hung, FAIL lines, the folder it ran in) for one copy of the script.
+    beside is ((path, text), ...) for what else the test reads: every run gets the text that
+    was read when this script started, whatever the file holds by now."""
     d = tempfile.mkdtemp(prefix="mut.", dir=scratch)
-    for rel, text in ((SCRIPT, script), (TEST, test), *((rel, open(os.path.join(ROOT, rel)).read()) for rel in BESIDE)):
+    for rel, text in ((SCRIPT, script), (TEST, test), *beside):
         os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
         with open(os.path.join(d, rel), "w") as f:
             f.write(text)
@@ -331,14 +375,25 @@ def run_test(script, test, scratch):
     return code, [l for l in out.splitlines() if l.startswith("FAIL")], d
 
 
-def try_one(label, old, new, script, test, scratch):
+def stopped_by(code, fails):
+    """The signal that stopped a test, or None. A test that a signal stopped has a negative exit
+    code. One whose last command a signal stopped exits with 128 plus the signal, as a shell
+    reports it, and has printed no FAIL line for that."""
+    if code is not None and code < 0:
+        return -code
+    return code - 128 if code is not None and code > 128 and not fails else None
+
+
+def try_one(label, old, new, script, test, beside, scratch):
     if script.count(old) != 1:
         return "STALE", label, f"its text occurs {script.count(old)} time(s) in {SCRIPT}"
-    code, fails, d = run_test(script.replace(old, new), test, scratch)
+    code, fails, d = run_test(script.replace(old, new), test, beside, scratch)
     if code is None:
         return "HUNG", label, f"the test did not finish in {TIMEOUT}s"
     if code == 0:
         return "MISSED", label, d
+    if stopped_by(code, fails):
+        return "KILLED", label, f"signal {stopped_by(code, fails)} stopped the test, in {d}"
     return "CAUGHT", label, fails[0][:120] if fails else f"the test exited {code}"
 
 
@@ -348,6 +403,8 @@ def main(argv):
     while args:
         if args[0] == "--fuzz":
             (SCRIPT, TEST, BESIDE), mutations, args = FUZZ, FUZZ_MUTATIONS, args[1:]
+        elif args[0] == "--skill":
+            (SCRIPT, TEST, BESIDE), mutations, args = SKILL, SKILL_MUTATIONS, args[1:]
         elif args[0] == "--jobs" and len(args) > 1 and args[1].isdigit() and int(args[1]) > 0:
             jobs, args = int(args[1]), args[2:]
         elif args[0] == "--timeout" and len(args) > 1 and args[1].isdigit() and int(args[1]) > 0:
@@ -364,11 +421,12 @@ def main(argv):
         return 3
     script = open(os.path.join(ROOT, SCRIPT)).read()
     test = open(os.path.join(ROOT, TEST)).read()
+    beside = tuple((rel, open(os.path.join(ROOT, rel)).read()) for rel in BESIDE)
     scratch = tempfile.mkdtemp(prefix="mutate-close-check.")
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     try:
-        return mutate(chosen, script, test, scratch, jobs)
+        return mutate(chosen, script, test, beside, scratch, jobs)
     except Interrupted:
         stop_all()
         unlock(scratch)
@@ -376,21 +434,22 @@ def main(argv):
         os._exit(3)   # worker threads may still be reading from the tests that were just stopped
 
 
-def mutate(chosen, script, test, scratch, jobs):
-    code, fails, d = run_test(script, test, scratch)
+def mutate(chosen, script, test, beside, scratch, jobs):
+    code, fails, d = run_test(script, test, beside, scratch)
     if code != 0:
-        why = "did not finish" if code is None else f"exited {code}" + (f": {fails[0][:120]}" if fails else "")
+        why = ("did not finish" if code is None else f"was stopped by signal {stopped_by(code, fails)}" if stopped_by(code, fails)
+               else f"exited {code}" + (f": {fails[0][:120]}" if fails else ""))
         print(f"VERDICT: error (the test fails on the unchanged script, in {d}: it {why})")
         return 3
-    counts = {"CAUGHT": 0, "MISSED": 0, "HUNG": 0, "STALE": 0}
+    counts = {"CAUGHT": 0, "MISSED": 0, "HUNG": 0, "STALE": 0, "KILLED": 0}
     # No `with`: leaving one on an interrupt would wait for every running test to finish.
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
-    for state, label, detail in pool.map(lambda m: try_one(*m, script, test, scratch), chosen):
+    for state, label, detail in pool.map(lambda m: try_one(*m, script, test, beside, scratch), chosen):
         counts[state] += 1
         print(f"{state}\t{label}\t{detail}", flush=True)
     pool.shutdown()
-    if counts["MISSED"] or counts["HUNG"] or counts["STALE"]:
-        print(f"VERDICT: {counts['MISSED']} missed, {counts['HUNG']} hung, {counts['STALE']} stale")
+    if counts["MISSED"] or counts["HUNG"] or counts["STALE"] or counts["KILLED"]:
+        print(f"VERDICT: {counts['MISSED']} missed, {counts['HUNG']} hung, {counts['STALE']} stale, {counts['KILLED']} stopped by a signal")
         return 1
     print(f"VERDICT: all {counts['CAUGHT']} mutations caught")
     return 0

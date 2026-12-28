@@ -309,8 +309,9 @@ def nested_repositories(path):
 
 
 def unpushed_in(repo, seen):
-    """What is only on this disk in one repository, and each checkout of it with marked paths,
-    as lines to print. A repository already in seen gives none."""
+    """What is only on this disk in one repository and in the repositories nested in its
+    checkouts, and each checkout of them with marked paths, as lines to print. A repository
+    already in seen gives none."""
     bare = git(repo, "rev-parse", "--is-bare-repository").strip() == "true"
     top = os.path.abspath(repo) if bare else git(repo, "rev-parse", "--show-toplevel").strip()
     key = os.path.realpath(os.path.join(repo, git(repo, "rev-parse", "--git-common-dir").strip()))

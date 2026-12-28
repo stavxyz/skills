@@ -7,7 +7,7 @@
   },
   "metadata": {
     "description": "stavxyz's Claude Code skills: spec/plan validation, PR polishing and landing, pre-reboot sweeps, and wrapping a chat up",
-    "version": "0.5.0"
+    "version": "0.6.0"
   },
   "plugins": [
     {

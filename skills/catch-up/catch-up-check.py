@@ -89,19 +89,25 @@ Usage:
       (the host has no such list, or the branch's repository is gone) are a
       `note`, and at most the newest 100 are read.
       Exit 0 when nothing happened since TIME, 1 when something did.
-  catch-up-check.py related OWNER/REPO NUMBER --since TIME
-      Did someone else do the same work? For a pull request it prints one
-      `closes` line per issue the pull request is set to close, with the
-      issue's state; one `also` line per other pull request that closes one
-      of those issues; and one `touches` line per pull request merged into
-      the repository after TIME that changes a file this one changes. For
-      an issue it prints one `also` line per pull request that closes it.
+  catch-up-check.py related OWNER/REPO NUMBER --since TIME [PATH...]
+      Did someone else do the same work, or change what it stands on? For a
+      pull request it prints one `closes` line per issue the pull request
+      is set to close, with the issue's state; one `also` line per other
+      pull request that closes one of those issues; and one `touches` line
+      per pull request merged into the repository after TIME that changes
+      a file this one changes, the ones that share the most files first.
+      For an issue it prints one `also` line per pull request that closes
+      it. Each PATH names something the work relies on and does not itself
+      change (a file, or a folder when it ends in /): a pull request merged
+      after TIME that changes one, and none of the work's own files, is a
+      `relied-on` line. No command can list what a piece of work relies on,
+      so the caller names it.
       What counts as news: an issue closed after TIME, another pull request
-      opened, merged, or closed after TIME, and every `touches` line. The
-      merged pull requests come from GitHub's search, 50 at most with 100
-      files each, and a `note` says when there were more. How soon after a
-      merge the search shows it is unverified: `base` reads the same from
-      git, with no such wait.
+      opened, merged, or closed after TIME, and every `touches` and
+      `relied-on` line. The merged pull requests come from GitHub's search,
+      50 at most with 100 files each, and a `note` says when there were
+      more. How soon after a merge the search shows it is unverified:
+      `base` reads the same from git, with no such wait.
       Exit 0 when there is no news, 1 when there is.
 
 Every subcommand ends with a line that starts with `VERDICT:`. Exit 3 means it
@@ -735,18 +741,18 @@ def graphql(query, **variables):
     return answer["data"]
 
 
-def asked_thing(args, flags, usage):
-    """(OWNER/REPO, the number, the time given as --since, the other flags)."""
+def asked_thing(args, flags, usage, more=False):
+    """(OWNER/REPO, the number, the time given as --since, the other flags, the words after the number)."""
     words, got = split_arguments(args, flags)
-    if len(words) != 2 or "--since" not in got:
+    if len(words) < 2 or (len(words) > 2 and not more) or "--since" not in got:
         raise Failed(f"usage: {usage}")
-    slug, number = words
+    slug, number = words[:2]
     if not SLUG.match(slug) or not re.fullmatch(r"[1-9][0-9]*", number):
         raise Failed(f"usage: {usage}; {slug} {number} is not a repository and a number")
     since = parse_time(got["--since"], date_alone=True)
     if since is None:
         raise Failed(f"usage: --since takes a time with a zone or a date, not {got['--since']}")
-    return slug, int(number), since, got
+    return slug, int(number), since, got, words[2:]
 
 
 def login(*people):
@@ -797,7 +803,7 @@ def event_detail(event):
 
 def cmd_pr(args):
     usage = "pr OWNER/REPO NUMBER --since TIME [--head COMMIT]"
-    slug, number, since, got = asked_thing(args, ("--since", "--head"), usage)
+    slug, number, since, got, _ = asked_thing(args, ("--since", "--head"), usage)
     knew = got.get("--head")
     if knew is not None and not re.fullmatch(r"[0-9a-f]{7,64}", knew):
         raise Failed(f"usage: --head takes a commit id of 7 or more hex digits, not {knew}")
@@ -879,8 +885,8 @@ def where(node, slug):
 
 
 def cmd_related(args):
-    usage = "related OWNER/REPO NUMBER --since TIME"
-    slug, number, since, _ = asked_thing(args, ("--since",), usage)
+    usage = "related OWNER/REPO NUMBER --since TIME [PATH...]"
+    slug, number, since, _, relied = asked_thing(args, ("--since",), usage, more=True)
     owner, name = slug.split("/")
     thing = graphql(RELATED, o=owner, r=name, n=number).get("repository")
     thing = thing.get("issueOrPullRequest") if isinstance(thing, dict) else None
@@ -915,24 +921,33 @@ def cmd_related(args):
             print(f"also\t{where(other, slug)}\t{state}\t{login(other.get('author'))}\tcloses {where(issue, slug)}\t{clipped(other.get('title'), 120)}")
             if any(when and when > since for when in (made, merged, shut)):
                 news.add(where(other, slug))
+    mine = set()
     if is_pull:
         mine = {str(row.get("filename")) for row in api_list(f"repos/{slug}/pulls/{number}/files?per_page=100") if isinstance(row, dict)}
+    if mine or relied:
         found = graphql(MERGED, q=f"repo:{slug} is:pr is:merged merged:>={show(since)}").get("search")
         merged, total = (found.get("nodes"), found.get("issueCount")) if isinstance(found, dict) else (None, None)
         merged = [node for node in merged if isinstance(node, dict) and node.get("number")] if isinstance(merged, list) else []
         if isinstance(total, int) and total > len(merged):
             print(f"note\tonly {len(merged)} of the {total} pull requests merged since then were read")
+        lines, unread = [], []
         for other in merged:
             when = parse_time(other.get("mergedAt"))
             if where(other, slug) == me or when is None or when <= since:
                 continue
             files, count = node_list(other, "files")
-            shared = sorted(mine & {str(node.get("path")) for node in files})
-            if shared:
+            theirs = {str(node.get("path")) for node in files}
+            shared = sorted(mine & theirs)
+            beside = sorted(path for path in theirs if any(path == r or (r.endswith("/") and path.startswith(r)) for r in relied))
+            if shared or beside:
                 news.add(where(other, slug))
-                print(f"touches\t{where(other, slug)}\tmerged {show(when)}\t{login(other.get('author'))}\t{named(shared)}\t{clipped(other.get('title'), 120)}")
+                lines.append((0 if shared else 1, -len(shared or beside), -when.timestamp(),
+                              f"{'touches' if shared else 'relied-on'}\t{where(other, slug)}\tmerged {show(when)}\t{login(other.get('author'))}"
+                              f"\t{named(shared or beside)}\t{clipped(other.get('title'), 120)}"))
             elif count > len(files):
-                print(f"note\tonly {len(files)} of the {count} files of {where(other, slug)} were read, and none of those is one of this pull request's")
+                unread.append(f"note\tonly {len(files)} of the {count} files of {where(other, slug)} were read, and none of those is one this work changes or relies on")
+        for line in [line[3] for line in sorted(lines)] + unread:
+            print(line)
     if news:
         print(f"VERDICT: {len(news)} issue(s) or pull request(s) around {me} are news since {show(since)}")
         return 1

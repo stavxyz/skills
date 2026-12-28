@@ -389,7 +389,7 @@ has "base, the fetch never ends: it says so" "$(verdict "$o")" "^VERDICT: error 
 o="$(PATH="$S/slower:$PATH" python3 "$C" rules "$W" origin/main --since "$MID" --fetch-timeout 1 2>/dev/null)"; is "rules, the fetch never ends and its helper keeps the pipe open: exit" "$?" 3
 has "rules, the fetch never ends and its helper keeps the pipe open: it says so" "$(verdict "$o")" "did not finish in 1 seconds"
 o="$(python3 "$C" 2>&1)"; has "the usage text names base" "$o" "catch-up-check.py base REPO BASE BRANCH"; has "the usage text names rules" "$o" "catch-up-check.py rules REPO BASE --since"
-has "the usage text names pr" "$o" "catch-up-check.py pr OWNER/REPO NUMBER --since TIME"; has "the usage text names related" "$o" "catch-up-check.py related OWNER/REPO NUMBER --since TIME"
+has "the usage text names pr" "$o" "catch-up-check.py pr OWNER/REPO NUMBER --since TIME"; has "the usage text names related" "$o" "catch-up-check.py related OWNER/REPO NUMBER --since TIME \[PATH\.\.\.\]"
 
 # --- pr and related: gh is a stub that prints what a file under $GH_CANNED holds for the call, and writes the call down
 mkdir -p "$S/gh/bin" "$S/gh/canned" "$S/gh/none"; export GH_CANNED="$S/gh/canned"
@@ -489,6 +489,9 @@ put("graphql search", {"data": {"search": {"issueCount": 60, "nodes": [
     other(20, mergedAt="2026-12-19T00:00:00Z", files={"totalCount": 2, "nodes": [{"path": "src/a.py"}, {"path": "x.txt"}]}),
     other(21, mergedAt="2026-12-19T00:00:00Z", files={"totalCount": 150, "nodes": [{"path": f"gen/{n}.txt"} for n in range(100)]}),
     other(22, mergedAt="2026-12-10T00:00:00Z", files={"totalCount": 1, "nodes": [{"path": "src/a.py"}]}),
+    other(23, mergedAt="2026-12-21T00:00:00Z", files={"totalCount": 2, "nodes": [{"path": "lib/dep.py"}, {"path": "lib/deeper/x.py"}]}),
+    other(24, mergedAt="2026-12-20T00:00:00Z", files={"totalCount": 3, "nodes": [{"path": "docs/b.md"}, {"path": "src/a.py"}, {"path": "lib/dep.py"}]}),
+    other(25, mergedAt="2026-12-22T00:00:00Z", files={"totalCount": 1, "nodes": [{"path": "library.txt"}]}),
     {}]}}})
 # related, for the issue 9: one pull request closed it before the gap
 put("graphql related 9", {"data": {"repository": {"issueOrPullRequest": {"__typename": "Issue", "number": 9, "title": "A bug", "state": "CLOSED",
@@ -566,12 +569,25 @@ has "related: the search asks for pull requests merged from the time on" "$(cat 
 has "related: a pull request merged since that changes a file this one changes" "$o" "^touches	o/r#20	merged 2026-12-19T00:00:00Z	eve	src/a.py	Other 20$"
 hasnt "related: the pull request itself is not listed as touching its own files" "$o" "^touches	o/r#7	"
 hasnt "related: one merged at the time itself, not after it, is not listed" "$o" "^touches	o/r#22	"
-has "related: files that were not all read, with none in common, is said" "$o" "^note	only 100 of the 150 files of o/r#21 were read, and none of those is one of this pull request's$"
-has "related: more merged pull requests than were read is said" "$o" "^note	only 4 of the 60 pull requests merged since then were read$"
-is "related: each issue or pull request is news once" "$(verdict "$o")" "VERDICT: 3 issue(s) or pull request(s) around o/r#7 are news since 2026-12-10T00:00:00Z"
-o="$(ghc related o/r 9 --since "$SINCE")"; is "related, an issue with nothing new around it: exit" "$?" 0
+has "related: files that were not all read, with none in common, is said" "$o" "^note	only 100 of the 150 files of o/r#21 were read, and none of those is one this work changes or relies on$"
+has "related: more merged pull requests than were read is said" "$o" "^note	only 7 of the 60 pull requests merged since then were read$"
+has "related: one that shares two files" "$o" "^touches	o/r#24	merged 2026-12-20T00:00:00Z	eve	docs/b.md, src/a.py	Other 24$"
+is "related: the one that shares more files is first" "$(grep '^touches' <<<"$o" | cut -f2 | tr '\n' ' ')" "o/r#24 o/r#20 "
+hasnt "related: with no path named, nothing is listed as relied on" "$o" "^relied-on"
+is "related: each issue or pull request is news once" "$(verdict "$o")" "VERDICT: 4 issue(s) or pull request(s) around o/r#7 are news since 2026-12-10T00:00:00Z"
+o="$(ghc related o/r 7 --since "$SINCE" lib/ library.txt nothing/here.py)"; is "related, with paths the work relies on: exit" "$?" 1
+has "related: a merged pull request that changes a file under a named folder" "$o" "^relied-on	o/r#23	merged 2026-12-21T00:00:00Z	eve	lib/deeper/x.py, lib/dep.py	Other 23$"
+has "related: a named file matches whole, and a folder only with its slash" "$o" "^relied-on	o/r#25	merged 2026-12-22T00:00:00Z	eve	library.txt	Other 25$"
+hasnt "related: one that changes the work's own files is listed for those, not as relied on" "$o" "^relied-on	o/r#24	"
+is "related: the work's own files come before what it relies on, and more files before fewer" "$(grep -E '^(touches|relied-on)' <<<"$o" | cut -f1,2 | tr '\t\n' ' ,')" "touches o/r#24,touches o/r#20,relied-on o/r#23,relied-on o/r#25,"
+is "related, with paths: verdict" "$(verdict "$o")" "VERDICT: 6 issue(s) or pull request(s) around o/r#7 are news since 2026-12-10T00:00:00Z"
+: > "$GH_CANNED/asked"; o="$(ghc related o/r 9 --since "$SINCE")"; is "related, an issue with nothing new around it: exit" "$?" 0
 has "related, an issue: the pull request that closed it" "$o" "^also	o/r#30	merged 2026-11-02T00:00:00Z	eve	closes o/r#9	Other 30$"
 is "related, an issue: verdict" "$(verdict "$o")" "VERDICT: nothing around o/r#9 is news since 2026-12-10T00:00:00Z"
+hasnt "related, an issue with no path: the search is not run" "$(cat "$GH_CANNED/asked")" "^search"
+o="$(ghc related o/r 9 lib/dep.py --since "$SINCE")"; is "related, an issue and a path its fix relies on: exit" "$?" 1
+has "related, an issue and a path: the merged pull request that changes it" "$o" "^relied-on	o/r#23	merged 2026-12-21T00:00:00Z	eve	lib/dep.py	Other 23$"
+hasnt "related, an issue and a path: a file that only starts with the same letters is not it" "$o" "o/r#25"
 o="$(ghc related o/r 99 --since "$SINCE" 2>/dev/null)"; is "related, an answer with an error in it: exit" "$?" 3
 has "related, an answer with an error in it: GitHub's words" "$(verdict "$o")" "^VERDICT: error \(GitHub answered a query with an error: Could not resolve to an issue or pull request with the number of 99\.\)$"
 o="$(ghc related o/r 5 --since "$SINCE" 2>/dev/null)"; is "related, a call gh fails: exit" "$?" 3

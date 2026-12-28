@@ -227,7 +227,7 @@ def classify(pre, earlier_old, claim, correction):
     if claim in correction and len(correction) > len(claim):
         return "overtaken"   # it only adds text, and the earlier Edit did not add it
     for a0, a1 in changed(claim, correction):
-        if a0 == a1:   # an insertion: covered only strictly inside the earlier Edit's text
+        if a0 == a1:   # an insertion: covered only strictly inside the text of the earlier Edit
             if not (e0 < start + a0 < e1):
                 return "overtaken"
         elif not (e0 <= start + a0 and start + a1 <= e1):

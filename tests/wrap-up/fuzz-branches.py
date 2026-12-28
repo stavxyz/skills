@@ -6,9 +6,10 @@ Usage: tests/wrap-up/fuzz-branches.py [--script PATH] [--out DIR] [FIRST_SEED [C
 Builds COUNT random histories (default 200, from seed 1) and runs `branches` on each. A history
 is a branch of 1 to 4 commits that edit, delete, insert, and put back lines and add and delete
 files, and a base that lands some of those commits one by one, squashes some, lands parts of
-some, changes the same places again, and reverts. Every line is a token that occurs once, so
-a place can be named. For each `removable` the script prints, the commit it names is checked
-against this rule:
+some, changes the same places again, and reverts. Every line but `}` is a token that occurs
+once, so a place can be named. A `}` line occurs many times, which gives a diff more than
+one way to line things up, and the rule does not look at those lines. For each `removable`
+the script prints, the commit it names is checked against this rule:
 
     for every token a commit of the branch added or took out, the named commit has the token
     exactly when the branch's last state has it; and every file a commit of the branch added
@@ -26,8 +27,9 @@ Run it after changing how a branch is compared with its base (holder, held, main
 touched_paths in close-check.py). --script names another copy of close-check.py. The
 histories are written with `git fast-import` into bare repositories under DIR (default: a
 new folder under the system temp folder), which is left in place. A seed whose repository is
-already there is skipped. Exit 0 when no answer broke the rule, 1 when one did, 3 on a usage
-error. The last line is `VERDICT: ...`.
+already there is skipped. A seed builds the same history on every run. Exit 0 when no answer
+broke the rule, 1 when one did, 3 on a usage error, when a history could not be built, and
+when none was built. The last line is `VERDICT: ...`.
 """
 import os
 import random
@@ -112,7 +114,7 @@ class World:
         files = sorted(state)
         f = rng.choice(files)
         if near:   # prefer a file and a line the branch touched
-            hits = [(g, t) for g, t in near if g in state and t in state[g]]
+            hits = [(g, t) for g, t in sorted(near) if g in state and t in state[g]]   # sorted: a set's order differs from run to run
             if hits and rng.random() < 0.7:
                 f, target = rng.choice(hits)
                 at = state[f].index(target)
@@ -260,21 +262,27 @@ def breaks(state, final, touched, files_touched):
     return wrong
 
 
+def common(a, b):
+    """How many items a and b have in the same order, counting the longest such run of them."""
+    row = [0] * (len(b) + 1)
+    for x in a:
+        new = [0]
+        for at, y in enumerate(b):
+            new.append(row[at] + 1 if x == y else max(new[at], row[at + 1]))
+        row = new
+    return row[-1]
+
+
 def moved(tok, f, before, after):
     """Whether a token that both states have sits at another place in `after` than in `before`:
-    among the tokens the two share, the one before it and the one after it both differ."""
+    the tokens the two share keep as long a common order without it as with it. A token that
+    stayed where it was, while the lines beside it moved, adds one to that order."""
     old, new = before.get(f, []), after.get(f, [])
     if not unique(tok) or tok not in old or tok not in new:
         return False
     shared = {t for t in old if unique(t)} & set(new)
-
-    def beside(toks):
-        kept = [t for t in toks if t in shared]
-        at = kept.index(tok)
-        return (kept[at - 1] if at else None), (kept[at + 1] if at + 1 < len(kept) else None)
-
-    (was_before, was_after), (is_before, is_after) = beside(old), beside(new)
-    return was_before != is_before and was_after != is_after
+    was, now = [t for t in old if t in shared], [t for t in new if t in shared]
+    return common(was, now) == common([t for t in was if t != tok], [t for t in now if t != tok])
 
 
 def main(argv):
@@ -294,7 +302,7 @@ def main(argv):
     if outdir is None:
         outdir = tempfile.mkdtemp(prefix="fuzz-branches.")
     os.makedirs(outdir, exist_ok=True)
-    tally = {"built": 0, "removable": 0, "keep": 0, "violations": 0, "limits": 0}
+    tally = {"built": 0, "removable": 0, "keep": 0, "violations": 0, "limits": 0, "unbuilt": 0}
     why_kept = {}
     for seed in range(first, first + count):
         made = build(seed)
@@ -308,7 +316,8 @@ def main(argv):
         run(["git", "init", "--quiet", "--bare", repo])
         p = run(["git", "-C", repo, "fast-import", "--quiet", f"--export-marks={repo}/marks.txt"], data)
         if p.returncode != 0:
-            print(f"seed {seed}: fast-import failed: {p.stderr.decode()[:200]}")
+            tally["unbuilt"] += 1
+            print(f"UNBUILT seed {seed}: fast-import failed: {' '.join(p.stderr.decode('utf-8', 'replace').split())[:200]}")
             continue
         sha_state = {}
         for line in open(f"{repo}/marks.txt"):
@@ -332,7 +341,7 @@ def main(argv):
                 print(f"VIOLATION seed {seed} repo {repo}: {answer} but {wrong[:5]}")
         elif answer.startswith("keep"):
             tally["keep"] += 1
-            reason = re.sub(r"[0-9a-f]{12}", "SHA", re.sub(r"\d+", "N", answer.split("\t", 2)[2]))[:60]
+            reason = re.sub(r"\d+", "N", re.sub(r"[0-9a-f]{12}", "SHA", answer.split("\t", 2)[2]))[:60]
             why_kept[reason] = why_kept.get(reason, 0) + 1
         else:   # no answer is no pass: the script failed, and says why on its last line
             tally["violations"] += 1
@@ -340,8 +349,14 @@ def main(argv):
     for reason, n in sorted(why_kept.items(), key=lambda kv: -kv[1]):
         print(f"  kept {n:4}  {reason}")
     print(f"histories under {outdir}")
-    print(f"VERDICT: {tally['violations']} of {tally['removable']} removable answer(s) broke the rule, and {tally['limits']} more"
-          f" hit the stated limit; {tally['keep']} kept, of {tally['built']} histories built")
+    tallied = (f"{tally['violations']} of {tally['removable']} removable answer(s) broke the rule, and {tally['limits']} more"
+               f" hit the stated limit; {tally['keep']} kept, of {tally['built']} histories built")
+    if not tally["violations"] and (tally["unbuilt"] or not tally["built"]):
+        # A run that checked less than it was asked to shows nothing, and must not read as a pass.
+        print(f"VERDICT: error ({tally['unbuilt']} history(ies) could not be built and {tally['built']} were: {tallied}."
+              f" A seed whose repository is already under the --out folder is skipped)")
+        return 3
+    print(f"VERDICT: {tallied}")
     return 1 if tally["violations"] else 0
 
 

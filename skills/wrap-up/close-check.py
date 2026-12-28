@@ -12,7 +12,10 @@ Usage:
       folder is gone. A tag that was pushed by itself, with no remote
       branch holding its commit, is listed too: the remote's branches are
       all that is compared.
-      Exit 0 when there are none, 1 when something is only on this disk.
+      Exit 0 when there are none, 1 when something is only on this disk
+      or a marked path is there to look at: whether one was edited is not
+      looked into, and `git hash-object -- PATH` prints the id that `git
+      rev-parse :PATH` prints for one that was not.
   close-check.py branches [--scan N] REPO BASE BRANCH...
       Per local branch, `removable`, or `keep` with the reason. A branch is
       kept when it is checked out in the repository's main worktree; when
@@ -42,21 +45,20 @@ Usage:
       branch left it, and is kept once BASE has changed it again: the older
       commits that are tried are those that change the paths the branch
       changed, and the commit that holds the work is not one.
-      What is compared is the branch's last state, at every place one of
-      its commits changed. What it held in between is compared with
-      nothing, and keeps the branch only in part. Kept: a commit with a
-      message and no change; commits that add up to no change; a path the
-      branch changed and then put back, also where BASE holds every
-      commit of the branch one by one, as after a rebase; and a later
-      commit that undoes part of an earlier one where BASE has changed
-      the lines beside that place, since git cannot merge the two. A file
-      the branch added and then moved is not put back: where a commit
-      takes a file away and adds one at least half the same under another
-      name, git calls it a rename, and the file is followed to its new
-      name. Not seen, and gone with the branch: lines it added and took
-      out again, where BASE has that place as the branch left it; and the
-      removal of lines that BASE has moved to another place or another
-      file, which reads as landed, since BASE has them gone from the
+      What is compared is the branch's last state, at every place one of its
+      commits changed. What it held in between is compared with nothing, and
+      keeps the branch only in part. Kept: a commit with a message and no
+      change; commits that add up to no change; a path the branch changed
+      and then put back, also where BASE holds every commit of the branch
+      one by one, as after a rebase; and a later commit that undoes part of
+      an earlier one where BASE has changed the lines beside that place,
+      since git cannot merge the two. A file the branch added and then moved
+      to another name is such a path, under its first name: the move is not
+      followed, since what git calls a rename may drop up to half of the
+      file on the way. Not seen, and gone with the branch: lines it added
+      and took out again, where BASE has that place as the branch left it;
+      and the removal of lines that BASE has moved to another place or
+      another file, which reads as landed, since BASE has them gone from the
       place the branch removed them from.
       A branch whose head is on no remote is also kept when this git
       cannot make the merge (its `git merge-tree` has no --write-tree or no
@@ -261,8 +263,10 @@ def worktrees(repo):
 
 def status(path, *more):
     # Both options are explicit because the user's settings would hide paths: new files under
-    # status.showUntrackedFiles=no, and a submodule under submodule.<name>.ignore.
-    code, out, err = git_try(path, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", *more)
+    # status.showUntrackedFiles=no, and a submodule under submodule.<name>.ignore. The file
+    # monitor is left out because git believes it: one that reports no change hides an edit.
+    asked = ("-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", *more)
+    code, out, err = git_try(path, *asked)
     if code != 0 and git_try(path, "rev-parse", "--is-inside-work-tree")[1].strip() == "false":
         # Git lists the git folder of a repository made with --separate-git-dir as its main
         # worktree, and from a linked worktree nothing says where the checkout is.
@@ -373,7 +377,10 @@ def cmd_unpushed(repos):
         lines += unpushed_in(repo, seen)
     for line in lines:
         print(line)
-    print(f"VERDICT: {'clean' if not lines else f'{len(lines)} item(s) only on this disk'}")
+    marked = sum(1 for line in lines if line.startswith("unwatched\t"))
+    said = ([f"{len(lines) - marked} item(s) only on this disk"] if len(lines) > marked else []) \
+        + ([f"{marked} checkout(s) with marked paths to look at"] if marked else [])
+    print(f"VERDICT: {' and '.join(said) or 'clean'}")
     return 1 if lines else 0
 
 
@@ -491,25 +498,15 @@ def changed_paths(repo, old, new):
 
 
 def touched_paths(repo, span):
-    """(the paths that any non-merge commit of span changes against its parent; those of them
-    that such a commit moved, which is what git calls a rename: the commit takes the file
-    away and adds one at least half the same under another name)."""
+    """The paths that any non-merge commit of span changes against its parent. A file a
+    commit moves is two of them, one taken away and one added: the move is not followed,
+    since what git calls a rename may have dropped up to half of the file on the way."""
     commits = git_bytes(repo, "rev-list", "--no-merges", span, "--")
     if not commits:
-        return set(), set()
-    out = git_bytes(repo, "diff-tree", "--stdin", "--root", "-r", "-M", "--no-commit-id", "--raw", "-z",
+        return set()
+    out = git_bytes(repo, "diff-tree", "--stdin", "--root", "-r", "--no-commit-id", "--name-only", "-z",
                     "--ignore-submodules=none", stdin=commits)
-    # Each change is its modes, ids, and a letter, then its path; a rename has two paths.
-    touched, moved, fields = set(), set(), iter(out.split(b"\0"))
-    for change in fields:
-        if not change:
-            continue
-        path = next(fields, b"")
-        touched.add(path)
-        if change.split()[-1][:1] == b"R":
-            moved.add(path)
-            touched.add(next(fields, b""))
-    return touched, moved
+    return {path for path in out.split(b"\0") if path}
 
 
 def shown(paths, limit=3):
@@ -532,9 +529,10 @@ def mainline(repo, span, paths):
     merge's second parent: the first-parent line then holds commits older than the fork.
     Merging into one of those starts from an older common commit, and a branch that undoes
     what its fork had added changes nothing from there, though the commit never held it.
-    Descent is asked of the whole history and not of the first-parent line: asked together,
-    --first-parent and --ancestry-path list nothing unless the fork is the very commit a merge
-    brought in, and a branch cut from further down a merged line found no commit to try."""
+    Descent is asked of the whole history and not of the first-parent line: for a fork on a
+    merged side line, --first-parent and --ancestry-path asked together list nothing unless the
+    fork is the very commit the merge brought in, and a branch cut from further down that line
+    found no commit to try."""
     paths = sorted(paths)
     if any(b"\n" in path or path.endswith(b"\r") for path in paths):
         paths = []
@@ -579,8 +577,7 @@ def holder(repo, base, ref, ahead, scan):
     code, out, _ = git_try(repo, "rev-parse", "--show-toplevel")
     top = out.strip() if code == 0 and out.strip() else repo
     ends_with = changed_paths(top, fork, ref)
-    touched, moved = touched_paths(top, f"{base}..{ref}")
-    put_back = touched - ends_with - moved
+    put_back = touched_paths(top, f"{base}..{ref}") - ends_with
     if put_back:
         return None, (f"{len(put_back)} path(s) it changed and then put back ({shown(put_back)}),"
                       f" and its own commits may be the only ones that hold what they were in between")
@@ -919,7 +916,7 @@ def spelled(command, spellings):
     of it (/tmp//work, /tmp/./work/a, /tmp/x/../work). The path is read from the word's first
     slash, so one glued to an option is found (-C/tmp//work), and so is a relative path that
     ends the same, which costs a look. What ends the word after the path (a full stop, a
-    question mark, a closing bracket) is not part of it. Not found by either search: a
+    question mark, an exclamation mark, a closing bracket or brace) is not part of it. Not found by either search: a
     folder reached through a symlink that neither spelling goes through, one written with an
     escaped space or as %20, and one whose name holds a space, which is no one word: the
     search for a folder as it was given finds that one, after a doubled slash or a `..` too."""

@@ -14,7 +14,8 @@
 # branch is compared with its base. The scratch repository is left under the
 # system temp folder.
 #
-# With STEPS above 1 (default 1) the branch is the kind that costs a merge
+# With STEPS of 3 or more (default 1; 2 is refused, since two such commits
+# add up to no change) the branch is the kind that costs a merge
 # more for every commit that is tried: it has STEPS commits in one file, the
 # base holds all but the last of them squashed into one commit, and the last
 # puts the newest line back. Every commit of the base then has what the
@@ -38,7 +39,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 C="$ROOT/skills/wrap-up/close-check.py"
 by_command=""; [[ "${1:-}" == --by-command ]] && { by_command=1; shift; }
 commits="${1:-3000}"; paths="${2:-1}"; steps="${3:-1}"
-[[ "$commits" =~ ^[0-9]+$ && "$paths" =~ ^[1-9][0-9]*$ && "$steps" =~ ^[1-9][0-9]*$ ]] || { sed -n '2,23p' "${BASH_SOURCE[0]}" >&2; exit 3; }
+[[ "$commits" =~ ^[0-9]+$ && "$paths" =~ ^[1-9][0-9]*$ && "$steps" =~ ^[1-9][0-9]*$ && "$steps" != 2 ]] || { sed -n '2,24p' "${BASH_SOURCE[0]}" >&2; exit 3; }
 S="$(mktemp -d "${TMPDIR:-/tmp}/time-branches.XXXXXX")"
 git init -q --bare "$S/remote.git"
 python3 - "$commits" "$paths" "$steps" <<'PYEOF' | git -C "$S/remote.git" fast-import --quiet

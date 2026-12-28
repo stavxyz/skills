@@ -8,7 +8,7 @@ Land PR(s) $ARGUMENTS.
 
 The arguments above are one or more PR numbers, optionally followed by `--repo <owner>/<repo>`, by `--no-next`, and by any extra instruction in the user's own words. An extra instruction adds to this skill; it does not replace a step. `--no-next` is the one way to shorten the run: step 8 then lists what could be next and starts none of it. The `wrap-up` skill passes it, because a session that is closing starts nothing new. With `--repo`, that value is the `GH_REPO` on every `gh` call below, and it is passed on to polish-pr. With no PR number at all, ask which PR.
 
-Landing a PR is five things, and the merge is the second of them: polish it, merge it on the exact commit that was polished, prove the change is doing what it was meant to do where it runs, tell the other sessions on the project, and pick up the next piece of work. Stopping after the merge is the usual way this goes wrong.
+Landing a PR is five things, and the merge is the second of them: polish it, merge it on the exact commit that was polished, prove the change is doing what it was meant to do where it runs, tell the other sessions on the project, and pick up the next piece of work (with `--no-next`, list it and start none of it). Stopping after the merge is the usual way this goes wrong.
 
 ## What this run is authorized to do
 
@@ -291,4 +291,4 @@ One report, in this shape:
 | Reading `gh pr merge`'s exit code | A failed local branch cleanup looks like a failed merge. Read the PR state. |
 | Reporting "it now does X" after the merge | The deploy for the merge sha had not finished, or had failed at the step that ships. |
 | Filing an issue for each leftover | The backlog grows by more than the run closed. |
-| Ending with a list of what could be next | The user asked for progress. Start the next piece. |
+| Ending with a list of what could be next, when `--no-next` was not given | The user asked for progress. Start the next piece. |

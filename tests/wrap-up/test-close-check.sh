@@ -5,7 +5,7 @@
 # Exit 0 if every case passes. It works in scratch repositories and on
 # processes it starts itself, reaches no network (gh is a stub on PATH), and
 # stops every process it starts, on an interrupt too. Scratch directories are
-# left under the system temp folder.
+# left under the system temp folder, readable again if it locked one.
 
 set -uo pipefail
 # Under a git hook these would point this test's git commands at the caller's repository.
@@ -23,7 +23,7 @@ started_at() { LC_ALL=C ps -o lstart= -p "$1" | xargs; }   # as `processes` prin
 S="$(mktemp -d "${TMPDIR:-/tmp}/close-check-test.XXXXXX")" && S="$(cd "$S" && pwd -P)"
 started=""
 # shellcheck disable=SC2154  # p is the trap's own loop variable
-trap 'for p in $started; do kill -KILL "$p" 2>/dev/null; done' EXIT
+trap 'for p in $started; do kill -KILL "$p" 2>/dev/null; done; chmod 700 "$S/sec/locked" 2>/dev/null; chmod 600 "$S/sec/sealed.txt" 2>/dev/null' EXIT
 g() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c protocol.file.allow=always "$@"; }
 commit() { echo "$2" >> "$1/$3"; g -C "$1" add -A; g -C "$1" commit -q -m "$2"; }
 
@@ -95,6 +95,9 @@ o="$(python3 "$C" branches "$S/outer" origin/main feature)"; has "a pushed branc
 python3 "$C" unpushed "$S/nowhere" >/dev/null 2>&1; is "not a repository: exit" "$?" 3
 o="$(python3 "$C" no-such-subcommand 2>/dev/null)"; is "an unknown subcommand: exit" "$?" 3; is "an unknown subcommand: verdict" "$(verdict "$o")" "VERDICT: error (usage)"
 o="$(python3 "$C" unpushed 2>/dev/null)"; is "no argument: exit" "$?" 3; has "no argument: a verdict line all the same" "$o" "^VERDICT: error"
+mkdir "$S/apart"; git init -q --separate-git-dir "$S/apart.git-folder" "$S/apart"; git -C "$S/apart" symbolic-ref HEAD refs/heads/main; commit "$S/apart" only-here a.txt
+o="$(python3 "$C" unpushed "$S/apart" 2>/dev/null)"; is "a repository whose git folder is kept elsewhere: exit" "$?" 1
+has "a repository whose git folder is kept elsewhere: its commit is listed under its checkout" "$o" "^unpushed	$S/apart	branch main	1 commit"
 
 # --- branches
 commit "$S/repo" five c.txt; git -C "$S/repo" push -q origin main
@@ -128,9 +131,48 @@ g -C "$S/midway" rebase main >/dev/null 2>&1
 o="$(python3 "$C" branches "$S/repo" origin/main midway)"; has "a pushed branch stopped in the middle of a rebase: keep" "$o" "^keep	midway	it is in the middle of a rebase"
 git -C "$S/side" push -q origin side; echo z >> "$S/side/b.txt"
 o="$(python3 "$C" branches "$S/repo" origin/main side)"; has "pushed but dirty where it is checked out: keep" "$o" "^keep	side	1 uncommitted path"
-is "nothing was removed" "$(git -C "$S/repo" for-each-ref refs/heads | wc -l | tr -d ' ')" 10
+git -C "$S/repo" worktree add -q -b hunt "$S/hunt" main; git -C "$S/hunt" push -q origin hunt
+git -C "$S/hunt" bisect start >/dev/null 2>&1; git -C "$S/hunt" bisect bad >/dev/null 2>&1; git -C "$S/hunt" bisect good "$first" >/dev/null 2>&1
+o="$(python3 "$C" branches "$S/repo" origin/main hunt)"; has "a pushed branch stopped in the middle of a bisect: keep" "$o" "^keep	hunt	it is in the middle of a bisect"
+is "nothing was removed" "$(git -C "$S/repo" for-each-ref refs/heads | wc -l | tr -d ' ')" 11
 python3 "$C" branches "$S/repo" origin/nosuch topic >/dev/null 2>&1; is "an unknown base: exit" "$?" 3
 o="$(python3 "$C" branches "$S/repo" local-only topic 2>/dev/null)"; is "a base that is on no remote: exit" "$?" 3; has "a base that is on no remote: said so" "$o" "^VERDICT: error .*on no remote"
+
+# --- branches: what the comparison of patches must not be fooled by
+pid="$S/pid"; git init -q --bare "$S/pid.git"; git init -q "$pid"; git -C "$pid" symbolic-ref HEAD refs/heads/main; git -C "$pid" config core.autocrlf false
+printf 'cafe\n' > "$pid/l.txt"; printf 'a\n' > "$pid/e.txt"; mkdir "$pid/sub"; g -C "$pid" add -A
+# A gitlink with no repository behind it: enough for a commit that moves a submodule's pointer.
+g -C "$pid" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,sub; g -C "$pid" commit -q -m base
+git -C "$pid" remote add origin "$S/pid.git"; git -C "$pid" push -q origin main
+for b in colour pointer pointer-landed latin crlf empty bigger newline; do git -C "$pid" branch "$b" main; done
+git -C "$pid" checkout -q colour; commit "$pid" colour-work c.txt
+git -C "$pid" checkout -q pointer; g -C "$pid" update-index --cacheinfo 160000,2222222222222222222222222222222222222222,sub; g -C "$pid" commit -q -m "move the pointer"
+git -C "$pid" checkout -q pointer-landed; g -C "$pid" update-index --cacheinfo 160000,3333333333333333333333333333333333333333,sub; g -C "$pid" commit -q -m "move the pointer elsewhere"; moved="$(git -C "$pid" rev-parse HEAD)"
+git -C "$pid" checkout -q latin; printf 'caf\351\n' > "$pid/l.txt"; g -C "$pid" commit -q -am "one byte that is not UTF-8"
+git -C "$pid" checkout -q crlf; printf 'a\nb\r\n' > "$pid/e.txt"; g -C "$pid" commit -q -am "a line that ends in a carriage return"
+git -C "$pid" checkout -q empty; g -C "$pid" commit -q --allow-empty -m "a message and no change"
+git -C "$pid" checkout -q bigger; commit "$pid" bigger-work big.txt
+git -C "$pid" checkout -q newline; echo n > "$pid/$(printf 'two\nlines.txt')"; g -C "$pid" add -A; g -C "$pid" commit -q -m "a file name with a newline in it"; named="$(git -C "$pid" rev-parse HEAD)"
+git -C "$pid" checkout -q main
+printf 'caf\350\n' > "$pid/l.txt"; g -C "$pid" commit -q -am "another byte that is not UTF-8"
+printf 'a\nb\n' > "$pid/e.txt"; g -C "$pid" commit -q -am "the same line, ending in a newline alone"
+echo bigger-work >> "$pid/big.txt"; echo more > "$pid/other.txt"; g -C "$pid" add -A; g -C "$pid" commit -q -m "the same change, and one to another file"
+g -C "$pid" cherry-pick "$named" >/dev/null; g -C "$pid" cherry-pick "$moved" >/dev/null
+git -C "$pid" push -q origin main
+o="$(python3 "$C" branches "$pid" origin/main latin crlf empty bigger newline)"
+has "a commit one byte away from a landed one, where neither byte is UTF-8: keep" "$o" "^keep	latin	1 commit"
+has "a commit that differs from a landed one only in a carriage return: keep" "$o" "^keep	crlf	1 commit"
+has "a commit with a message and no change has no patch to find: keep" "$o" "^keep	empty	1 commit"
+has "a landed commit that also changed another file is another patch: keep" "$o" "^keep	bigger	1 commit"
+has "a landed commit to a file whose name holds a newline: removable" "$o" "^removable	newline	all commits on origin/main"
+git -C "$pid" config color.ui always; o="$(python3 "$C" branches "$pid" origin/main colour newline)"; git -C "$pid" config --unset color.ui
+has "colour forced on in the user's git configuration: a commit nowhere else is still keep" "$o" "^keep	colour	1 commit"
+has "colour forced on in the user's git configuration: a landed commit is still removable" "$o" "^removable	newline	"
+git -C "$pid" config diff.ignoreSubmodules all; o="$(python3 "$C" branches "$pid" origin/main pointer pointer-landed)"; git -C "$pid" config --unset diff.ignoreSubmodules
+has "submodules ignored in the user's git configuration: a commit that only moves a pointer is still keep" "$o" "^keep	pointer	1 commit"
+has "submodules ignored in the user's git configuration: a landed pointer move is still removable" "$o" "^removable	pointer-landed	"
+git -C "$pid" config diff.submodule log; o="$(python3 "$C" branches "$pid" origin/main pointer-landed)"; git -C "$pid" config --unset diff.submodule
+has "a submodule's change shown as a log in the user's git configuration: a landed pointer move is still removable" "$o" "^removable	pointer-landed	"
 
 # --- boxes (gh is a stub that prints a canned description)
 mkdir "$S/bin"
@@ -146,7 +188,7 @@ J
   9) printf '%s\n' '{"state":"OPEN","body":null}' ;;
   10) printf '%s\n' 'not json' ;;
   11) cat <<'J'
-{"state":"OPEN","body":"1. [ ] numbered with a dot\n2) [ ] numbered with a bracket\n````\n```\n- [ ] inside a four-tick fence\n````\n```a``` is a code span, not a fence\n- [ ] after the code span\n  - [ ] an indented box\n<!--\n- [ ] inside a comment\n-->\n- [ ] after the comment\nA sentence that mentions `<!--` and one that has a bare <!-- in it.\n\n- [ ] after a comment marker inside a sentence\n"}
+{"state":"OPEN","body":"1. [ ] numbered with a dot\n2) [ ] numbered with a bracket\n````\n```\n- [ ] inside a four-tick fence\n````\n```a``` is a code span, not a fence\n- [ ] after the code span\n  - [ ] an indented box\n<!--\n- [ ] inside a comment\n-->\n- [ ] after the comment\nA sentence that mentions `<!--` and one that has a bare <!-- in it.\n\n- [ ] after a comment marker inside a sentence\n  <!--\n  - [ ] inside an indented comment\n  -->\n- <!-- a comment that opens after a list marker\n- [ ] under a list marker's comment\n-->\n"}
 J
   ;;
   *) echo "no such pull request" >&2; exit 1 ;;
@@ -166,7 +208,9 @@ has "a code span that starts a line opens no fence" "$o" "	after the code span"
 hasnt "a box inside an HTML comment is not one" "$o" "inside a comment"; has "a box after the comment is one" "$o" "	after the comment"
 has "an indented box" "$o" "	an indented box"
 has "a comment marker inside a sentence hides nothing" "$o" "	after a comment marker inside a sentence"
-is "the harder description: verdict" "$(verdict "$o")" "VERDICT: 6 unticked box(es)"
+hasnt "a box inside an indented comment is not one" "$o" "inside an indented comment"
+has "a comment that opens after a list marker is not taken for one: the box is listed" "$o" "	under a list marker's comment"
+is "the harder description: verdict" "$(verdict "$o")" "VERDICT: 7 unticked box(es)"
 PATH="$S/bin:$PATH" python3 "$C" boxes o/r 99 >/dev/null 2>&1; is "a pull request gh cannot read: exit" "$?" 3
 o="$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 10 2>/dev/null)"; is "an answer from gh that is not JSON: exit" "$?" 3; has "an answer from gh that is not JSON: a verdict line" "$o" "^VERDICT: error"
 
@@ -186,14 +230,17 @@ mkdir -p "$S/sec/project"; token="gh""p_$(printf 'a%.0s' $(seq 1 36))"
 echo "A=1" > "$S/sec/.env"; echo "A=" > "$S/sec/.env.example"; echo "ssh-ed25519 AAAA" > "$S/sec/id_ed25519.pub"; echo "nothing to see" > "$S/sec/plain.txt"
 printf '%s\n' "-----BEGIN RSA PRIV""ATE KEY-----" "abc" > "$S/sec/notes.txt"; echo "export GH=$token" > "$S/sec/setup.sh"
 echo "x" > "$S/sec/Credentials"; { head -c 1100000 /dev/zero | tr '\0' 'a'; echo " $token"; } > "$S/sec/big.log"
+{ head -c 1048555 /dev/zero | tr '\0' 'a'; echo " $token"; } > "$S/sec/edge.log"   # the token lies across the first megabyte's end
 mkdir "$S/sec/locked"; echo "A=1" > "$S/sec/locked/.env"; chmod 000 "$S/sec/locked"
 echo "-----BEGIN CERTIFICATE-----" > "$S/sec/cacert.pem"; echo "A=1" > "$S/outside.key"; ln -s "$S/outside.key" "$S/sec/linked.key"; mkfifo "$S/sec/pipe.key"; echo x > "$S/sec/sealed.txt"; chmod 000 "$S/sec/sealed.txt"
 git init -q "$S/sec/project"; mkdir "$S/sec/project/deep"; echo "fixture" > "$S/sec/project/deep/fixture.key"; echo "fixture" > "$S/sec/project/rooted.key"; g -C "$S/sec/project" add -A; g -C "$S/sec/project" commit -q -m fixture; echo "k" > "$S/sec/project/real.key"
-o="$(python3 "$C" secrets "$S/sec")"; is "secrets: exit" "$?" 0; is "secrets: verdict" "$(verdict "$o")" "VERDICT: 8 file(s) or folder(s) to read"
+as_root=0; [[ "$(id -u)" -eq 0 ]] && as_root=1   # root reads what the two locked fixtures deny everyone else
+o="$(python3 "$C" secrets "$S/sec")"; is "secrets: exit" "$?" 0; is "secrets: verdict" "$(verdict "$o")" "VERDICT: $((9 - as_root)) file(s) or folder(s) to read"
 chmod 700 "$S/sec/locked"; chmod 600 "$S/sec/sealed.txt"
 has "a name is matched whatever its case" "$o" "$S/sec/Credentials	its name"
 has "a token past the first megabyte of a file" "$o" "$S/sec/big.log	a GitHub token prefix"
-has "a folder that could not be listed is said, not skipped" "$o" "^unreadable	$S/sec/locked	"
+has "a token that lies across the end of the first megabyte" "$o" "$S/sec/edge.log	a GitHub token prefix"
+if [[ "$as_root" -eq 0 ]]; then has "a folder that could not be listed is said, not skipped" "$o" "^unreadable	$S/sec/locked	"; else echo "skipped as root: a folder that could not be listed"; fi
 hasnt "a tracked file in a subfolder of a repository is skipped" "$o" "fixture.key"
 has "a file named like a secret" "$o" "^secret-shaped	$S/sec/.env	its name"
 has "a private-key header inside a plainly named file" "$o" "$S/sec/notes.txt	a private-key header"
@@ -201,7 +248,8 @@ has "a token prefix inside a script" "$o" "$S/sec/setup.sh	a GitHub token prefix
 has "an untracked key inside a repository" "$o" "$S/sec/project/real.key	its name"
 hasnt "a file that git tracks is skipped" "$o" "rooted.key"; hasnt "a certificate is not a secret" "$o" "cacert.pem"
 hasnt "a symbolic link is not followed" "$o" "linked.key"; hasnt "a named pipe is not opened" "$o" "pipe.key"
-has "a file that cannot be read is said" "$o" "$S/sec/sealed.txt	it could not be read"; hasnt "an example file is skipped" "$o" "\.env\.example"; hasnt "a public key is skipped" "$o" "\.pub"
+if [[ "$as_root" -eq 0 ]]; then has "a file that cannot be read is said" "$o" "$S/sec/sealed.txt	it could not be read"; else echo "skipped as root: a file that cannot be read"; fi
+hasnt "an example file is skipped" "$o" "\.env\.example"; hasnt "a public key is skipped" "$o" "\.pub"
 hasnt "the value is never printed" "$o" "$token"
 python3 "$C" secrets "$S/no-such-dir" >/dev/null 2>&1; is "secrets on a folder that does not exist: exit" "$?" 3
 
@@ -215,6 +263,8 @@ python3 -c 'import time; time.sleep(307)' "$S/work2/a-file" & by_cmd2=$!; starte
 python3 -c 'import time; time.sleep(308)' "$S/link/a-file" & by_link=$!; started="$started $by_link"
 python3 -c 'import time; time.sleep(309)' "ls $S/work; echo" & by_cmd3=$!; started="$started $by_cmd3"
 python3 -c 'import time; time.sleep(310)' "/srv$S/work/a-file" & by_cmd4=$!; started="$started $by_cmd4"
+python3 -c 'import time; time.sleep(311)' "-C$S/work" & glued=$!; started="$started $glued"
+python3 -c 'import time; time.sleep(312)' "file://$S/work/page.html" & by_url=$!; started="$started $by_url"
 (cd "$S/elsewhere" && exec sleep 302) & other=$!; started="$started $other"
 bash -c 'sleep 303 & wait' & parent=$!; started="$started $parent"
 # Its parent exits at once, so it is left with none. It writes its own pid: a search by command line could find another process.
@@ -230,6 +280,8 @@ hasnt "a process in a folder whose name only starts the same" "$o" "^$in_work2	"
 hasnt "a process that names a folder whose name only starts the same" "$o" "^$by_cmd2	"
 has "a command that names the folder just before a semicolon" "$o" "^$by_cmd3	.*	command	"
 hasnt "a process that names a longer path that ends the same" "$o" "^$by_cmd4	"
+has "a command that glues the folder to a one-letter option" "$o" "^$glued	.*	command	"
+has "a command that names the folder in a file URL" "$o" "^$by_url	.*	command	"
 hasnt "a process elsewhere is not listed" "$o" "^$other	"
 o2="$(bash -c 'cd "$1" && python3 "$0" processes "$1"; exit 0' "$C" "$S/work")"; hasnt "the shell that ran it, standing in the folder and naming it, is not listed" "$o2" "bash -c cd "
 has "and the others still are" "$o2" "^$in_dir	"
@@ -270,6 +322,7 @@ for _ in $(seq 1 50); do [[ -s "$S/zombie.pid" ]] && break; sleep 0.3; done; sle
 zombie="$(cat "$S/zombie.pid")"
 o="$(python3 "$C" stop "$zombie" "anything")"; is "a process that has exited and is not yet reaped: gone" "$(verdict "$o")" "VERDICT: gone (pid $zombie is not running)"
 o="$(python3 "$C" processes --descendants-of "$keeper" "$S/work")"; hasnt "a process that has exited and is not yet reaped is not listed" "$o" "^$zombie	"
+o="$(python3 "$C" processes "$S/work" --descendants-of "$keeper" 2>/dev/null)"; is "the pid may be given after the folders: exit" "$?" 1; has "the pid may be given after the folders: the folder's processes are listed" "$o" "^$by_cmd	"
 for error in ProcessLookupError PermissionError; do
   o="$(python3 - "$C" "$by_cmd" "$(started_at "$by_cmd")" "$error" <<'PYEOF'
 import builtins, runpy, sys

@@ -12,16 +12,22 @@ Usage:
       branches are all that is compared.
       Exit 0 when there are none, 1 when something is only on this disk.
   close-check.py branches REPO BASE BRANCH...
-      Per local branch: `removable` when its tree is clean (or it is checked
-      out nowhere) and either its head is on a remote, or every commit of it
-      is on BASE by patch (compared byte for byte, so a rebase counts and a
-      change of indentation does not), it holds no merge commit that BASE
-      lacks, and no repository nested in its worktree holds work of its own;
-      otherwise `keep`, with the reason. The branch checked out in the
-      repository's main worktree is always `keep`. BASE must itself be on a
-      remote (origin/main, not main). It removes nothing. Exit 0.
+      Per local branch, `removable`, or `keep` with the reason. A branch is
+      kept when it is checked out in the repository's main worktree; when
+      its worktree holds uncommitted paths, or a nested repository with
+      work of its own, or cannot be read; when it is stopped in the middle
+      of a rebase or a bisect; and when its head is on no remote and either
+      a commit of it is not on BASE by patch, or it holds a merge commit
+      that BASE lacks. Patches are compared byte for byte, so a rebase
+      counts as landing and a change of indentation does not; a commit with
+      a message and no change has no patch, and counts as not on BASE. BASE
+      must itself be on a remote (origin/main, not main). It removes
+      nothing. Exit 0.
   close-check.py boxes OWNER/REPO PR...
       Unticked test-plan boxes in each pull request's description (needs gh).
+      A box inside a comment is skipped when the comment opens a line,
+      indented or not; a comment that opens after a list marker (`- <!--`)
+      is not taken for one, and a box inside it is listed.
       Exit 0 when there are none, 1 when some are owed.
   close-check.py ledger FILE...
       Unticked boxes, and lines marked carried, parked, open, later,
@@ -31,10 +37,12 @@ Usage:
       Files under each DIR that are named like a secret (.env, *.key,
       id_rsa, credentials) or hold a private-key header or a common token
       prefix, and folders that could not be listed, for reading. Files git
-      tracks are skipped, and symbolic links are not followed. It prints the path and what matched, never the
-      value. It is a list, not a search that can come back empty-handed with
-      authority: a secret in an ordinary file in an unusual format is not on
-      it. Exit 0.
+      tracks are skipped, and symbolic links are not followed. It prints the
+      path and what matched, never the value. It is a list, not a search
+      that can come back empty-handed with authority: a secret in an
+      ordinary file in an unusual format is not on it. Every other file is
+      read whole, at minutes of processor time for each gigabyte: give it
+      the session's own folders, not a home folder. Exit 0.
   close-check.py processes [--descendants-of PID] DIR...
       Processes whose working directory or command line is under a DIR, or
       that descend from PID: pid, start time, memory, parent, directory, and
@@ -63,6 +71,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 MARKER = r"(?:[-*+]|\d{1,9}[.)])"   # the list markers tick-test-plan.py counts as boxes
@@ -72,7 +81,12 @@ TICKED = re.compile(rf"^[ \t]*{MARKER} \[[xX]\] ")
 # A backtick fence's opening line holds no further backtick: "```a``` text" is a code span.
 FENCE_OPEN = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})")
 FENCE_CLOSE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
-COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
+# A comment hides the lines after it only as a block that opens a line, indented or not. One
+# that opens after a list marker on the same line is not taken for one, so a box inside it is
+# listed: a hidden box that is listed costs a look, and a visible box that is hidden is a
+# check nobody ran.
+COMMENT_OPEN = re.compile(r"^[ \t]*<!--")
+PATH_TAIL = re.compile(r"/[\w.-]*\Z")
 
 # Compared with the file's name in lower case.
 SECRET_NAMES = [".env", ".env.*", ".envrc", "*.key", "*.p12", "*.pfx", ".netrc", ".npmrc", ".pypirc",
@@ -119,6 +133,12 @@ def git(repo, *args):
     return out
 
 
+def in_main_worktree(folder):
+    code, out, _ = git_try(folder, "rev-parse", "--git-dir", "--git-common-dir")
+    dirs = [os.path.realpath(os.path.join(folder, d)) for d in out.splitlines()]
+    return code == 0 and len(dirs) == 2 and dirs[0] == dirs[1]
+
+
 def worktrees(repo):
     """[(path, branch or None, present, is_main)] for a repository's worktrees; a bare entry is left out."""
     found, entry, first = [], None, True
@@ -133,8 +153,13 @@ def worktrees(repo):
             if not entry["bare"]:
                 path, present = entry["path"], os.path.isdir(entry["path"])
                 if first and present:
-                    # For a submodule git lists its git folder (.git/modules/x), not its checkout.
+                    # For a submodule git lists its git folder (.git/modules/x), not its checkout,
+                    # and for a repository made with --separate-git-dir it lists that folder,
+                    # which cannot say where its checkout is. The folder that was given can,
+                    # when it is that checkout.
                     code, out, _ = git_try(path, "rev-parse", "--show-toplevel")
+                    if code != 0 and in_main_worktree(repo):
+                        code, out, _ = git_try(repo, "rev-parse", "--show-toplevel")
                     path = out.strip() if code == 0 and out.strip() else path
                 found.append((path, entry["branch"], present, first))
             entry, first = None, False   # git lists the main worktree first
@@ -231,23 +256,74 @@ def cmd_unpushed(repos):
     return 1 if lines else 0
 
 
+# The options keep the user's git configuration out of the patch (colour, an external diff, how
+# a submodule's change is shown): a patch that `git patch-id` cannot read gets no id.
+PATCH_LOG = ["log", "-p", "--no-merges", "--no-color", "--no-ext-diff", "--no-textconv",
+             "--ignore-submodules=none", "--submodule=short", "--full-diff", "--format=commit %H", "--stdin"]
+
+
+def patch_ids(repo, span, paths=()):
+    """{commit: patch id} for the non-merge commits of span that touch one of paths (every
+    commit when there are none), or None when this git has no `patch-id --verbatim`.
+
+    The patch goes from one git to the other as bytes. Read as text on the way, two different
+    bytes that are not UTF-8 would compare equal, and so would two line endings. The span and
+    the paths go in on standard input, where a long list of them has no limit.
+    """
+    env = {**os.environ, **GIT_ENV}
+    with tempfile.TemporaryFile() as asked, tempfile.TemporaryFile() as complaint:
+        asked.write(b"\n".join([os.fsencode(span), b"--", *paths, b""]))
+        asked.seek(0)
+        try:
+            log = subprocess.Popen(["git", "--literal-pathspecs", "-C", repo, *PATCH_LOG],
+                                   stdin=asked, stdout=subprocess.PIPE, stderr=complaint, env=env)
+            ids = subprocess.Popen(["git", "-C", repo, "patch-id", "--verbatim"],
+                                   stdin=log.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        except FileNotFoundError:
+            raise Failed("git is not installed")
+        log.stdout.close()
+        out = ids.communicate()[0]
+        log.wait()
+        if ids.returncode != 0:
+            return None   # a git older than 2.39 has no --verbatim
+        if log.returncode != 0:
+            complaint.seek(0)
+            raise Failed(f"git log -p {span} failed in {repo}: {complaint.read().decode('utf-8', 'replace').strip()}")
+    return {words[1]: words[0] for words in (l.split() for l in out.decode("ascii", "replace").splitlines()) if len(words) == 2}
+
+
+def touched(repo, span):
+    """The paths the non-merge commits of span change, as bytes, or [] when one of them cannot
+    be sent a line at a time (it holds a newline, or ends in a carriage return)."""
+    try:
+        p = subprocess.run(["git", "-C", repo, "log", "--no-merges", "--no-renames", "--ignore-submodules=none",
+                            "--format=", "--name-only", "-z", span, "--"], capture_output=True, env={**os.environ, **GIT_ENV})
+    except FileNotFoundError:
+        raise Failed("git is not installed")
+    if p.returncode != 0:
+        raise Failed(f"git log --name-only {span} failed in {repo}: {p.stderr.decode('utf-8', 'replace').strip()}")
+    paths = sorted({path for path in p.stdout.split(b"\0") if path})
+    return [] if any(b"\n" in path or path.endswith(b"\r") for path in paths) else paths
+
+
 def unlanded(repo, base, ref):
     """(commits of ref whose change base lacks, whether whitespace was compared).
 
     `git cherry` would do, but it ignores whitespace, and a change of indentation is a change.
+    A commit that gets no patch id (one with a message and no change) is not known to have
+    landed, so it is counted.
     """
-    def ids(span):
-        text = git(repo, "log", "-p", "--no-merges", "--no-ext-diff", "--no-textconv", "--format=commit %H", span, "--")
-        code, out, _ = git_try(repo, "patch-id", "--verbatim", stdin=text)
-        if code != 0:
-            return None   # a git older than 2.39 has no --verbatim
-        return {words[1]: words[0] for words in (l.split() for l in out.splitlines()) if len(words) == 2}
-    mine = ids(f"{base}..{ref}")
-    theirs = ids(f"{ref}..{base}") if mine else {}
+    commits = git(repo, "rev-list", "--no-merges", f"{base}..{ref}", "--").split()
+    if not commits:
+        return [], True
+    mine = patch_ids(repo, f"{base}..{ref}")
+    # Of base's side, only the commits that touch what the branch touched are read: a landed
+    # patch touches the same paths, and reading every patch of a base far ahead takes minutes.
+    theirs = patch_ids(repo, f"{ref}..{base}", touched(repo, f"{base}..{ref}")) if mine else {}
     if mine is None or theirs is None:
         return [l[2:] for l in git(repo, "cherry", base, ref).splitlines() if l.startswith("+")], False
     landed = set(theirs.values())
-    return [commit for commit, patch in mine.items() if patch not in landed], True
+    return [commit for commit in commits if mine.get(commit) not in landed], True
 
 
 def cmd_branches(args):
@@ -259,15 +335,18 @@ def cmd_branches(args):
         raise Failed(f"{base} is on no remote, so landing on it proves nothing; give a remote branch such as origin/main")
     trees = worktrees(repo)
     where = {branch: (path, present, is_main) for path, branch, present, is_main in trees if branch}
-    rebasing = {}   # a worktree stopped in a rebase reads as detached, and its branch as checked out nowhere
+    # A worktree stopped in a rebase or a bisect reads as detached, and its branch as checked
+    # out nowhere. Git writes the branch's name down: in full for a rebase, short for a bisect.
+    midway = {}
     for path, branch, present, _ in trees:
-        for kind in ("rebase-merge", "rebase-apply") if branch is None and present else ():
-            code, out, _ = git_try(path, "rev-parse", "--git-path", f"{kind}/head-name")
+        if branch is not None or not present:
+            continue
+        for what, note in (("rebase", "rebase-merge/head-name"), ("rebase", "rebase-apply/head-name"), ("bisect", "BISECT_START")):
+            code, out, _ = git_try(path, "rev-parse", "--git-path", note)
             marker = os.path.join(path, out.strip()) if code == 0 and out.strip() else ""
             if os.path.isfile(marker):
                 head = open(marker).read().strip()
-                if head.startswith("refs/heads/"):
-                    rebasing[head[len("refs/heads/"):]] = path
+                midway[head[len("refs/heads/"):] if head.startswith("refs/heads/") else head] = (what, path)
     removable = 0
     for name in names:
         ref = f"refs/heads/{name}"   # the full ref: a tag of the same name would win a bare one
@@ -276,8 +355,8 @@ def cmd_branches(args):
             print(f"keep\t{name}\tno such local branch")
             continue
         reasons, ignored = [], 0
-        if name in rebasing:
-            reasons.append(f"it is in the middle of a rebase in {rebasing[name]}")
+        if name in midway:
+            reasons.append(f"it is in the middle of a {midway[name][0]} in {midway[name][1]}")
         if name in where:
             path, present, is_main = where[name]
             if is_main:
@@ -492,24 +571,39 @@ def under(path, roots):
     return any(path == r or path.startswith(r + os.sep) for r in roots)
 
 
+def names(command, spelling):
+    """Whether a command line names the folder at spelling. The path must end there (/tmp/work
+    is not named by /tmp/work2) and must not be the tail of a longer path (/srv/tmp/work).
+    Anything else may come before it: an option it is glued to (-C/tmp/work), or a URL's
+    scheme (file:///tmp/work). A relative path that ends the same (x/tmp/work) is taken for
+    it: a process listed that does not belong costs a look, and one missed is never stopped.
+    """
+    for m in re.finditer(re.escape(spelling) + r"(?![\w.-])", command):
+        before = command[:m.start()]
+        if before.endswith("://") or not PATH_TAIL.search(before):
+            return True
+    return False
+
+
 def cmd_processes(args):
-    ancestor = None
-    if args[:1] == ["--descendants-of"]:
-        if len(args) < 2 or not args[1].isdigit():
-            raise Failed("--descendants-of needs a pid")
-        ancestor, args = int(args[1]), args[2:]
-    if not args and ancestor is None:
+    ancestor, folders, rest = None, [], list(args)
+    while rest:   # the flag may come before the folders or after them
+        if rest[0] == "--descendants-of":
+            if len(rest) < 2 or not rest[1].isdigit():
+                raise Failed("--descendants-of needs a pid")
+            ancestor, rest = int(rest[1]), rest[2:]
+        else:
+            folders.append(rest.pop(0))
+    if not folders and ancestor is None:
         raise Failed("processes needs a directory, or --descendants-of PID")
-    roots, named = [], []
-    for d in args:
+    roots, spellings = [], set()
+    for d in folders:
         if not os.path.isdir(d):
             raise Failed(f"{d} is not a directory")
         roots.append(os.path.realpath(d))
         # A command line names the folder as it was typed, which may be through a symlink
-        # (/tmp on macOS), so both spellings are looked for. The path must start and end
-        # there: /tmp/work is not named by /tmp/work2, nor by /srv/tmp/work.
-        for spelling in {os.path.abspath(d), os.path.realpath(d)}:
-            named.append(re.compile(r"(?<![\w./-])" + re.escape(spelling) + r"(?![\w.-])"))
+        # (/tmp on macOS), so both spellings are looked for.
+        spellings.update({os.path.abspath(d), os.path.realpath(d)})
     table = process_table()
     mine = own_line(table)
     candidates = [p for p, row in table.items() if p not in mine and row[0] != os.getpid() and running(row)]
@@ -521,7 +615,7 @@ def cmd_processes(args):
         cwd = dirs.get(pid, "")
         if cwd and under(os.path.realpath(cwd), roots):
             why.append("cwd")
-        if any(p.search(command) for p in named):
+        if any(names(command, spelling) for spelling in spellings):
             why.append("command")
         up, seen = ppid, set()
         while ancestor is not None and up in table and up not in seen:

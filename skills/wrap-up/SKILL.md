@@ -71,7 +71,7 @@ Finish it in this session when any of these holds:
 - **Peers are holding still for it.**
 - **It is in its last review round,** or its findings are fixed and not yet checked.
 - **The evidence is only in this context,** or only you will get the result (a background job, a check you alone can interpret).
-- **It exists only on this disk.** Pushing it may be all the finishing it needs.
+- **It exists only on this disk.** Pushing a branch of this session's own to its own remote branch may be all the finishing it needs. Pushing a tag can start a release, and pushing commits that sit on the base branch is a merge: this skill covers neither.
 - **Explaining it would take longer than doing it.**
 
 Hand it over when it sits at a pushed commit, is described where it lives, and has a next step that can be written as a command or a checkable action. A new piece of work that has not started always goes over, or into an issue, and never keeps a session open.
@@ -82,7 +82,7 @@ While you wait on something slow (CI, a deploy), do the rest of this skill. Star
 
 ## Step 3: hand over, item by item
 
-Find the receivers with `ListAgents` (if it and `SendMessage` are listed as deferred tools, load both first): sessions on the same project, matched by name or directory. With no such session, nothing can be handed over: every item you would have handed over is finished here or recorded in an issue, and the report says "no peer sessions found". If neither tool exists in this session, treat it the same way and say that the tools were unavailable. Prefer the one whose work the item belongs to, and the user's choice over yours. Search for a plan, a runbook, or an issue that already covers the item and point to it, so that the receiver does not search for it again.
+Find the receivers with `ListAgents` (if it and `SendMessage` are listed as deferred tools, load both first): sessions on the same project, matched by name or directory. With no such session, nothing can be handed over: every item you would have handed over is finished here or recorded in an issue, and the report says "no peer sessions found". If either tool is missing from this session, treat it the same way and say which was unavailable. Prefer the one whose work the item belongs to, and the user's choice over yours. Search for a plan, a runbook, or an issue that already covers the item and point to it, so that the receiver does not search for it again.
 
 Send one message per receiver with `SendMessage`, with this for **each item**:
 
@@ -100,13 +100,14 @@ Before sending, read the message as somebody who was not there. Replace every wo
 
 **Ownership moves only on an answer.** Ask for a reply to each item: `taken`, `taken once <condition>`, or `declined, because <reason>`, after the receiver has read the live state itself. A delivered message is not a read one. Until the answer comes, the item is yours. Do Steps 4 to 6 while you wait. If an item still has no answer when they are done, send one reminder that names the pull request or issue the item will be recorded on if it stays unanswered, so that a receiver who answers late can claim it there; if the reminder is unanswered when the closing check is otherwise complete, the silence is a decline, and the item is recorded as the second bullet below says.
 
-An item answered `taken once <condition>` stays yours until the condition holds and you have read that back. If it cannot hold before the session closes, write the item and its condition on the pull request or the issue, with the receiver's name, and count it as recorded.
+An item answered `taken once <condition>` stays yours until the condition holds and you have read that back. If it has not held when the closing check is otherwise complete, write the item and its condition on the pull request or the issue, with the receiver's name, and count it as recorded.
 
 When an answer comes:
 
 - Write the new owner on the pull request or the issue, not only in chat.
 - An item nobody takes goes to an existing issue, or to a new one that says why it cannot be done now. The user is told which.
 - Correct what the receiver found wrong, everywhere you wrote it.
+- If the report has already gone to the user, tell them in one line what the answer changed.
 
 If you are the **receiver** of such a message, do the other half: fetch, open the files, compare the ids, then answer item by item. Do not take a verdict ("reviewed", "ready") for a commit you did not check.
 
@@ -118,15 +119,15 @@ If you are the **receiver** of such a message, do the other half: fetch, open th
 4. **Memory.** Save what a later session needs and cannot read from the code: a decision and its reason, a trap, or who owns what. Search first, because the receiver may have written the same note. Correct or delete any note this session made untrue.
 5. **Checking code.** A script that answered a question worth asking again belongs in the repository, with a line saying when to run it. Name the ones you discard.
 6. **Nothing a receiver needs stays in a temp folder.** Review notes, a reproduction, or a log a handover points to go on the branch, the pull request, or the issue. A reboot empties the system temp folder.
-7. **Questions and approvals for the user.** Each one still open is written on the pull request or issue it concerns, so that it counts as recorded, and is repeated in the report.
+7. **Questions and approvals for the user.** Each one still open is written on the pull request or issue it concerns, or on a new issue when it concerns none, so that it counts as recorded, and is repeated in the report.
 
 ## Step 5: clean up what this session created
 
 Nothing here is urgent, and a mistake is expensive. Look inside before you remove, and remove by full path or exact id, never by a pattern.
 
-- **Processes.** `close-check.py processes <folder>...` lists those whose working directory or command is under the session's own folders, parentless ones (marked `orphan`) included; run it by itself, not in a pipeline. With `--descendants-of <pid>` it also lists what descends from that pid; when you know this session's own pid, that is direct evidence that a process is its own. Being listed does not make a process yours: a folder can be shared. For each one you can show to be this session's, run `close-check.py stop <pid> '<start time as printed>'`, which stops it only if that pid still has that start time. Then list again and confirm that none of this session's processes remain, naming the owner of each line that is left: killing a test runner's parent leaves its workers running, so check after, not only before. The verdict reads `clean` only when the folders hold nobody else's processes either. Do not stop a process you cannot show to be yours: tell its owner.
+- **Processes.** `close-check.py processes <folder>...` lists those whose working directory or command is under the session's own folders, parentless ones (marked `orphan`) included; run it by itself, not in a pipeline. With `--descendants-of <pid>` it also lists what descends from that pid. The pid to give is this session's own process, which is the parent of the shell your commands run in (`echo $PPID` in a Bash call, on Claude Code as checked on 2026-12-28), and never a process further up, which other sessions share. Descent shows that a process came from this session or from its harness. One the harness started for itself (an MCP server, a keep-awake helper) is the harness's: leave it running, and name it as the harness's in Step 7. Being listed does not make a process yours either: a folder can be shared. For each one you can show to be this session's own work (you started it, or a command of yours did), run `close-check.py stop <pid> '<start time as printed>'`, which stops it only if that pid still has that start time. Then list again and confirm that none of this session's processes remain, naming the owner of each line that is left: killing a test runner's parent leaves its workers running, so check after, not only before. The verdict reads `clean` only when the folders hold nobody else's processes either. Do not stop a process you cannot show to be yours: tell its owner.
 - **Branches and worktrees.** `close-check.py branches <repo> <remote>/<base> <branch>...` (for example `origin/main`; a base that is on no remote is refused) says `removable` or `keep` for each, and removes nothing. Remove one only when it says `removable` and this session created it. A `removable` line counts the ignored files in the branch's worktree, which go with the worktree: read them first. It compares patches, because a branch whose commits landed by a rebase looks unmerged to `git branch --merged`. Rescue refs that protect this session's work go last, after the work they protected is merged and verified.
-- **Files.** `close-check.py secrets <folder>...` lists untracked files that are named or shaped like a secret. It is a list to read, not a verdict: a secret in a file with an ordinary name and an unusual format is not on it. Delete the secrets this session wrote first. Then delete temp folders you made, after listing them. Leave files you did not make.
+- **Files.** `close-check.py secrets <folder>...` lists untracked files that are named or shaped like a secret. Give it the folders this session made, since it reads every file in them whole. It is a list to read, not a verdict: a secret in a file with an ordinary name and an unusual format is not on it. Delete the secrets this session wrote first. Then delete temp folders you made, after listing them. Leave files you did not make.
 - **Outside state.** Undo test settings. Note anything registered and unused.
 - **Never touch** another session's worktree, branch, stash, or temp folder, or a service others share (a database, a container host, a browser profile).
 
@@ -136,7 +137,7 @@ Tell every session that was asked to wait, to stay out of files, or to expect a 
 
 ## Step 7: the closing check
 
-Go down Step 1's list once more. Every line must now be one of these five, and nothing else:
+Go down Step 1's list once more, with whatever this session has created since added to it (a follow-up pull request, a branch a fix needed). Every line must now be one of these five, and nothing else:
 
 - **done**, read back from where it lives,
 - **taken**, by a named session that answered,
@@ -146,12 +147,12 @@ Go down Step 1's list once more. Every line must now be one of these five, and n
 
 Then answer four questions, each from a command's output and not from memory:
 
-1. Is any commit on no remote? Run `close-check.py unpushed` again on every repository. Its verdict must be `clean`, or each line it prints must be an item marked taken or recorded, or not this session's, with its owner named. A tag's line also clears when `git ls-remote --tags <remote>` shows the tag on the remote.
-2. Is any process or timer of this session's still running? Run `close-check.py processes` again, and list the session's scheduled wake-ups and background tasks. Each line it prints must be another owner's, named.
+1. Is any commit on no remote? Run `close-check.py unpushed` again on every repository. Its verdict must be `clean`, or each line it prints must be an item marked taken or recorded, or not this session's, with its owner named. A tag's line also clears when `git ls-remote --tags <remote>` shows that tag on the remote at the same commit id.
+2. Is any process or timer of this session's still running? Run `close-check.py processes` again, and list the session's scheduled wake-ups and background tasks. Each line it prints must be another owner's, named: another session's, the harness's own helper, or a process the user asked to keep.
 3. Is a test-plan box still owed? Run `close-check.py boxes` again on every pull request this session opened or merged. Each box it prints must be `[manual]`, taken, or recorded.
 4. Is any promise or question to the user written only in this conversation? No command answers this one: go through Step 1's first row again.
 
-If something still runs, or an item is waiting on an answer and its reminder has not yet gone unanswered, the session is not ready. Say what it is waiting for and what will wake it.
+If something of this session's still runs, or an item has no answer and its reminder has not been sent, the session is not ready. Say what it is waiting for and what will wake it. An item whose reminder went unanswered is no reason to wait: Step 3 has already made that silence a decline.
 
 ## Step 8: tell the user
 
@@ -164,7 +165,7 @@ Keep it short. Lead with whether it is safe to close.
 - **Not done, or dropped:** each with its reason.
 - **Peers released:** each session told it may go on, or "none were waiting".
 - **Cleaned up, and left behind:** what was removed, what was left and whose it is, and each checking script kept (where) or discarded.
-- **Checks:** the `VERDICT:` line of each `close-check.py` run in Step 7, word for word. A `secrets` or `ledger` verdict is the length of a list that was read, never a clean bill: say so wherever you quote one.
+- **Checks:** the `VERDICT:` line of the last run of each `close-check.py` subcommand this session used (Step 7's runs for `unpushed`, `processes`, and `boxes`), word for word. A `secrets` or `ledger` verdict is the length of a list that was read, never a clean bill: say so wherever you quote one.
 - One line for each step above that did not run: "not run, because".
 
 Do not archive or end the session yourself, unless the user asked you to.

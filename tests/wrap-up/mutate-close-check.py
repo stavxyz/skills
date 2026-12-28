@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mutate-close-check.py: does test-close-check.sh notice when close-check.py is broken?
 
-Usage: tests/wrap-up/mutate-close-check.py [--jobs N] [--only TEXT]
+Usage: tests/wrap-up/mutate-close-check.py [--jobs N] [--only TEXT]...
 
 Each mutation below breaks one behaviour of skills/wrap-up/close-check.py. The
 script and the test are copied to a scratch folder, the one change is made
@@ -14,10 +14,14 @@ run stops. Nothing in the repository is changed. Every test run gets its own
 process group, which is stopped when the run ends or when this script is
 interrupted, and the scratch folders are left under the system temp folder.
 
---jobs N     run N tests at a time (default 4; each takes about half a minute)
---only TEXT  run only the mutations whose label contains TEXT
+--jobs N     run N tests at a time (default 4; each takes about half a minute
+             on an idle machine, so the whole run takes about ten)
+--only TEXT  run only the mutations whose label contains TEXT; given more than
+             once, those whose label contains any of them
 
-Run it after changing close-check.py or its test. The last line of stdout is
+Run it after changing close-check.py or its test, as an ordinary user: as root
+the test skips its two cases about files a user may not read, and their
+mutations read as MISSED. The last line of stdout is
 `VERDICT: all N mutations caught` (exit 0) or `VERDICT: M missed, H hung,
 S stale` (exit 1). Exit 3 is a usage error, or a test that fails on the
 unchanged script.
@@ -52,6 +56,14 @@ MUTATIONS = [
     ("unpushed: the exit code is always 0", "    return 1 if lines else 0", "    return 0"),
     ("branches: the bare name is compared, so a tag can win", "        left, exact = unlanded(repo, base, ref)", "        left, exact = unlanded(repo, base, name)"),
     ("branches: whitespace is not compared", '"patch-id", "--verbatim"', '"patch-id", "--stable"'),
+    ("branches: the patch is read in the colours the user's configuration asks for", '"--no-color", ', ""),
+    ("branches: a submodule's pointer is ignored when the user's configuration says so", '"--ignore-submodules=none", "--submodule=short", ', '"--submodule=short", '),
+    ("branches: a submodule's change is shown as the user's configuration says", '"--submodule=short", ', ""),
+    ("branches: a commit with no patch id counts as landed", "[commit for commit in commits if mine.get(commit) not in landed]", "[commit for commit, patch in mine.items() if patch not in landed]"),
+    ("branches: base's commits are compared on the branch's paths alone", '"--full-diff", ', ""),
+    ("branches: a path that holds a newline is sent as two paths", 'return [] if any(b"\\n" in path or path.endswith(b"\\r") for path in paths) else paths', "return paths"),
+    ("unpushed: a repository whose git folder is kept elsewhere stops the run", "if code != 0 and in_main_worktree(repo):", "if False:"),
+    ("secrets: a marker that lies across two chunks is missed", "tail = text[-READ_OVERLAP:]", 'tail = ""'),
     ("branches: nested repositories in the worktree are not read", "                for sub in nested_repositories(path):", "                for sub in []:"),
     ("branches: merge commits are not looked at", "        if not on_remote and merges:", "        if False:"),
     ("branches: every head counts as on a remote", '        on_remote = bool(git(repo, "branch", "-r", "--contains", ref).strip())', "        on_remote = True"),
@@ -62,7 +74,7 @@ MUTATIONS = [
     ("branches: ignored files are not counted", "                ignored = len(lines) - len(changed)", "                ignored = 0"),
     ("boxes: any fence line closes a fence", "            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):", "            if m:"),
     ("boxes: HTML comments are not skipped", '        if m and "-->" not in line[m.end():]:\n            comment = True', '        if m and "-->" not in line[m.end():]:\n            comment = False'),
-    ("boxes: a comment marker anywhere in a line opens a comment", 'COMMENT_OPEN = re.compile(r"^ {0,3}<!--")', 'COMMENT_OPEN = re.compile(r"^.*<!--")'),
+    ("boxes: a comment marker anywhere in a line opens a comment", 'COMMENT_OPEN = re.compile(r"^[ \\t]*<!--")', 'COMMENT_OPEN = re.compile(r"^.*<!--")'),
     ("boxes: numbered boxes are missed", 'MARKER = r"(?:[-*+]|\\d{1,9}[.)])"', 'MARKER = r"(?:[-*+])"'),
     ("boxes: indented boxes are missed", 'UNTICKED = re.compile(rf"^[ \\t]*{MARKER} \\[ \\] (.*)$")', 'UNTICKED = re.compile(rf"^{MARKER} \\[ \\] (.*)$")'),
     ("boxes: a code span at the start of a line opens a fence", '(`{3,}(?=[^`]*$)|~{3,})")', '(`{3,}|~{3,})")'),
@@ -79,17 +91,22 @@ MUTATIONS = [
     ("secrets: a folder that cannot be listed is skipped silently", "os.walk(root, onerror=unreadable)", "os.walk(root)"),
     ("secrets: symbolic links are followed", " or os.path.islink(path) or not", " or not"),
     ("secrets: a file that cannot be read is not said", 'why.append("it could not be read")', "pass"),
-    ("branches: a branch stopped in a rebase reads as checked out nowhere", "        if name in rebasing:", "        if False:"),
+    ("branches: a branch stopped in a rebase or a bisect reads as checked out nowhere", "        if name in midway:", "        if False:"),
+    ("branches: a bisect is not looked for", ', ("bisect", "BISECT_START")):', "):"),
     ("secrets: names are matched with their case", "why, lowered = [], name.lower()", "why, lowered = [], name"),
     ("secrets: example files and public keys are listed", 'NOT_SECRET_NAMES = [".env.example", ".env.sample", ".env.template", "*.pub"]', "NOT_SECRET_NAMES = []"),
     ("secrets: file contents are not read", "                why += [label for label, _ in SECRET_MARKERS if label in seen]", "                pass"),
     ("processes: a folder whose name starts the same counts as inside", "return any(path == r or path.startswith(r + os.sep) for r in roots)", "return any(path.startswith(r) for r in roots)"),
-    ("processes: a longer folder name in a command counts as a match", ' + r"(?![\\w.-])"))', "))"),
-    ("processes: a longer path that ends with the folder counts as a match", 'r"(?<![\\w./-])" + ', ""),
-    ("processes: a folder is named only before a slash, a space, or the end", ' + r"(?![\\w.-])"))', ' + r"(?=$|[/\\s])"))'),
+    ("processes: a longer folder name in a command counts as a match", 're.escape(spelling) + r"(?![\\w.-])", command', "re.escape(spelling), command"),
+    ("processes: a longer path that ends with the folder counts as a match", 'if before.endswith("://") or not PATH_TAIL.search(before):', "if True:"),
+    ("processes: a path in a URL is taken for the tail of a longer path", 'before.endswith("://") or not PATH_TAIL', "not PATH_TAIL"),
+    ("processes: a path glued to an option is taken for the tail of a longer path", 'PATH_TAIL = re.compile(r"/[\\w.-]*\\Z")', 'PATH_TAIL = re.compile(r"[\\w./-]\\Z")'),
+    ("processes: the pid is read only when it comes first", 'if rest[0] == "--descendants-of":', 'if rest[0] == "--descendants-of" and not folders:'),
+    ("boxes: an indented comment is not seen", 'COMMENT_OPEN = re.compile(r"^[ \\t]*<!--")', 'COMMENT_OPEN = re.compile(r"^<!--")'),
+    ("processes: a folder is named only before a slash, a space, or the end", ' + r"(?![\\w.-])", command', ' + r"(?=$|[/\\s])", command'),
     ("processes: an lsof that fails reads as no working directories", "    if os.getpid() not in dirs:", "    if False:"),
     ("processes: this process's ancestors are listed", "if p not in mine and row[0] != os.getpid()", "if p != os.getpid() and row[0] != os.getpid()"),
-    ("processes: only the resolved path is looked for in commands", "for spelling in {os.path.abspath(d), os.path.realpath(d)}:", "for spelling in {os.path.realpath(d)}:"),
+    ("processes: only the resolved path is looked for in commands", "spellings.update({os.path.abspath(d), os.path.realpath(d)})", "spellings.update({os.path.realpath(d)})"),
     ("processes: the folder is not resolved", "roots.append(os.path.realpath(d))", "roots.append(os.path.abspath(d))"),
     ("processes: only direct children are descendants", "            seen.add(up)\n            up = table[up][0]\n", "            break\n"),
     ("processes: this script's own ps is listed", "and row[0] != os.getpid() and running(row)]", "and running(row)]"),
@@ -111,6 +128,12 @@ MUTATIONS = [
 
 LIVE = set()   # the process groups of the tests that are running now
 LIVE_LOCK = threading.Lock()
+STOPPING = threading.Event()
+STARTING = False   # the main thread is between starting a test and noting its process group
+
+
+class Interrupted(Exception):
+    pass
 
 
 def stop_group(pgid):
@@ -121,11 +144,20 @@ def stop_group(pgid):
 
 
 def interrupted(signum, _frame):
-    with LIVE_LOCK:
+    # This runs in the main thread, which may be holding LIVE_LOCK, so it takes no lock: it
+    # marks the run as ending and unwinds, and main() stops the tests. It does not unwind
+    # while a test is being started, which would leave that test running with nothing to stop
+    # it: run_test() unwinds as soon as the test is noted.
+    if not STOPPING.is_set():
+        STOPPING.set()
+        if not STARTING:
+            raise Interrupted()
+
+
+def stop_all():
+    with LIVE_LOCK:   # a test starts under this lock and only while the run is not ending
         for pgid in LIVE:
             stop_group(pgid)
-    print("VERDICT: error (interrupted)", flush=True)
-    os._exit(3)
 
 
 def run_test(script, test, scratch):
@@ -135,16 +167,29 @@ def run_test(script, test, scratch):
         os.makedirs(os.path.dirname(os.path.join(d, rel)))
         with open(os.path.join(d, rel), "w") as f:
             f.write(text)
+    # The signals are not blocked for this: a test started with them blocked would inherit
+    # that, and could not stop its own processes.
+    global STARTING
+    in_main = threading.current_thread() is threading.main_thread()   # where a signal's handler runs
     with LIVE_LOCK:
-        proc = subprocess.Popen(["bash", os.path.join(d, TEST)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                stdin=subprocess.DEVNULL, text=True, start_new_session=True)
-        LIVE.add(proc.pid)
+        if STOPPING.is_set():
+            raise Interrupted()
+        STARTING = in_main
+        try:
+            proc = subprocess.Popen(["bash", os.path.join(d, TEST)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+            LIVE.add(proc.pid)
+        finally:
+            STARTING = False
     try:
+        if STOPPING.is_set():
+            raise Interrupted()
         out, _ = proc.communicate(timeout=TIMEOUT)
         code = proc.returncode
     except subprocess.TimeoutExpired:
         out, code = "", None
-    stop_group(proc.pid)
+    finally:
+        stop_group(proc.pid)
     if code is None:
         proc.communicate()
     with LIVE_LOCK:
@@ -164,35 +209,46 @@ def try_one(label, old, new, script, test, scratch):
 
 
 def main(argv):
-    jobs, only, args = 4, "", argv[1:]
+    jobs, only, args = 4, [], argv[1:]
     while args:
         if args[0] == "--jobs" and len(args) > 1 and args[1].isdigit() and int(args[1]) > 0:
             jobs, args = int(args[1]), args[2:]
         elif args[0] == "--only" and len(args) > 1:
-            only, args = args[1], args[2:]
+            only, args = only + [args[1]], args[2:]
         else:
             sys.stderr.write(__doc__.split("\n\n", 1)[1])
             print("VERDICT: error (usage)")
             return 3
-    chosen = [m for m in MUTATIONS if only in m[0]]
+    chosen = [m for m in MUTATIONS if not only or any(text in m[0] for text in only)]
     if not chosen:
-        print(f"VERDICT: error (no mutation's label contains {only!r})")
+        print(f"VERDICT: error (no mutation's label contains any of {only!r})")
         return 3
     script = open(os.path.join(ROOT, SCRIPT)).read()
     test = open(os.path.join(ROOT, TEST)).read()
     scratch = tempfile.mkdtemp(prefix="mutate-close-check.")
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
+    try:
+        return mutate(chosen, script, test, scratch, jobs)
+    except Interrupted:
+        stop_all()
+        print("VERDICT: error (interrupted)", flush=True)
+        os._exit(3)   # worker threads may still be reading from the tests that were just stopped
+
+
+def mutate(chosen, script, test, scratch, jobs):
     code, fails, d = run_test(script, test, scratch)
     if code != 0:
         why = "did not finish" if code is None else f"exited {code}" + (f": {fails[0][:120]}" if fails else "")
         print(f"VERDICT: error (the test fails on the unchanged script, in {d}: it {why})")
         return 3
     counts = {"CAUGHT": 0, "MISSED": 0, "HUNG": 0, "STALE": 0}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        for state, label, detail in pool.map(lambda m: try_one(*m, script, test, scratch), chosen):
-            counts[state] += 1
-            print(f"{state}\t{label}\t{detail}", flush=True)
+    # No `with`: leaving one on an interrupt would wait for every running test to finish.
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
+    for state, label, detail in pool.map(lambda m: try_one(*m, script, test, scratch), chosen):
+        counts[state] += 1
+        print(f"{state}\t{label}\t{detail}", flush=True)
+    pool.shutdown()
     if counts["MISSED"] or counts["HUNG"] or counts["STALE"]:
         print(f"VERDICT: {counts['MISSED']} missed, {counts['HUNG']} hung, {counts['STALE']} stale")
         return 1

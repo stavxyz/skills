@@ -216,9 +216,10 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   after a Claude Code update, and with --plugin <installed copy> after a plugin update)
     ├── skill-bodies/      # no skill body may hold a positional token that argument substitution would replace
     ├── reboot-ready/      # automated tests for census.sh
-    └── wrap-up/           # automated tests for close-check.py, and mutate-close-check.py, which breaks the
-                           #   script one behaviour at a time and checks that the tests notice, in about five minutes (run both after
-                           #   any change to the script or its tests)
+    └── wrap-up/           # automated tests for close-check.py; mutate-close-check.py, which breaks the script
+                           #   one behaviour at a time and checks that the tests notice (about ten minutes on an
+                           #   idle machine; run both after any change to the script or its tests); and a test
+                           #   that the harness stops its test runs when it is interrupted
 ```
 
 Contributing: enable the release guard once per clone with

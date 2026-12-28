@@ -32,7 +32,7 @@ The owner's case: "i come back to a chat after weeks and we start hammering on t
 3. **Read what moved, per piece of work.** Run `catch-up-check.py` (below) for the parts a command can answer, and read the rest through whatever the session can reach.
 4. **Give each piece a verdict**, one of four:
    - **resume as planned**: nothing that touches it moved.
-   - **resume with changes**: say which (rebase needed, a review to answer, a file someone else changed, a rule that changed).
+   - **resume with changes**: say which (rebase needed, a review to answer, a file someone else changed, something it depends on changed, an outside system changed, a date passed, a rule that changed).
    - **superseded**: stop, and say by what, with the link or commit.
    - **ask**: say what only the user can settle, with a recommendation.
 5. **Report**, shortest first: what is superseded, what changed, what is unchanged, and what was not checked. Then stop and wait for the user before resuming any piece whose verdict is not "resume as planned".
@@ -69,12 +69,47 @@ Exit 0 means nothing moved, 1 means something did, 3 means it could not tell. "C
 - It does not resume the work. The user, or the session after the user answers, does that.
 - It does not rebase or resolve conflicts. "Resume with changes: rebase needed" is a finding.
 
-## Decisions for the owner
+## Decisions (the owner's, 2026-12-28)
 
-1. **Name.** `catch-up` is the working name. The owner called it a skill that "'reboots' a chat"; `reboot-ready` already uses that word for the machine. Recommendation: `catch-up`.
-2. **Should it also run by itself?** A `SessionStart` hook could notice a resumed session whose last message is older than a threshold and tell the session to run the skill. That makes it automatic and puts a hook in every session. Recommendation: ship the skill first, and add the hook as a second pull request once the skill has been used.
-3. **How long is a gap?** For the hook, and for the skill's own "nothing to do" exit. Recommendation: 24 hours, or any gap in which the base branch moved.
-4. **Scope of `related`.** Finding "someone else fixed it" by files touched will list unrelated pull requests in a busy repository. Recommendation: list them, ranked by overlap, capped at five, and let the session read them.
+1. **Name:** `catch-up`.
+2. **Automatic start:** the skill ships first. A `SessionStart` hook that starts it is a second pull request, after the skill has been used.
+3. **What counts as a gap:** 24 hours, or any gap in which the base branch moved. The threshold only decides whether the run may end early. It is not a claim that nothing changed: "in the real world, things other than git commits can effect reality (external systems changing and time merely passing can change circumstances and requirements)". So a run that goes past the threshold always does the two sections below, "The world outside git" and "Time itself", and an early exit says what it did not look at.
+4. **How wide the search goes:** not only "someone else fixed it". The question is whether someone "fixed it or changed it or changed something else that could change what is needed". See "What changed around the work" below.
+
+## What changed around the work
+
+`related` and the session's own reading look for three things, and the report keeps them apart:
+
+- **Fixed it:** a merged pull request or a commit on the base that closes the same issue, or after which the failing case no longer fails.
+- **Changed it:** someone else's commits to the files, functions, or pull request this work touches; a review or comment that redirects it; an issue that was edited, relabelled, reassigned, or closed as not planned.
+- **Changed something it depends on:** the things the work relies on and does not itself change. These are the callers and callees of the code it touches, a shared type or schema, a migration, a config or flag, a dependency's version in the lock file, a CI workflow, an API it calls, and a spec or plan it was built from. `related` lists pull requests merged since the gap that touch those, ranked by how directly they bear on the work, with the five most direct shown and the count of the rest stated.
+
+The dependencies of a piece of work are not all discoverable by a command. The script takes the files the work touches and the files those import or are imported by, where it can tell; the session adds what it knows the work relies on (a service, a credential, a setting), and says what it could not check.
+
+## The world outside git
+
+For each piece of work, list the external systems it relies on or changes, and read each one's present state where the session can:
+
+- a deployed service's version and health, and whether what is live still matches what the work assumed;
+- a database's schema or the rows the work was about;
+- a setting, a flag, a registration, or a schedule;
+- a credential or token (present, and not expired);
+- a third party's API, plan, or price, where the work depends on it;
+- a tracker, a chat thread, a shared document, or mail, through the connectors the session has.
+
+Each gets one line: read and unchanged, read and changed (how), or **not checked** (why). A system the session cannot read is never reported as unchanged.
+
+## Time itself
+
+The gap's length is evidence even if nothing was committed anywhere. With the exact gap from step 1, check what the passing of time alone can change:
+
+- a deadline, a launch date, or an event the work was for, which may now be past or near;
+- anything described as "tomorrow", "next week", or "in N days" in the conversation or the notes, converted to a date and compared with today;
+- a token, a certificate, a trial, a preview environment, or a signed link that expires;
+- a held approval, a lock, or a "wait until" that has lapsed or come due;
+- a scheduled job that has since run, or failed to;
+- a dependency or a platform version that has since been released or retired;
+- facts the session looked up before the gap (a price, a limit, a document's content), which are now that many days old and are marked stale until re-read.
 
 ## Assumptions to verify before building
 

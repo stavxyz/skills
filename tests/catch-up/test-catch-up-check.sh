@@ -3,8 +3,9 @@
 #
 # Usage: tests/catch-up/test-catch-up-check.sh
 # Exit 0 if every case passes. It works on transcripts and repositories it
-# writes itself under the system temp folder, reaches no network, and starts
-# no session. Scratch directories are left there.
+# writes itself under the system temp folder, reaches no network (the remote
+# it fetches from is a folder beside them), and starts no session. Scratch
+# directories are left there.
 
 set -uo pipefail
 # Under a git hook these would point this test's git commands at the caller's repository.
@@ -205,6 +206,188 @@ o="$(python3 "$C" nope 2>/dev/null)"; is "an unknown subcommand: exit" "$?" 3
 entry user "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$S/live.jsonl"
 o="$(python3 "$C" gap --transcript "$S/live.jsonl")"; is "without --now it measures to the real time: exit" "$?" 0
 has "without --now it measures to the real time" "$(verdict "$o")" "^VERDICT: away [0-9]+ seconds?, under the 24 hour threshold$"
+
+# --- base and rules: a remote, this session's checkout of it, and someone else's
+mkdir "$S/b"; R="$S/b/remote.git"; W="$S/b/work"; O="$S/b/other"
+commit() { # commit DIR DATE MESSAGE: everything in DIR, dated DATE, by WHO
+  git -C "$1" add -A && GIT_AUTHOR_DATE="$2" GIT_COMMITTER_DATE="$2" git -c user.name="${WHO:-t}" -c user.email=t@example.invalid -c commit.gpgsign=false -C "$1" commit -q -m "$3"; }
+git init -q --bare "$R"; git -C "$R" symbolic-ref HEAD refs/heads/main
+git init -q "$O"; git -C "$O" symbolic-ref HEAD refs/heads/main; git -C "$O" remote add origin "$R"
+mkdir -p "$O/src" "$O/.github/workflows" "$O/docs"
+printf 'one\n' > "$O/src/app.py"; printf 'two\n' > "$O/src/util.py"; printf 'odd\n' > "$O/src/"$'odd\tname \303\251.py'
+for n in 1 2 3 4 5 6 7; do printf 'f\n' > "$O/src/f$n.py"; done
+printf 'rules\n' > "$O/CLAUDE.md"; printf 'ci\n' > "$O/.github/workflows/ci.yml"; printf 'd\n' > "$O/docs/CLAUDE.md"
+commit "$O" 2026-12-01T10:00:00Z "start"; g -C "$O" push -q origin main
+g -C "$O" push -q origin main:refs/heads/release main:refs/heads/stable
+git clone -q "$R" "$W"; START="$(git -C "$W" rev-parse origin/main)"
+git -C "$W" checkout -q -b topic; printf 'one, mine\n' > "$W/src/app.py"; printf 'new\n' > "$W/src/mine.py"; printf 'odd, mine\n' > "$W/src/"$'odd\tname \303\251.py'
+for n in 1 2 3 4 5 6 7; do printf 'f, mine\n' > "$W/src/f$n.py"; done
+commit "$W" 2026-12-02T10:00:00Z "my work"
+base() { python3 "$C" base "$W" origin/main topic "$@"; }
+rules() { python3 "$C" rules "$W" origin/main "$@"; }
+
+o="$(base)"; is "base, nothing moved: exit" "$?" 0
+is "base, nothing moved: verdict" "$(verdict "$o")" "VERDICT: nothing reached origin/main since then, and no copy of topic on a remote is ahead of it"
+has "base says which remote it fetched" "$o" "^fetched	origin$"
+has "base prints the commit the base is at" "$o" "^base	origin/main	$START$"
+has "with no --since it starts where the branch left the base" "$o" "^since	$START	where topic left origin/main$"
+has "a branch level with the base is behind by nothing" "$o" "^behind	0	commit\(s\) on origin/main that topic lacks$"
+has "and ahead by its own commits" "$o" "^ahead	1	commit\(s\) on topic that origin/main lacks$"
+has "the files the branch changes are counted" "$o" "^files	10	file\(s\) topic changes$"
+has "a branch that was never pushed has no copy" "$o" "^note	topic has no copy on a remote that this checkout knows$"
+o="$(rules --since "$START")"; is "rules, nothing moved: exit" "$?" 0
+is "rules, nothing moved: verdict" "$(verdict "$o")" "VERDICT: the repository's instructions on origin/main are as they were"
+hasnt "rules, nothing moved: no file to read again" "$o" "^(reread|removed|rule|note)	"
+
+# Someone else lands a pull request that changes two of the branch's files, a direct commit that changes seven, and new rules.
+git -C "$O" checkout -q -b fix; printf 'one, theirs\n' > "$O/src/app.py"; printf 'odd, theirs\n' > "$O/src/"$'odd\tname \303\251.py'; printf 'r\n' > "$O/docs/readme.md"
+WHO="Someone Else" commit "$O" 2026-12-09T10:00:00Z "fix the app"
+git -C "$O" checkout -q main
+GIT_AUTHOR_DATE=2026-12-10T10:00:00Z GIT_COMMITTER_DATE=2026-12-10T10:00:00Z git -c user.name="Someone Else" -c user.email=t@example.invalid -c commit.gpgsign=false -C "$O" merge -q --no-ff -m "Merge pull request #7" fix
+MERGE="$(git -C "$O" rev-parse HEAD)"
+for n in 1 2 3 4 5 6 7; do printf 'f, theirs\n' > "$O/src/f$n.py"; done; printf 'two, theirs\n' > "$O/src/util.py"
+WHO="Someone Else" commit "$O" 2026-12-12T10:00:00Z "tidy"; MID="$(git -C "$O" rev-parse HEAD)"
+printf 'rules, changed\n' > "$O/CLAUDE.md"; printf 'ci, changed\n' > "$O/.github/workflows/ci.yml"; printf 'u\n' > "$O/docs/unrelated.md"
+WHO="Someone Else" commit "$O" 2026-12-14T10:00:00Z "new rules"; TIP="$(git -C "$O" rev-parse HEAD)"
+g -C "$O" push -q origin main
+is "before the command runs, this checkout has not seen the push" "$(git -C "$W" rev-parse origin/main)" "$START"
+o="$(base)"; is "base, the base moved: exit" "$?" 1
+is "base, the base moved: verdict" "$(verdict "$o")" "VERDICT: 4 commit(s) reached origin/main, and 2 of those on its first-parent line touch files topic changes"
+has "its fetch brought the base up to date" "$o" "^base	origin/main	$TIP$"
+has "behind counts every commit the branch lacks" "$o" "^behind	4	commit"
+has "moved counts them, and how many are on the first-parent line" "$o" "^moved	4	commit\(s\) reached origin/main since then, 3 of them on its first-parent line$"
+has "a merge is listed with what it brought in: date, author, subject, and the shared files, with a tab in a name made printable" "$o" "^touch	${MERGE:0:12}	2026-12-10T10:00:00Z	Someone Else	Merge pull request #7	src/app.py, src/odd\?name é.py$"
+has "a commit that changes more than five shared files names five and counts the rest" "$o" "^touch	${MID:0:12}	2026-12-12T10:00:00Z	Someone Else	tidy	src/f1.py, src/f2.py, src/f3.py, src/f4.py, src/f5.py, and 2 more$"
+is "a commit that changes none of the branch's files is not listed, and the newest is first" "$(grep '^touch' <<<"$o" | cut -f2 | tr '\n' ' ')" "${MID:0:12} ${MERGE:0:12} "
+touches="$(grep '^touch' <<<"$o")"
+
+# The user's git settings, and a subfolder given as the repository, change nothing.
+git -C "$W" config diff.relative true; git -C "$W" config diff.renames copies; git -C "$W" config color.ui always
+git -C "$W" config log.showSignature true; git -C "$W" config diff.ignoreSubmodules all; git -C "$W" config log.date relative
+o="$(python3 "$C" base "$W/src" origin/main topic)"; is "base from a subfolder, under odd settings: exit" "$?" 1
+is "base from a subfolder, under odd settings: the same commits and files" "$(grep '^touch' <<<"$o")" "$touches"
+has "base from a subfolder, under odd settings: the same count of files" "$o" "^files	10	"
+o="$(python3 "$C" rules "$W/src" origin/main --since "$START")"; is "rules from a subfolder, under odd settings: exit" "$?" 1
+has "rules from a subfolder, under odd settings: names are from the top" "$o" "^reread	CLAUDE.md$"
+for k in diff.relative diff.renames color.ui log.showSignature diff.ignoreSubmodules log.date; do git -C "$W" config --unset "$k"; done
+
+# --since as a commit and as a time
+o="$(base --since "$TIP")"; is "since the base's own tip: exit" "$?" 0
+is "since the base's own tip: nothing reached it, and the branch is still behind" "$(verdict "$o")" "VERDICT: nothing reached origin/main since then, and no copy of topic on a remote is ahead of it; topic is 4 commit(s) behind origin/main"
+has "since a commit: the since line says so" "$o" "^since	$TIP	the commit given$"
+hasnt "since the base's own tip: nothing touches" "$o" "^touch"
+o="$(base --since "$MID")"; is "since an earlier commit: exit" "$?" 1
+is "since an earlier commit: only what came after it" "$(verdict "$o")" "VERDICT: 1 commit(s) reached origin/main, and 0 of those on its first-parent line touch files topic changes"
+o="$(base --since 2026-12-11T00:00:00Z)"; is "since a time: exit" "$?" 1
+has "since a time: the commit the base's first-parent line was at" "$o" "^since	$MERGE	where its first-parent line stood at 2026-12-11T00:00:00Z, going by commit dates, which whoever commits sets$"
+is "since a time: what came after it" "$(verdict "$o")" "VERDICT: 2 commit(s) reached origin/main, and 1 of those on its first-parent line touch files topic changes"
+o="$(base --since 2026-12-10T10:00:00Z)"; has "a commit made at the time given was there by then" "$o" "^since	$MERGE	"
+o="$(base --since 2026-12-10T09:59:59Z)"; has "one made a second later was not" "$o" "^since	$START	"
+o="$(base --since 2026-12-10T11:59:59+02:00)"; has "a time in another zone is the same moment" "$o" "^since	$START	"
+o="$(base --since 2026-11-01)"; is "since a date before the first commit: exit" "$?" 1
+has "since a date before the first commit: all of the base counts" "$o" "^since	the beginning	no commit on its first-parent line is as old as 2026-11-01T00:00:00Z, so all of it counts$"
+has "since a date before the first commit: every commit is counted" "$o" "^moved	5	commit\(s\) reached origin/main since then, 4 of them"
+for bad in "--since nonsense" "--since" "--since $TIP --since $TIP" "--fetch-timeout 0" "--fetch-timeout soon" "--frob 1"; do
+  # shellcheck disable=SC2086  # the words of one case are separate arguments
+  o="$(base $bad 2>/dev/null)"; is "base $bad: exit" "$?" 3; has "base $bad: a usage error" "$(verdict "$o")" "^VERDICT: error \(usage: "
+done
+o="$(python3 "$C" base "$W" origin/main 2>/dev/null)"; is "base with no branch named: exit" "$?" 3
+o="$(python3 "$C" base "$W" origin/main nope 2>/dev/null)"; is "base with a branch that does not exist: exit" "$?" 3; has "base with a branch that does not exist: says so" "$(verdict "$o")" "has no local branch nope"
+o="$(python3 "$C" base "$S/not-a-repo" origin/main topic 2>/dev/null)"; is "base on a folder that is no repository: exit" "$?" 3; has "base on a folder that is no repository: says so" "$(verdict "$o")" "^VERDICT: error \(cannot read .*not-a-repo as a git repository"
+o="$(python3 "$C" base "$W" main topic 2>/dev/null)"; is "a base that is not a remote's branch: exit" "$?" 3; has "a base that is not a remote's branch: says so" "$(verdict "$o")" "main is on no remote of this repository"
+o="$(python3 "$C" base "$W" origin/never topic 2>/dev/null)"; is "a base the remote never had: exit" "$?" 3; has "a base the remote never had: says so" "$(verdict "$o")" "^VERDICT: error \(origin has no branch never\)$"
+git -C "$W" branch alone "$(g -C "$W" commit-tree -m alone "$(git -C "$W" mktree </dev/null)")"
+o="$(python3 "$C" base "$W" origin/main alone 2>/dev/null)"; is "a branch that shares no history with the base: exit" "$?" 3; has "a branch that shares no history with the base: says so" "$(verdict "$o")" "alone and origin/main share no history"
+
+# rules: what changed, since a commit and since a time
+o="$(rules --since "$START")"; is "rules, new rules landed: exit" "$?" 1
+is "rules, new rules landed: verdict" "$(verdict "$o")" "VERDICT: 2 file(s) of the repository's instructions differ on origin/main"
+has "the commit that changed them, with its date, author, subject, and the files" "$o" "^rule	${TIP:0:12}	2026-12-14T10:00:00Z	Someone Else	new rules	.github/workflows/ci.yml, CLAUDE.md$"
+is "each file to read again, and no other file of that commit" "$(grep -E '^(reread|removed)' <<<"$o" | tr '\n\t' ' :')" "reread:.github/workflows/ci.yml reread:CLAUDE.md "
+o="$(rules --since "$TIP")"; is "rules since the tip: exit" "$?" 0
+o="$(rules --since 2026-12-13T00:00:00Z)"; is "rules since a time before the change: exit" "$?" 1
+o="$(rules --since 2026-12-15T00:00:00Z)"; is "rules since a time after the change: exit" "$?" 0
+o="$(rules --since 2026-11-01)"; is "rules since before the first commit: exit" "$?" 1
+is "rules since before the first commit: every instruction file there is" "$(verdict "$o")" "VERDICT: 3 file(s) of the repository's instructions differ on origin/main"
+o="$(rules 2>/dev/null)"; is "rules with no --since: exit" "$?" 3; has "rules with no --since: a usage error" "$(verdict "$o")" "^VERDICT: error \(usage: rules "
+printf 'a\n' > "$O/docs/AGENTS.md"; mkdir -p "$O/deep/er" "$O/.claude"; printf 'c\n' > "$O/deep/er/CONTRIBUTING.md"; printf '{}\n' > "$O/.claude/settings.json"
+printf 'not one\n' > "$O/src/CLAUDE.md.txt"; printf 'nor this\n' > "$O/src/MYCLAUDE.md"; git -C "$O" rm -q docs/CLAUDE.md
+WHO="Someone Else" commit "$O" 2026-12-16T10:00:00Z "more rules"; g -C "$O" push -q origin main; MORE="$(git -C "$O" rev-parse HEAD)"
+o="$(rules --since "$TIP")"; is "rules, files added and one removed: exit" "$?" 1
+is "rules: files of those names at any depth, everything under .claude and .github, and the removed one" "$(grep -E '^(reread|removed)' <<<"$o" | tr '\n\t' ' :')" "reread:.claude/settings.json reread:deep/er/CONTRIBUTING.md reread:docs/AGENTS.md removed:docs/CLAUDE.md "
+printf 'rules, changed again\n' > "$O/CLAUDE.md"; WHO="Someone Else" commit "$O" 2026-12-17T10:00:00Z "try a rule"
+printf 'rules, changed\n' > "$O/CLAUDE.md"; WHO="Someone Else" commit "$O" 2026-12-18T10:00:00Z "take it back"; g -C "$O" push -q origin main
+o="$(rules --since "$MORE")"; is "rules changed and changed back: exit" "$?" 0
+has "rules changed and changed back: the commits are listed" "$o" "^rule	[0-9a-f]{12}	2026-12-17T10:00:00Z	Someone Else	try a rule	CLAUDE.md$"
+has "rules changed and changed back: a note says so" "$o" "^note	2 commit\(s\) changed the repository's instructions and left them as they were$"
+is "rules changed and changed back: verdict" "$(verdict "$o")" "VERDICT: the repository's instructions on origin/main are as they were"
+NOWTIP="$(git -C "$O" rev-parse HEAD)"
+
+# Someone else pushes to the branch itself
+g -C "$W" push -q origin topic
+o="$(base --since "$NOWTIP")"; is "the branch's copy on the remote is level: exit" "$?" 0
+has "the branch's copy on the remote is level: the line says so" "$o" "^pushed	origin/topic	0	commit\(s\) there that topic lacks$"
+hasnt "a branch with a copy gets no note that it has none" "$o" "has no copy"
+git -C "$O" fetch -q origin; git -C "$O" checkout -q -b topic origin/topic; printf 'theirs\n' > "$O/src/mine.py"
+WHO="Someone Else" commit "$O" 2026-12-19T10:00:00Z "a push to your branch"; g -C "$O" push -q origin topic; git -C "$O" checkout -q main
+o="$(base --since "$NOWTIP")"; is "someone pushed to the branch: exit" "$?" 1
+is "someone pushed to the branch: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/topic that topic lacks"
+has "someone pushed to the branch: the newest commit there" "$o" "^pushed	origin/topic	1	commit\(s\) there that topic lacks	newest	[0-9a-f]{12}	2026-12-19T10:00:00Z	Someone Else	a push to your branch$"
+o="$(base)"; is "the base moved and someone pushed: verdict names both" "$(verdict "$o" | grep -c 'reached origin/main.*; 1 commit(s) on origin/topic that topic lacks$')" 1
+# An upstream of another name is a copy too, and the base is never one.
+g -C "$W" push -q origin topic:refs/heads/elsewhere; git -C "$W" branch -q --set-upstream-to=origin/elsewhere topic
+o="$(base --since "$NOWTIP")"; has "the branch's upstream is a copy, whatever its name" "$o" "^pushed	origin/elsewhere	0	"
+git -C "$W" branch -q --set-upstream-to=origin/main topic
+o="$(base --since "$NOWTIP")"; hasnt "a branch that tracks the base does not have the base as its copy" "$o" "^pushed	origin/main"
+git -C "$W" branch -q --set-upstream-to=origin/elsewhere topic
+# The copies are deleted on the remote.
+g -C "$O" push -q origin :topic :elsewhere
+o="$(base --since "$NOWTIP")"; is "the branch's copies were deleted on the remote: exit" "$?" 1
+is "the branch's copies were deleted on the remote: verdict" "$(verdict "$o")" "VERDICT: origin/elsewhere is gone from its remote; origin/topic is gone from its remote"
+has "the branch's copies were deleted on the remote: a note each" "$o" "^note	origin/topic is gone from its remote: the branch was deleted there, as a merged pull request's often is$"
+o="$(base --since "$NOWTIP")"; is "a later run still knows the upstream is gone: exit" "$?" 1
+is "a later run still knows the upstream is gone, and no longer the other copy" "$(verdict "$o")" "VERDICT: origin/elsewhere is gone from its remote"
+git -C "$W" branch -q --unset-upstream topic
+
+# The base itself is deleted on the remote, for each subcommand. (One fetch drops every deleted branch, so one at a time.)
+g -C "$O" push -q origin :release
+o="$(python3 "$C" base "$W" origin/release topic)"; is "base, the base was deleted on the remote: exit" "$?" 1
+is "base, the base was deleted on the remote: verdict" "$(verdict "$o")" "VERDICT: origin/release is gone from its remote"
+has "base, the base was deleted on the remote: a note" "$o" "^note	origin/release is gone from its remote: the branch was deleted or renamed there$"
+g -C "$O" push -q origin :stable
+o="$(python3 "$C" rules "$W" origin/stable --since "$START")"; is "rules, the base was deleted on the remote: exit" "$?" 1
+is "rules, the base was deleted on the remote: verdict" "$(verdict "$o")" "VERDICT: origin/stable is gone from its remote"
+
+# More commits touch the branch's files than are shown.
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22; do printf '%s\n' "$n" > "$O/src/f1.py"; WHO="Someone Else" commit "$O" "2026-12-20T10:00:$((n + 10))Z" "edit $n"; done
+g -C "$O" push -q origin main
+o="$(base)"; is "24 commits touch the branch's files: 20 are listed, and a line counts the rest" "$(grep -cE '^touch	[0-9a-f]{12}	' <<<"$o") $(grep -c '^touch	4 older commit(s) that touch its files are not listed$' <<<"$o")" "20 1"
+has "the newest is listed first" "$(grep -m1 '^touch' <<<"$o")" "	edit 22	src/f1.py$"
+has "the verdict counts all of them" "$(verdict "$o")" "and 24 of those on its first-parent line touch files topic changes"
+
+# The base is rewritten: the commit the session knew is no longer on it.
+git -C "$O" reset -q --hard "$MID"; printf 'another history\n' > "$O/docs/other.md"; WHO="Someone Else" commit "$O" 2026-12-21T10:00:00Z "rewritten"; g -C "$O" push -q --force origin main
+o="$(base --since "$NOWTIP")"; is "the base was rewritten: exit" "$?" 1
+has "the base was rewritten: a note names the commit that is gone from it" "$o" "^note	${NOWTIP:0:12} is not on origin/main: origin/main was rewritten since, or that commit was never on it$"
+is "the base was rewritten: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) reached origin/main, and 0 of those on its first-parent line touch files topic changes; origin/main does not hold the commit given"
+o="$(rules --since "$NOWTIP")"; is "rules after a rewrite compares the two trees: exit" "$?" 1
+has "rules after a rewrite: the note" "$o" "^note	${NOWTIP:0:12} is not on origin/main"
+has "rules after a rewrite: what differs between them" "$o" "^removed	docs/AGENTS.md$"
+
+# A fetch that fails, or never ends, is "could not tell"
+git clone -q "$R" "$S/cut"; git -C "$S/cut" checkout -q -b topic; git -C "$S/cut" remote set-url origin "$S/nowhere.git"
+o="$(python3 "$C" base "$S/cut" origin/main topic 2>/dev/null)"; is "base, the fetch fails: exit" "$?" 3
+has "base, the fetch fails: it says the copy may be stale" "$(verdict "$o")" "^VERDICT: error \(git fetch origin failed, so what this checkout knows of origin may be stale: "
+o="$(python3 "$C" rules "$S/cut" origin/main --since 2026-12-01 2>/dev/null)"; is "rules, the fetch fails: exit" "$?" 3
+REAL="$(command -v git)"; mkdir -p "$S/slow" "$S/slower"
+printf '#!/bin/sh\ncase " $* " in *" fetch "*) exec sleep 30 ;; esac\nexec "%s" "$@"\n' "$REAL" > "$S/slow/git"
+printf '#!/bin/sh\ncase " $* " in *" fetch "*) sleep 9 & wait ;; esac\nexec "%s" "$@"\n' "$REAL" > "$S/slower/git"
+chmod +x "$S/slow/git" "$S/slower/git"
+o="$(PATH="$S/slow:$PATH" python3 "$C" base "$W" origin/main topic --fetch-timeout 1 2>/dev/null)"; is "base, the fetch never ends: exit" "$?" 3
+has "base, the fetch never ends: it says so" "$(verdict "$o")" "^VERDICT: error \(git fetch origin did not finish in 1 seconds, so what this checkout knows of origin may be stale "
+o="$(PATH="$S/slower:$PATH" python3 "$C" rules "$W" origin/main --since "$MID" --fetch-timeout 1 2>/dev/null)"; is "rules, the fetch never ends and its helper keeps the pipe open: exit" "$?" 3
+has "rules, the fetch never ends and its helper keeps the pipe open: it says so" "$(verdict "$o")" "did not finish in 1 seconds"
+o="$(python3 "$C" 2>&1)"; has "the usage text names base" "$o" "catch-up-check.py base REPO BASE BRANCH"; has "the usage text names rules" "$o" "catch-up-check.py rules REPO BASE --since"
 
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

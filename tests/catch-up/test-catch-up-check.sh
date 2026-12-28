@@ -13,6 +13,8 @@ set -uo pipefail
 # shellcheck disable=SC2046  # the names are git's own, one word each
 unset $(git rev-parse --local-env-vars 2>/dev/null) GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 unset CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR   # the session running this test has its own
+# The settings of whoever runs this would decide some answers: push.default, for one, changes what git says of a push.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 C="$ROOT/skills/catch-up/catch-up-check.py"
 pass=0; fail=0
@@ -147,7 +149,7 @@ o="$(gap --transcript "$S/changed.jsonl" --notes "$S/ledger.md" --threshold 48)"
 : > "$S/empty.jsonl"
 o="$(gap --transcript "$S/empty.jsonl" --notes "$S/notes.md" --now 2026-12-01T00:00:00Z 2>/dev/null)"; is "the only clue is later than now: exit" "$?" 3
 is "the only clue is later than now: verdict" "$(verdict "$o")" "VERDICT: error (no clue gave a time: pass --transcript, a --repo with a --branch, or --notes)"
-o="$(gap --transcript "$t" --notes "$S/notes.md" --now 2026-12-01T00:00:00Z)"
+o="$(gap --transcript "$t" --notes "$S/notes.md" --now 2026-12-01T00:00:00Z 2>/dev/null)"
 has "a transcript whose every entry is later than now gives no time, and the clue says why" "$o" "^clue	transcript	$t	0 entries with a time, 0 without, 5 later than now and left out; every entry with a time is later than now, so the transcript gives none; file modified "
 
 # --- gap: which transcript is this session's
@@ -221,9 +223,11 @@ refuses "a threshold that is not a finite number" "usage: --threshold takes a nu
 refuses "--after without a zone" "usage: --after takes a time with a zone" --transcript "$t" --after 2026-12-06T21:14:00
 refuses "--after that is not before now" "usage: --after is not before now" --transcript "$t" --after 2026-12-28T07:10:00Z
 o="$(python3 "$C" gap --transcript "$t" --now yesterday 2>/dev/null)"; is "--now that is not a time: exit" "$?" 3
+is "--now that is not a time: verdict" "$(verdict "$o")" "VERDICT: error (usage: --now takes a time with a zone, like 2026-12-06T21:14:00Z, or a date, not yesterday)"
 o="$(python3 "$C" 2>&1)"; is "no subcommand: exit" "$?" 3; has "no subcommand: the usage text" "$o" "catch-up-check.py gap "
 is "no subcommand: verdict" "$(verdict "$o")" "VERDICT: error (usage)"
 o="$(python3 "$C" nope 2>/dev/null)"; is "an unknown subcommand: exit" "$?" 3
+is "an unknown subcommand: verdict" "$(verdict "$o")" "VERDICT: error (usage)"
 
 # --- gap: the real clock
 entry user "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$S/live.jsonl"
@@ -530,17 +534,30 @@ git init -q "$O3"; git -C "$O3" symbolic-ref HEAD refs/heads/main; git -C "$O3" 
 mkdir -p "$O3/src"; printf 'one\n' > "$O3/src/app.py"; printf 'rules\n' > "$O3/CLAUDE.md"
 commit "$O3" 2026-12-01T10:00:00Z "start"; g -C "$O3" push -q origin main
 mine3() { git clone -q "$R3" "$1"; git -C "$1" checkout -q -b topic; printf 'one, mine\n' > "$1/src/app.py"; commit "$1" 2026-12-02T10:00:00Z "my work"; }
-mine3 "$S/d/name"; mine3 "$S/d/id"; HAD3="$(git -C "$S/d/name" rev-parse origin/main)"
+mine3 "$S/d/name"; mine3 "$S/d/id"; mine3 "$S/d/twice"; HAD3="$(git -C "$S/d/name" rev-parse origin/main)"
+git -C "$S/d/twice" checkout -q -b second origin/main; printf 'two\n' > "$S/d/twice/second.txt"; commit "$S/d/twice" 2026-12-02T11:00:00Z "a second piece"; git -C "$S/d/twice" checkout -q topic
 printf 'one, theirs\n' > "$O3/src/app.py"; printf 'rules, changed\n' > "$O3/CLAUDE.md"; WHO="Someone Else" commit "$O3" 2026-12-05T10:00:00Z "during the gap"
 g -C "$O3" push -q origin main; NEW3="$(git -C "$O3" rev-parse HEAD)"
-# --since given as a name that the fetch moves means what this checkout had, and not what the fetch has just brought
-o="$(python3 "$C" rules "$S/d/name" origin/main --since origin/main)"; is "rules since a name the fetch moves: exit" "$?" 1
-has "rules since a name the fetch moves: the name is read before the fetch, and the line says so" "$o" "^since	$HAD3	the commit given: origin/main, as it was before this fetch$"
-has "rules since a name the fetch moves: the changed rule is to be read again" "$o" "^reread	CLAUDE.md$"
-git -C "$S/d/name" update-ref refs/remotes/origin/main "$HAD3"
-o="$(python3 "$C" base "$S/d/name" origin/main topic --since origin/main)"; is "base since a name the fetch moves: exit" "$?" 1
-has "base since a name the fetch moves: counted from what this checkout had" "$o" "^since	$HAD3	the commit given: origin/main, as it was before this fetch$"
-is "base since a name the fetch moves: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) reached origin/main since then; 1 commit(s) that topic lacks touch files it changes"
+# --since by the name of a remote's branch is refused. Every fetch moves that name, this command's own included, so
+# on the second run in a checkout it would name what the first run brought, and that run would say nothing moved.
+for name in origin/main origin 'origin/main~0' refs/remotes/origin/main; do
+  o="$(python3 "$C" rules "$S/d/name" origin/main --since "$name" 2>/dev/null)"; is "rules since $name, a remote's branch: exit" "$?" 3
+  is "rules since $name, a remote's branch: a usage error that says why" "$(verdict "$o")" "VERDICT: error (usage: --since $name names a remote's branch, which every fetch moves, this command's own included: after one run it is what that run brought, and nothing has moved since that. Give the commit's id, or a time)"
+done
+git -C "$S/d/twice" branch -q --set-upstream-to=origin/main second
+o="$(python3 "$C" base "$S/d/twice" origin/main topic --since 'second@{upstream}' 2>/dev/null)"; is "base since a branch's upstream, which is a remote's branch: exit" "$?" 3
+has "base since a branch's upstream: a usage error" "$(verdict "$o")" "^VERDICT: error \(usage: --since second@\{upstream\} names a remote's branch"
+git -C "$S/d/twice" branch -q --unset-upstream second
+is "a --since that is refused fetches nothing" "$(git -C "$S/d/name" rev-parse origin/main) $(git -C "$S/d/twice" rev-parse origin/main)" "$HAD3 $HAD3"
+# Two pieces of work in one checkout, and rules after them: each run counts from the id, whatever the runs before it fetched.
+o="$(python3 "$C" base "$S/d/twice" origin/main topic --since "$HAD3")"; is "base since an id, the first run in a checkout: exit" "$?" 1
+is "base since an id, the first run in a checkout: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) reached origin/main since then; 1 commit(s) that topic lacks touch files it changes"
+o="$(python3 "$C" base "$S/d/twice" origin/main second --since "$HAD3")"; is "base since an id, a second run for another branch of the checkout: exit" "$?" 1
+has "base since an id, a second run: it counts what the first run's fetch brought" "$o" "^moved	1	"
+o="$(python3 "$C" rules "$S/d/twice" origin/main --since "$HAD3")"; is "rules since an id, after two runs of base: exit" "$?" 1
+has "rules since an id, after two runs of base: the changed rule is to be read again" "$o" "^reread	CLAUDE.md$"
+o="$(python3 "$C" base "$S/d/twice" origin/main second --since origin/main 2>/dev/null)"; is "base since the name, on a later run in the checkout: refused, and never nothing moved" "$?" 3
+o="$(python3 "$C" base "$S/d/twice" origin/main second --since HEAD)"; has "base since a name no fetch moves: the commit it names, and the name" "$o" "^since	[0-9a-f]{40}	the commit given: HEAD$"
 # A commit's id that this checkout does not have yet is the same commit once the fetch has brought it.
 is "before the command runs, this checkout does not have the commit" "$(git -C "$S/d/id" cat-file -e "$NEW3" 2>/dev/null && echo has || echo lacks)" lacks
 o="$(python3 "$C" rules "$S/d/id" origin/main --since "$NEW3")"; is "rules since an id that the fetch brings: exit" "$?" 0
@@ -553,7 +570,7 @@ o="$(python3 "$C" rules "$S/d/name" origin/main --since "$HAD3" "$S/d/name/src")
 o="$(python3 "$C" rules "$S/d/name" origin/main --since "$HAD3" .)"
 is "rules: the top of the repository as a PATH is all of it" "$(grep -E '^(reread|removed)' <<<"$o" | tr '\n\t' ' :')" "reread:CLAUDE.md reread:src/app.py "
 o="$(python3 "$C" rules "$S/d/name" origin/main --since "$HAD3" Src/app.py)"; is "rules, a PATH in the wrong case and a rule that changed: exit" "$?" 1
-has "rules, a PATH in the wrong case: a note says it is in neither commit" "$o" "^note	Src/app.py is in neither commit, so nothing could be compared for it: check how it is written \(from the top of the repository, in its own case\)$"
+has "rules, a PATH in the wrong case: a note says it is in neither commit, and what that can mean" "$o" "^note	Src/app.py is in neither commit, so nothing could be compared for it: it is written wrong \(a PATH is named from the top of the repository, in its own case\), or the base never held it \(a file the branch itself adds, or one that is not committed\)$"
 for wrong in Src/app.py 'src/*.py' src/app.py:1 nowhere; do
   o="$(python3 "$C" rules "$S/d/name" origin/main --since "$NEW3" "$wrong" 2>/dev/null)"; is "rules, nothing differs and the PATH $wrong is in neither commit: exit" "$?" 3
   is "rules, nothing differs and the PATH $wrong is in neither commit: it could not tell" "$(verdict "$o")" "VERDICT: error (no instruction file that was read differs on origin/main, and 1 path(s) given are in neither commit: $wrong)"
@@ -599,16 +616,32 @@ has "an upstream that is gone from its remote: a note" "$o" "^note	solo's upstre
 is "an upstream that is gone from its remote: verdict" "$(verdict "$o")" "VERDICT: solo's upstream is gone from its remote"
 git -C "$S/d/single" config branch.solo.merge solo
 o="$(solo 2>/dev/null)"; is "an upstream setting that is no ref's full name: exit" "$?" 3
-is "an upstream setting that is no ref's full name: says so" "$(verdict "$o")" "VERDICT: error (the upstream this checkout has set for the branch, solo, is not a ref's full name)"
+is "an upstream setting that is no ref's full name: says so" "$(verdict "$o")" "VERDICT: error (nothing was found to have moved, and solo's upstream, solo at the address solo has as its remote, could not be read (the upstream this checkout has set for the branch, solo, is not a ref's full name))"
 git -C "$S/d/single" config branch.solo.remote origin; git -C "$S/d/single" config branch.solo.merge refs/heads/solo; g -C "$S/d/single" push -q origin solo
 o="$(solo)"; is "an upstream of the branch's own name on the base's remote is fetched by name, and compared once" "$(grep '^pushed' <<<"$o" | cut -f1,2,3 | tr '\t\n' ' |')" "pushed origin/solo 0|"
-# A branch pushed to another address than its remote is fetched from: that it is absent where the fetch looks is no deletion.
+# A branch pushed to another address than its remote is fetched from: absent where the fetch looks, it is looked for
+# where the push went, and it is gone only when both places lack it.
 git init -q --bare "$S/d/pushed.git"; mine3 "$S/d/two"; git -C "$S/d/two" config remote.origin.pushurl "$S/d/pushed.git"; g -C "$S/d/two" push -q origin topic
 git -C "$S/d/two" rev-parse --verify --quiet refs/remotes/origin/topic >/dev/null; is "after a push to another address, this checkout records the branch as the remote's" "$?" 0
-o="$(python3 "$C" base "$S/d/two" origin/main topic 2>/dev/null)"; is "a copy that is where this checkout pushes and not where it fetches: it cannot tell" "$?" 3
-has "a copy that is where this checkout pushes: a note says so" "$o" "^note	origin/topic is not at the address this checkout fetches from, and it pushes to another one, which is not read$"
+two() { python3 "$C" base "$S/d/two" origin/main topic; }
+o="$(two)"; is "a copy that is where this checkout pushes and not where it fetches, level with the branch: exit" "$?" 0
+has "a copy that is where this checkout pushes: it is read there" "$o" "^pushed	origin/topic at the address this checkout pushes to	0	commit\(s\) there that topic lacks$"
 hasnt "a copy that is where this checkout pushes: nothing calls it deleted" "$o" "deleted"
-is "a copy that is where this checkout pushes: verdict" "$(verdict "$o")" "VERDICT: error (nothing was found to have moved, and origin/topic is at an address this checkout pushes to and does not fetch from, which was not read)"
+is "a copy that is where this checkout pushes: the address, which may hold a password, is not printed" "$(grep -cF "$S/d/pushed.git" <<<"$o")" 0
+git clone -q "$S/d/pushed.git" "$S/d/pusher" 2>/dev/null; git -C "$S/d/pusher" checkout -q topic; printf 'p\n' > "$S/d/pusher/p.txt"
+WHO="Someone Else" commit "$S/d/pusher" 2026-12-09T10:00:00Z "a push to where you push"; g -C "$S/d/pusher" push -q origin topic
+o="$(two)"; is "someone pushed to the address this checkout pushes to: exit" "$?" 1
+is "someone pushed to the address this checkout pushes to: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/topic at the address this checkout pushes to that topic lacks"
+is "the ref the copy was fetched into is gone again" "$(git -C "$S/d/two" for-each-ref refs/catch-up-check | wc -l | tr -d ' ')" 0
+g -C "$S/d/pusher" push -q origin :topic
+o="$(two)"; is "a copy that neither address has: exit" "$?" 1
+is "a copy that neither address has: it is gone" "$(verdict "$o")" "VERDICT: origin/topic is gone from its remote"
+git -C "$S/d/two" config remote.origin.pushurl "$S/d/no-such.git"
+o="$(two 2>/dev/null)"; is "a copy missing where this checkout fetches, and an address it pushes to that cannot be read: it cannot tell" "$?" 3
+has "an address it pushes to that cannot be read: a note says so" "$o" "^note	origin/topic is not at the address this checkout fetches from, and the address it pushes to could not be read \(git fetch of refs/heads/topic from that address failed, "
+hasnt "an address it pushes to that cannot be read: nothing calls it deleted" "$o" "deleted|is gone"
+is "an address it pushes to that cannot be read: the address is not printed" "$(grep -cF "$S/d/no-such.git" <<<"$o")" 0
+has "an address it pushes to that cannot be read: verdict" "$(verdict "$o")" "^VERDICT: error \(nothing was found to have moved, and origin/topic is not at the address this checkout fetches from, and the address it pushes to could not be read "
 # A copy of the branch on another remote: one this checkout knows, and one it has no record of and is set to push to.
 git init -q --bare "$S/d/fork.git"; mine3 "$S/d/tri"; git -C "$S/d/tri" remote add fork "$S/d/fork.git"; g -C "$S/d/tri" push -q fork topic
 git clone -q "$S/d/fork.git" "$S/d/forker" 2>/dev/null; git -C "$S/d/forker" checkout -q topic; printf 'f\n' > "$S/d/forker/f.txt"
@@ -620,7 +653,29 @@ has "each remote is fetched for its own branches" "$o" "^fetched	fork	topic$"
 git -C "$S/d/tri" update-ref -d refs/remotes/fork/topic
 o="$(tri)"; hasnt "with no record of the copy and no push setting, the other remote is not asked" "$o" "^(fetched|pushed)	fork"
 git -C "$S/d/tri" config branch.topic.pushRemote fork
+is "with push.default not set, git names no place a push of the branch goes to" "$(git -C "$S/d/tri" for-each-ref --format='%(push)' refs/heads/topic)" ""
 o="$(tri)"; has "a copy where the branch is set to be pushed is fetched and compared, with no record of it here" "$o" "^pushed	fork/topic	1	commit\(s\) there that topic lacks	newest	"
+git -C "$S/d/tri" update-ref -d refs/remotes/fork/topic; git -C "$S/d/tri" config push.default current
+is "with push.default current, git names the place itself" "$(git -C "$S/d/tri" for-each-ref --format='%(push)' refs/heads/topic)" "refs/remotes/fork/topic"
+o="$(tri)"; has "the same when push.default is current" "$o" "^pushed	fork/topic	1	commit\(s\) there that topic lacks	newest	"
+git -C "$S/d/tri" config --unset push.default
+git -C "$S/d/tri" update-ref -d refs/remotes/fork/topic; git -C "$S/d/tri" config --unset branch.topic.pushRemote; git -C "$S/d/tri" config remote.pushDefault fork
+o="$(tri)"; is "someone pushed to the remote every push goes to by default: exit" "$?" 1
+has "a copy on the remote every push goes to by default is fetched and compared, with no record of it here" "$o" "^pushed	fork/topic	1	commit\(s\) there that topic lacks	newest	"
+git -C "$S/d/tri" update-ref -d refs/remotes/fork/topic; git -C "$S/d/tri" config push.default nothing; git -C "$S/d/tri" remote set-branches fork main
+o="$(tri)"; has "the same when push.default is nothing and the remote is set to fetch another branch only" "$o" "^pushed	fork/topic	1	commit\(s\) there that topic lacks	newest	"
+git -C "$S/d/tri" update-ref -d refs/remotes/fork/topic; git -C "$S/d/tri" config --unset push.default; git -C "$S/d/tri" config --unset remote.pushDefault
+git -C "$S/d/tri" config branch.topic.pushRemote "$S/d/fork.git"
+o="$(tri)"; is "someone pushed to an address the branch is set to be pushed to: exit" "$?" 1
+has "a copy at an address the branch is set to be pushed to is fetched and compared" "$o" "^pushed	refs/heads/topic at the address topic is set to be pushed to	1	commit\(s\) there that topic lacks	newest	"
+is "a copy at an address the branch is set to be pushed to: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on the address topic is set to be pushed to that topic lacks"
+is "a copy at an address: the address, which may hold a password, is not printed" "$(grep -cF "$S/d/fork.git" <<<"$o")" 0
+is "a copy at an address: it is fetched into no ref that stays" "$(git -C "$S/d/tri" for-each-ref refs/catch-up-check refs/remotes/fork/topic | wc -l | tr -d ' ')" 0
+git -C "$S/d/tri" config branch.topic.pushRemote "$S/d/no-such.git"
+o="$(tri 2>/dev/null)"; is "an address the branch is set to be pushed to that cannot be read, and nothing else moved: it cannot tell" "$?" 3
+has "an address the branch is set to be pushed to that cannot be read: a note" "$o" "^note	refs/heads/topic at the address topic is set to be pushed to could not be read \(git fetch of refs/heads/topic from that address failed, "
+is "an address the branch is set to be pushed to that cannot be read: the address is not printed" "$(grep -cF "$S/d/no-such.git" <<<"$o")" 0
+git -C "$S/d/tri" config --unset branch.topic.pushRemote
 # A file in a new folder, not committed, that a commit on the base also adds
 mkdir "$S/d/extra/fresh" "$O3/fresh"; printf 'mine\n' > "$S/d/extra/fresh/n.txt"; printf 'theirs\n' > "$O3/fresh/n.txt"
 WHO="Someone Else" commit "$O3" 2026-12-08T10:00:00Z "adds the same new file"; g -C "$O3" push -q origin main
@@ -632,6 +687,125 @@ o="$(python3 "$C" rules "$S/d/id" origin/main --since "$NEW3")"; is "rules, the 
 has "rules, the base was rewritten: a note says what this checkout had of it" "$o" "^note	origin/main was rewritten: this checkout had it at ${NEW3:0:12}, which it no longer holds$"
 o="$(python3 "$C" 2>&1)"; has "the usage text names base" "$o" "catch-up-check.py base REPO BASE BRANCH"; has "the usage text names rules" "$o" "catch-up-check.py rules REPO BASE --since"
 has "the usage text names pr" "$o" "catch-up-check.py pr OWNER/REPO NUMBER --since TIME"; has "the usage text names related" "$o" "catch-up-check.py related OWNER/REPO NUMBER --since TIME \[PATH\.\.\.\]"
+o="$(tr -s ' \n' ' ' <<<"$o")"
+has "the usage text lists the place a push goes to among what base fetches" "$o" "a branch named like BRANCH on the remote its pushes are set to go to \(branch\.BRANCH\.pushRemote, or else remote\.pushDefault, whatever push\.default is\)"
+has "the usage text says that a remote's branch is refused as the starting point, and why" "$o" "A remote's branch \(origin/main\) is refused as the starting point: every fetch moves that name"
+
+# --- rules: a PATH that is a link, one under a linked folder, a submodule, one the base removed, and one that only this checkout holds
+mkdir "$S/l"; LR="$S/l/remote.git"; LO="$S/l/other"; LW="$S/l/work"
+git init -q --bare "$LR"; git -C "$LR" symbolic-ref HEAD refs/heads/main
+git init -q "$LO"; git -C "$LO" symbolic-ref HEAD refs/heads/main; git -C "$LO" remote add origin "$LR"
+mkdir "$LO/docs" "$LO/shared"; printf 'v1\n' > "$LO/docs/v1.md"; printf 'v2\n' > "$LO/docs/v2.md"; printf 'old\n' > "$LO/docs/OLD.md"
+ln -s docs/v1.md "$LO/RULES.md"; ln -s docs "$LO/linked"
+git -C "$LO" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,shared
+commit "$LO" 2026-12-01T10:00:00Z "start"; g -C "$LO" push -q origin main; L1="$(git -C "$LO" rev-parse HEAD)"
+is "the remote holds a submodule, a link to a file, and a link to a folder" "$(git -C "$LO" ls-tree HEAD shared RULES.md linked | cut -c1-6 | tr '\n' ' ')" "120000 120000 160000 "
+git clone -q "$LR" "$LW"; git -C "$LW" checkout -q -b topic; printf 'run\n' > "$LW/docs/RUNBOOK.md"; commit "$LW" 2026-12-02T10:00:00Z "my work"
+printf 'local\n' > "$LW/CLAUDE.local.md"
+ln -sfn docs/v2.md "$LO/RULES.md"; git -C "$LO" rm -q docs/OLD.md; WHO="Someone Else" commit "$LO" 2026-12-05T10:00:00Z "the rules moved"
+g -C "$LO" push -q origin main; L2="$(git -C "$LO" rev-parse HEAD)"; ln -s "$S/l" "$S/l-link"
+lrules() { python3 "$C" rules "$LW" origin/main "$@"; }
+o="$(lrules --since "$L1" RULES.md)"; is "rules, a PATH that is a link the base points elsewhere, by its name: exit" "$?" 1
+has "rules, a link by its name: the link is to be read again" "$o" "^reread	RULES.md$"
+o="$(lrules --since "$L1" "$LW/RULES.md")"; is "rules, the same link by its full path: exit" "$?" 1
+has "rules, a link by its full path: the link is compared, and not the file it points at" "$o" "^reread	RULES.md$"
+o="$(lrules --since "$L1" "$S/l-link/work/RULES.md")"; is "rules, a full path that reaches the checkout through a linked folder: exit" "$?" 1
+has "rules, a full path that reaches the checkout through a linked folder: the part inside the checkout is the name" "$o" "^reread	RULES.md$"
+o="$(lrules --since "$L2" "$LW/linked/v1.md" 2>/dev/null)"; is "rules, a full path under a folder that is a link inside the checkout: exit" "$?" 3
+is "rules, a link inside the checkout is not followed: the name as written is in neither commit" "$(verdict "$o")" "VERDICT: error (no instruction file that was read differs on origin/main, and 1 path(s) given are in neither commit: linked/v1.md)"
+o="$(lrules --since "$L2" shared)"; is "rules, a PATH that is a submodule and did not change: exit" "$?" 0
+hasnt "rules, a PATH that is a submodule: both commits hold it" "$o" "in neither commit"
+o="$(lrules --since "$L1" docs/OLD.md)"; is "rules, a PATH that the base removed: exit" "$?" 1
+has "rules, a PATH that the base removed: it is said" "$o" "^removed	docs/OLD.md$"
+hasnt "rules, a PATH that the base removed: the commit counted from holds it, so no note says it is in neither" "$o" "in neither commit"
+for own in docs/RUNBOOK.md CLAUDE.local.md; do
+  o="$(lrules --since "$L2" "$own" 2>/dev/null)"; is "rules, the PATH $own, which only this checkout holds: exit" "$?" 3
+  has "rules, the PATH $own, which only this checkout holds: the note names that cause" "$o" "^note	$own is in neither commit, so nothing could be compared for it: it is written wrong \(a PATH is named from the top of the repository, in its own case\), or the base never held it \(a file the branch itself adds, or one that is not committed\)$"
+done
+
+# --- base: an upstream kept under another name, two runs at once, and a source that cannot be read beside a base that moved
+mkdir "$S/m" "$S/m/bin"; MR="$S/m/remote.git"; MO="$S/m/other"
+git init -q --bare "$MR"; git -C "$MR" symbolic-ref HEAD refs/heads/main
+git init -q "$MO"; git -C "$MO" symbolic-ref HEAD refs/heads/main; git -C "$MO" remote add origin "$MR"
+printf 'one\n' > "$MO/a.txt"; commit "$MO" 2026-12-01T10:00:00Z "start"; g -C "$MO" push -q origin main
+mine4() { git clone -q "$MR" "$1"; git -C "$1" checkout -q -b "${2:-topic}"; printf 'mine\n' > "$1/${3:-m.txt}"; commit "$1" 2026-12-02T10:00:00Z "my work"; }
+still() { echo "VERDICT: nothing reached origin/main since then, no commit that $1 lacks touches its files, and no copy of it on a remote is ahead"; }
+# A fetch setting keeps the upstream under a name of its own, outside the remote's branches or among them. It is asked
+# for on the remote by the name the branch is set to merge, and never as a branch that the remote does not have.
+mine4 "$S/m/pull"; mine4 "$S/m/pr"; g -C "$S/m/pull" push -q origin topic:refs/pull/3/head
+git -C "$S/m/pull" config --add remote.origin.fetch '+refs/pull/*/head:refs/pull/origin/*'
+git -C "$S/m/pr" config --add remote.origin.fetch '+refs/pull/*/head:refs/remotes/origin/pr/*'
+for kept in pull pr; do git -C "$S/m/$kept" config branch.topic.remote origin; git -C "$S/m/$kept" config branch.topic.merge refs/pull/3/head; done
+is "an upstream kept outside the remote's branches: git names it there" "$(git -C "$S/m/pull" for-each-ref --format='%(upstream)' refs/heads/topic)" "refs/pull/origin/3"
+is "an upstream kept among the remote's branches under another name: git names it there" "$(git -C "$S/m/pr" for-each-ref --format='%(upstream)' refs/heads/topic)" "refs/remotes/origin/pr/3"
+for kept in pull pr; do
+  o="$(python3 "$C" base "$S/m/$kept" origin/main topic)"; is "an upstream kept under another name ($kept), level with the branch: exit" "$?" 0
+  has "an upstream kept under another name ($kept): it is fetched by the name it has on the remote" "$o" "^pushed	origin refs/pull/3/head	0	commit\(s\) there that topic lacks$"
+  hasnt "an upstream kept under another name ($kept): nothing calls it gone, or says the branch has no copy" "$o" "is gone|has no copy"
+done
+git -C "$MO" fetch -q origin refs/pull/3/head; git -C "$MO" checkout -q --detach FETCH_HEAD; printf 'x\n' > "$MO/x.txt"
+WHO="Someone Else" commit "$MO" 2026-12-07T10:00:00Z "a push to the pull request"; g -C "$MO" push -q origin HEAD:refs/pull/3/head; git -C "$MO" checkout -q main
+for kept in pull pr; do
+  o="$(python3 "$C" base "$S/m/$kept" origin/main topic)"; is "someone pushed to an upstream kept under another name ($kept): exit" "$?" 1
+  is "someone pushed to an upstream kept under another name ($kept): verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on topic's upstream that topic lacks"
+done
+# A mirror keeps the remote's branches as its own local ones, so the upstream that git names is a local branch.
+git -C "$MO" checkout -q -b theirs main; printf 't\n' > "$MO/t.txt"; WHO="Someone Else" commit "$MO" 2026-12-07T11:00:00Z "a push to theirs"
+g -C "$MO" push -q origin main:refs/heads/theirs; git clone -q --mirror "$MR" "$S/m/mirror.git"; g -C "$MO" push -q origin theirs; git -C "$MO" checkout -q main
+git -C "$S/m/mirror.git" update-ref refs/heads/topic "$(g -C "$S/m/mirror.git" commit-tree -p main -m "my local work" 'main^{tree}')"
+git -C "$S/m/mirror.git" config branch.topic.remote origin; git -C "$S/m/mirror.git" config branch.topic.merge refs/heads/theirs
+o="$(python3 "$C" base "$S/m/mirror.git" origin/main topic 2>&1)"; is "a mirror whose branch follows one of another name, which someone pushed to: exit" "$?" 1
+is "a mirror whose branch follows one of another name: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on topic's upstream that topic lacks"
+# Two runs at once in one repository, each for a branch whose upstream has no copy here: neither reads what the other
+# fetched. The stand-in for git lets a whole run for the branch one go by between the other run's fetch and its reading.
+mine4 "$S/m/both" one; git -C "$S/m/both" branch -q two one; g -C "$S/m/both" push -q origin one:refs/pull/1/head two:refs/pull/2/head
+for n in one:1 two:2; do git -C "$S/m/both" config "branch.${n%:*}.remote" origin; git -C "$S/m/both" config "branch.${n%:*}.merge" "refs/pull/${n#*:}/head"; done
+git -C "$MO" fetch -q origin refs/pull/2/head; git -C "$MO" checkout -q --detach FETCH_HEAD; printf 'y\n' > "$MO/y.txt"
+WHO="Someone Else" commit "$MO" 2026-12-07T12:00:00Z "a push to the second"; g -C "$MO" push -q origin HEAD:refs/pull/2/head; git -C "$MO" checkout -q main
+cat > "$S/m/bin/git" <<'SHEOF'
+#!/bin/sh
+"$REAL_GIT" "$@"; code=$?
+case " $* " in *" fetch "*refs/pull/2/head*) PATH="$REAL_PATH" python3 "$CHECK" base "$BESIDE" origin/main one > "$BESIDE.out" 2>&1; echo "exit $?" >> "$BESIDE.out" ;; esac
+exit "$code"
+SHEOF
+chmod +x "$S/m/bin/git"
+real_git="$(command -v git)"; real_path="$PATH"
+o="$(REAL_GIT="$real_git" REAL_PATH="$real_path" CHECK="$C" BESIDE="$S/m/both" PATH="$S/m/bin:$real_path" python3 "$C" base "$S/m/both" origin/main two)"
+is "two runs at once, the one whose upstream someone pushed to: exit" "$?" 1
+is "two runs at once: it reads its own upstream, whatever the other fetched in between" "$(verdict "$o")" "VERDICT: 1 commit(s) on two's upstream that two lacks"
+is "two runs at once: the other went by in between, and read its own" "$(tail -n 2 "$S/m/both.out" | tr '\n' '|')" "$(still one)|exit 0|"
+is "two runs at once: neither leaves a ref of its own" "$(git -C "$S/m/both" for-each-ref refs/catch-up-check | wc -l | tr -d ' ')" 0
+# A run that was stopped leaves the ref it fetched into. The next run that fetches so deletes it, and leaves the ref of a run that is still going.
+ended="$(bash -c 'echo $$')"
+for left in upstream "$ended-0a0a0a0a" "$$-0b0b0b0b"; do git -C "$S/m/both" update-ref "refs/catch-up-check/$left" one; done
+python3 "$C" base "$S/m/both" origin/main one >/dev/null
+is "a ref that a stopped run left is deleted, and the ref of a run that is still going is not" "$(git -C "$S/m/both" for-each-ref --format='%(refname)' refs/catch-up-check | tr '\n' ' ')" "refs/catch-up-check/$$-0b0b0b0b "
+git -C "$S/m/both" update-ref -d "refs/catch-up-check/$$-0b0b0b0b"
+# A copy of the branch that cannot be read, and nothing else moved: it cannot tell. Once the base moves, that is what it says.
+mine4 "$S/m/gone"; git -C "$S/m/gone" config branch.topic.remote "$S/m/deleted-fork.git"; git -C "$S/m/gone" config branch.topic.merge refs/heads/topic
+mine4 "$S/m/far"; git -C "$S/m/far" remote add fork "$S/m/nowhere.git"; git -C "$S/m/far" config branch.topic.pushRemote fork; git -C "$S/m/far" config push.default current
+mine4 "$S/m/narrow" topic n.txt; git -C "$S/m/narrow" config branch.topic.remote origin; git -C "$S/m/narrow" config branch.topic.merge refs/heads/main; git -C "$S/m/narrow" remote set-branches origin develop
+o="$(python3 "$C" base "$S/m/gone" origin/main topic 2>/dev/null)"; is "an upstream at an address that is gone, and nothing else moved: it cannot tell" "$?" 3
+has "an upstream at an address that is gone, and nothing else moved: verdict" "$(verdict "$o")" "^VERDICT: error \(nothing was found to have moved, and topic's upstream, refs/heads/topic at the address topic has as its remote, could not be read \(git fetch of refs/heads/topic from that address failed, "
+o="$(python3 "$C" base "$S/m/far" origin/main topic 2>/dev/null)"; is "a remote the branch is set to be pushed to that cannot be reached, and nothing else moved: it cannot tell" "$?" 3
+has "a remote the branch is set to be pushed to that cannot be reached, and nothing else moved: verdict" "$(verdict "$o")" "^VERDICT: error \(nothing was found to have moved, and fork could not be fetched from, so the branch's copy there is not compared \(git fetch fork failed, "
+printf 'theirs\n' > "$MO/m.txt"; WHO="Someone Else" commit "$MO" 2026-12-08T10:00:00Z "during the gap"; g -C "$MO" push -q origin main; MTIP="$(git -C "$MO" rev-parse HEAD)"
+o="$(python3 "$C" base "$S/m/gone" origin/main topic 2>&1)"; is "the base moved, and the upstream is at an address that is gone: exit" "$?" 1
+is "the base moved, and the upstream is at an address that is gone: what the base shows is the verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) reached origin/main since then; 1 commit(s) that topic lacks touch files it changes"
+has "the base moved, and the upstream is at an address that is gone: a note says what could not be read" "$o" "^note	topic's upstream, refs/heads/topic at the address topic has as its remote, could not be read \(git fetch of refs/heads/topic from that address failed, so what was pushed there could not be read: "
+is "the base moved, and the upstream is at an address that is gone: the address, which may hold a password, is not printed" "$(grep -cF "$S/m/deleted-fork.git" <<<"$o")" 0
+o="$(python3 "$C" base "$S/m/far" origin/main topic 2>&1)"; is "the base moved, and the remote the branch is set to be pushed to cannot be reached: exit" "$?" 1
+is "the base moved, and the remote the branch is set to be pushed to cannot be reached: what the base shows is the verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) reached origin/main since then; 1 commit(s) that topic lacks touch files it changes"
+has "the base moved, and the remote the branch is set to be pushed to cannot be reached: a note says what is not compared" "$o" "^note	fork could not be fetched from, so the branch's copy there is not compared \(git fetch fork failed, so what this checkout knows of fork may be stale: "
+# A branch that follows the base itself, in a checkout set to fetch another branch only: the base is no copy of the branch.
+o="$(python3 "$C" base "$S/m/narrow" origin/main topic --since "$MTIP")"; is "a branch whose upstream is the base, which this checkout keeps no copy of by its settings: exit" "$?" 0
+is "a branch whose upstream is the base: the base is not read as someone's push to the branch" "$(verdict "$o")" "$(still topic); topic is 1 commit(s) behind origin/main"
+# One repository under two spellings of its address, as with a push over ssh and a fetch over https: a branch deleted there is gone.
+mine4 "$S/m/spelled"; g -C "$S/m/spelled" push -q origin topic; g -C "$MO" push -q origin :topic
+git -C "$S/m/spelled" config "url.file://$S/m/.pushInsteadOf" "$S/m/"
+is "a remote pushed to under another spelling of its address: git gives two addresses" "$(git -C "$S/m/spelled" remote get-url origin) $(git -C "$S/m/spelled" remote get-url --push origin)" "$MR file://$MR"
+o="$(python3 "$C" base "$S/m/spelled" origin/main topic)"; is "a branch deleted from a remote that is pushed to under another spelling of its address: exit" "$?" 1
+is "a branch deleted from a remote that is pushed to under another spelling of its address: it is gone" "$(verdict "$o")" "VERDICT: origin/topic is gone from its remote"
 
 # --- SKILL.md's commands for a copy of the base, run as it writes them
 mkdir "$S/k" "$S/k/scratch"; KR="$S/k/remote.git"; KO="$S/k/other"; KW="$S/k/work"
@@ -652,6 +826,7 @@ has "SKILL.md gives commands that copy the base into a scratch folder" "$(tr '\n
 recipe="$(sed -e 's|<repo>|"$KW"|g' -e 's|<scratch>|"$KS"|g' -e 's|<base commit>|"$tip"|g' <<<"$recipe")"
 KW="$KW" KS="$S/k/scratch" tip="$tip" bash -c "$recipe" >/dev/null 2>&1; is "SKILL.md's commands for a copy of the base: exit" "$?" 0
 is "the copy holds the base's files as they are now, the ones git archive leaves out too" "$(cat "$S/k/scratch/base/a.txt" "$S/k/scratch/base/tests/t.sh" 2>&1 | tr '\n' ' ')" "two t2 "
+is "the copy holds that one commit, and none of the history behind it" "$(git -C "$S/k/scratch/base" rev-list --count HEAD)" 1
 is "the checkout, its branches, and its worktrees are as they were" "$(state)" "$before"
 # In a shallow checkout a local clone does not copy the commit the fetch brought: the commands ask for it by its id.
 python3 "$C" base "$S/k/shallow" origin/main topic >/dev/null
@@ -662,6 +837,7 @@ is "git archive, which the copy is not made with, leaves out what the repository
 
 # --- pr and related: gh is a stub that prints what a file under $GH_CANNED holds for the call, and writes the call down
 mkdir -p "$S/gh/bin" "$S/gh/none" "$S/gh/slow" "$S/gh/canned" "$S/gh/null" "$S/gh/loop" "$S/gh/cut" "$S/gh/quiet" "$S/gh/notime" "$S/gh/nullnode" "$S/gh/badsearch" "$S/gh/badfiles" "$S/gh/badmerged"
+mkdir -p "$S/gh/somefiles" "$S/gh/somemerged" "$S/gh/pagetwo"
 export GH_CANNED="$S/gh/canned"
 cat > "$S/gh/bin/gh" <<'SHEOF'
 #!/bin/sh
@@ -684,6 +860,7 @@ fi
 printf 'api\t%s\n' "$name" >> "$GH_CANNED/asked"
 [ -z "$paged" ] || printf 'every page of\t%s\n' "$name" >> "$GH_CANNED/asked"
 file="$GH_CANNED/$(printf %s "$name" | tr -c 'A-Za-z0-9' '_')"
+[ -f "$file.partial" ] && cat "$file.partial"   # what gh had printed of a list when a later page of it failed
 [ -f "$file.fails" ] && { cat "$file.fails" >&2; exit 1; }
 [ -f "$file" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 cat "$file"
@@ -692,10 +869,14 @@ printf '#!/bin/sh\nexec sleep 30\n' > "$S/gh/slow/gh"; chmod +x "$S/gh/bin/gh" "
 python3 - "$S/gh" <<'PYEOF'
 import json, os, re, sys
 home = sys.argv[1]
-def put(name, answer, lines=False, fails=False, raw=False, folder="canned"):
-    path = os.path.join(home, folder, re.sub(r"[^A-Za-z0-9]", "_", name) + (".fails" if fails else ""))
+def put(name, answer, lines=False, fails=False, raw=False, folder="canned", partial=False):
+    path = os.path.join(home, folder, re.sub(r"[^A-Za-z0-9]", "_", name) + (".fails" if fails else ".partial" if partial else ""))
     with open(path, "w") as f:
         f.write(answer if fails or raw else "".join(json.dumps(row) + "\n" for row in answer) if lines else json.dumps(answer))
+def some(name, rows, then="", folder="canned"):
+    """A list of which gh prints the first page, and then fails on the next: THEN is what else it had printed by then."""
+    put(name, "".join(json.dumps(row) + "\n" for row in rows) + then, raw=True, partial=True, folder=folder)
+    put(name, "gh: Bad Gateway (HTTP 502)\n", fails=True, folder=folder)
 A, B = "a" * 40, "b" * 40
 KIT = {"login": "kit"}
 # 7: an open draft pull request from a fork, with pushes, a busy timeline, and comments on its diff
@@ -777,6 +958,31 @@ put("repos/o/r/issues/39/timeline?per_page=100", "gh: Bad Gateway (HTTP 502)\n",
 put("repos/o/r/pulls/39/comments?per_page=100", [], lines=True)
 put("repos/o/r/issues/43/timeline?per_page=100", [], lines=True)
 put("repos/o/r/pulls/43/comments?per_page=100", "gh: Bad Gateway (HTTP 502)\n", fails=True)
+# 51 and 56: pull requests of which gh prints one page of a list and then fails: the timeline, and the comments on the diff.
+# After the rows it prints the answer that says what failed, as an object and as that object's values.
+# 58: a pull request whose comments on the diff hold only something that is no entry
+for n in (51, 56, 58):
+    put(f"repos/o/r/issues/{n}", {"title": "Cut short", "state": "open", "pull_request": {}, "updated_at": "2026-12-05T00:00:00Z"})
+    put(f"repos/o/r/pulls/{n}", {"merged": False, "draft": False, "head": {"sha": A, "ref": f"b{n}", "repo": {"full_name": "o/r"}}})
+    put(f"repos/o/r/activity?ref=refs%2Fheads%2Fb{n}&per_page=100", [])
+some("repos/o/r/issues/51/timeline?per_page=100", [
+    {"event": "commented", "created_at": "2026-12-05T00:00:00Z", "actor": {"login": "me"}, "body": "before the gap"},
+    {"event": "reviewed", "submitted_at": "2026-12-12T09:00:00Z", "user": {"login": "rev"}, "state": "CHANGES_REQUESTED", "body": "Stop: we decided against this."},
+    {"event": "closed", "created_at": "2026-12-14T00:00:00Z", "actor": KIT, "state_reason": None, "commit_id": None}],
+    then=json.dumps({"message": "Bad Gateway", "documentation_url": "https://docs.github.com/rest"}) + "\n")
+put("repos/o/r/pulls/51/comments?per_page=100", [], lines=True)
+put("repos/o/r/issues/56/timeline?per_page=100", [], lines=True)
+some("repos/o/r/pulls/56/comments?per_page=100", [
+    {"created_at": "2026-12-15T06:00:00Z", "updated_at": "2026-12-15T06:00:00Z", "user": {"login": "rev"}, "path": "src/a.py", "line": 12, "body": "Stop, we decided against this."}],
+    then='"Bad Gateway"\n"https://docs.github.com/rest"\n')
+put("repos/o/r/issues/58/timeline?per_page=100", [], lines=True)
+put("repos/o/r/pulls/58/comments?per_page=100", ["not an entry"], lines=True)
+# 57: an issue with an update since and a timeline gh cannot read; 59: one whose timeline's first page holds nothing since
+put("repos/o/r/issues/57", {"title": "Updated", "state": "open", "updated_at": "2026-12-20T00:00:00Z"})
+put("repos/o/r/issues/57/timeline?per_page=100", "gh: Bad Gateway (HTTP 502)\n", fails=True)
+put("repos/o/r/issues/59", {"title": "Quiet so far", "state": "open", "updated_at": "2026-12-05T00:00:00Z"})
+some("repos/o/r/issues/59/timeline?per_page=100", [{"event": "commented", "created_at": "2026-12-05T00:00:00Z", "actor": {"login": "me"}, "body": "before the gap"}],
+     then="<html>502</html>\n" + json.dumps({"event": "closed", "created_at": "2026-12-14T00:00:00Z", "actor": KIT}) + "\n")
 # 36: nothing listed, and no time of its last update
 put("repos/o/r/issues/36", {"title": "No time", "state": "open"})
 put("repos/o/r/issues/36/timeline?per_page=100", [], lines=True)
@@ -830,6 +1036,22 @@ put("graphql related 33", asked({"__typename": "PullRequest", "closingIssuesRefe
 put("repos/o/r/pulls/33/files?per_page=100", [], lines=True)
 put("graphql related 34", asked({"__typename": "PullRequest", "closingIssuesReferences": None}))
 put("graphql related 35", asked({"__typename": "Issue", **issue(35, None)}))
+put("repos/o/r/pulls/34/files?per_page=100", [{"filename": "src/a.py"}], lines=True)
+put("graphql related 34", asked({"__typename": "PullRequest", "closingIssuesReferences": None}), folder="quiet")
+put("repos/o/r/pulls/34/files?per_page=100", [{"filename": "src/a.py"}], lines=True, folder="quiet")
+# 60: a pull request that closes two issues: another pull request opened since closes the first, and the second has no list of them
+put("graphql related 60", asked({"__typename": "PullRequest", "closingIssuesReferences": {"totalCount": 2, "nodes": [
+    issue(61, [other(62, state="OPEN", createdAt="2026-12-13T00:00:00Z")]), issue(63, None)]}}))
+put("repos/o/r/pulls/60/files?per_page=100", [], lines=True)
+# 64: an issue whose closing pull requests are merged, and closed, with no time of either
+put("graphql related 64", asked({"__typename": "Issue", **issue(64, [other(65, state="MERGED", createdAt="2026-11-01T00:00:00Z"),
+                                                                       other(66, state="CLOSED", createdAt="2026-11-01T00:00:00Z")])}))
+# 68: a pull request into a branch that the repository no longer has, in GitHub's words for that
+put("graphql related 68", asked({"__typename": "PullRequest", "baseRefName": "gone-branch", "closingIssuesReferences": {"totalCount": 0, "nodes": []}}), folder="quiet")
+put("repos/o/r/pulls/68/files?per_page=100", [], lines=True, folder="quiet")
+put("repos/o/r/contents/docs/kept.md?ref=gone-branch", "gh: No commit found for the ref gone-branch (HTTP 404)\n", fails=True, folder="quiet")
+# A PATH whose name holds what an address cannot: the answer is canned under the name as it has to be asked for
+put("repos/o/r/contents/docs/a%23b%3F%20c.md", {"type": "file"}, folder="quiet")
 # 37: a pull request that changes more files than GitHub lists
 put("graphql related 37", asked({"__typename": "PullRequest", "baseRefName": "main", "changedFiles": 3100, "closingIssuesReferences": {"totalCount": 0, "nodes": []}}))
 put("repos/o/r/pulls/37/files?per_page=100", [{"filename": "src/zzz.py"}, {"filename": "src/yyy.py"}], lines=True)
@@ -857,6 +1079,16 @@ put("repos/o/r/pulls/26/files?per_page=100", "gh: Bad Gateway (HTTP 502)\n", fai
 # 45: an issue whose closing pull request carries no time at all; 47: an issue that is closed with no time of its closing
 put("graphql related 45", asked({"__typename": "Issue", **issue(45, [other(46, state="OPEN")])}))
 put("graphql related 47", asked({"__typename": "Issue", **issue(47, [], state="CLOSED")}))
+# Three where gh prints one page of a list and then fails: the pull request's own files, a merged pull request's files, and the search
+put("graphql related 67", asked({"__typename": "PullRequest", "baseRefName": "main", "closingIssuesReferences": {"totalCount": 0, "nodes": []}}), folder="somefiles")
+some("repos/o/r/pulls/67/files?per_page=100", [{"filename": "src/a.py"}, {"filename": "docs/b.md"}], then="<html>502</html>\n", folder="somefiles")
+put("graphql search", page([other(20, mergedAt="2026-12-19T00:00:00Z", files=files("src/a.py", "x.txt"))], 1), folder="somefiles")
+put("graphql related 9", nine, folder="somemerged")
+put("graphql search", page([other(26, mergedAt="2026-12-22T00:00:00Z", files=files(*generated, total=150))], 1), folder="somemerged")
+some("repos/o/r/pulls/26/files?per_page=100", [{"filename": f"gen/{n}.txt"} for n in range(99)] + [{"filename": "lib/found.py"}], folder="somemerged")
+put("graphql related 9", nine, folder="pagetwo")
+put("graphql search", page([other(23, mergedAt="2026-12-21T00:00:00Z", files=files("lib/dep.py"))], 60, "CUR1", more=True), folder="pagetwo")
+put("graphql search CUR1", "gh: Bad Gateway (HTTP 502)\n", fails=True, folder="pagetwo")
 put("graphql search", {"data": {"search": None}}, folder="null")
 for name in ("graphql search", "graphql search LOOP"):
     put(name, page([other(40, mergedAt="2026-12-20T00:00:00Z", files=files("unrelated.txt"))], 700, "LOOP", more=True), folder="loop")
@@ -941,6 +1173,25 @@ has "pr, a force push and then comments on the diff gh cannot read: the push is 
 has "pr, a force push and then comments on the diff gh cannot read: a note says what was not read" "$o" "^note	the comments on the diff of o/r#43 could not be read \(gh api repos/o/r/pulls/43/comments\?per_page=100 failed: gh: Bad Gateway \(HTTP 502\)\)$"
 o="$(ghc pr o/r 44 --since "$SINCE" 2>/dev/null)"; is "pr, a timeline gh cannot read and nothing else found: exit" "$?" 3
 is "pr, a timeline gh cannot read and nothing else found: it could not tell" "$(verdict "$o")" "VERDICT: error (nothing was found on o/r#44 since 2026-12-10T00:00:00Z, and the timeline of o/r#44 could not be read (gh api repos/o/r/issues/44/timeline?per_page=100 failed: gh: Bad Gateway (HTTP 502)))"
+# Of a list that fails on a later page, the pages gh had printed are read: a review or a close on the first page is not lost
+o="$(ghc pr o/r 51 --since "$SINCE")"; is "pr, a timeline that fails after its first page, which holds a review and a close: exit" "$?" 1
+has "pr, a timeline that fails after its first page: the review on that page is printed" "$o" "^event	2026-12-12T09:00:00Z	rev	reviewed	changes requested; Stop: we decided against this\.$"
+has "pr, a timeline that fails after its first page: the close on that page is printed" "$o" "^event	2026-12-14T00:00:00Z	kit	closed	"
+has "pr, a timeline that fails after its first page: a note says how far it was read" "$o" "^note	the timeline of o/r#51 could not be read past its first 3 entry\(ies\) \(gh api repos/o/r/issues/51/timeline\?per_page=100 failed: gh: Bad Gateway \(HTTP 502\)\)$"
+hasnt "pr, a timeline that fails after its first page: the answer that says what failed is no entry of the list" "$o" "are not entries"
+is "pr, a timeline that fails after its first page: verdict" "$(verdict "$o")" "VERDICT: 2 thing(s) happened on o/r#51 since 2026-12-10T00:00:00Z"
+o="$(ghc pr o/r 56 --since "$SINCE")"; is "pr, comments on the diff that fail after their first page: exit" "$?" 1
+has "pr, comments on the diff that fail after their first page: the comment on that page is printed" "$o" "^event	2026-12-15T06:00:00Z	rev	comment on the diff	src/a.py:12; Stop, we decided against this\.$"
+has "pr, comments on the diff that fail after their first page: a note says how far they were read" "$o" "^note	the comments on the diff of o/r#56 could not be read past its first 1 entry\(ies\) \(gh api repos/o/r/pulls/56/comments\?per_page=100 failed: gh: Bad Gateway \(HTTP 502\)\)$"
+hasnt "pr, comments on the diff that fail after their first page: the answer that says what failed is no entry of the list" "$o" "are not entries"
+o="$(ghc pr o/r 59 --since "$SINCE" 2>/dev/null)"; is "pr, a timeline that fails after a first page with nothing since: it cannot tell" "$?" 3
+is "pr, a timeline that fails after a first page with nothing since: verdict, and nothing after the line that is no JSON is read" "$(verdict "$o")" "VERDICT: error (nothing was found on o/r#59 since 2026-12-10T00:00:00Z, and the timeline of o/r#59 could not be read past its first 1 entry(ies) (gh api repos/o/r/issues/59/timeline?per_page=100 failed: gh: Bad Gateway (HTTP 502)))"
+o="$(ghc pr o/r 58 --since "$SINCE" 2>/dev/null)"; is "pr, comments on the diff that hold only something that is no entry: exit" "$?" 3
+is "pr, comments on the diff that hold only something that is no entry: it could not tell" "$(verdict "$o")" "VERDICT: error (nothing was found on o/r#58 since 2026-12-10T00:00:00Z, and 1 thing(s) listed for o/r#58 are not entries)"
+# An update that nothing read accounts for, when a list could not be read: the list is where to look, and not the title alone
+o="$(ghc pr o/r 57 --since "$SINCE")"; is "pr, an update since and a timeline gh cannot read: exit" "$?" 1
+has "pr, an update since and a timeline gh cannot read: the note sends the reader to what was not read" "$o" "^note	GitHub says o/r#57 was updated 2026-12-20T00:00:00Z, and nothing that could be read since 2026-12-10T00:00:00Z accounts for that: it may be in what could not be read, which the notes above name, so read the comments and reviews themselves, and the title and description$"
+hasnt "pr, an update since and a timeline gh cannot read: it does not say that no comment accounts for it" "$o" "no push, event, or comment since"
 o="$(ghc pr o/r 16 --since "$SINCE" 2>/dev/null)"; is "pr, a push with no time, and no --head: exit" "$?" 3
 has "pr, a push with no time: none of the pushes is trusted, and the note says so" "$o" "^note	pushes to b16 could not be read \(GitHub did not print a list of pushes with their times\), so only --head"
 o="$(ghc pr o/r 16 --since "$SINCE" --head aaaaaaa)"; is "pr, a push with no time, and the head it knew: exit" "$?" 0
@@ -1051,6 +1302,9 @@ for wrong in Lib/dep.py 'lib/*.py' lib/dep.py:12 nowhere; do
   o="$(GH_CANNED="$S/gh/quiet" ghc related o/r 9 "$wrong" --since "$SINCE" 2>/dev/null)"; is "related, no news and the PATH $wrong names nothing: exit" "$?" 3
   is "related, no news and the PATH $wrong names nothing: it could not tell" "$(verdict "$o")" "VERDICT: error (no news was found around o/r#9 since 2026-12-10T00:00:00Z, and $wrong is no file or folder of o/r on its default branch: it is written wrong (a PATH is named from the top of the repository, in its own case), or it is gone from there)"
 done
+o="$(GH_CANNED="$S/gh/quiet" ghc related o/r 9 'docs/a#b? c.md' --since "$SINCE")"; is "related, a PATH whose name holds what an address cannot: it is asked for in a form GitHub can read, and found: exit" "$?" 0
+o="$(GH_CANNED="$S/gh/quiet" ghc related o/r 68 docs/kept.md --since "$SINCE" 2>/dev/null)"; is "related, a pull request into a branch that is gone: exit" "$?" 3
+is "related, a pull request into a branch that is gone: it says the branch is gone, and not that the PATH is written wrong" "$(verdict "$o")" "VERDICT: error (no news was found around o/r#68 since 2026-12-10T00:00:00Z, and o/r has no branch gone-branch any more, which o/r#68 merges into, so whether it holds docs/kept.md could not be looked up)"
 o="$(GH_CANNED="$S/gh/quiet" ghc related o/r 9 broken.md --since "$SINCE" 2>/dev/null)"; is "related, a PATH that could not be looked up: exit" "$?" 3
 is "related, a PATH that could not be looked up: it says so, in gh's words" "$(verdict "$o")" "VERDICT: error (no news was found around o/r#9 since 2026-12-10T00:00:00Z, and whether o/r holds broken.md could not be read (gh api repos/o/r/contents/broken.md failed: gh: Server Error (HTTP 500)))"
 for bad in "" /src/a.py .. ../x lib/../..; do
@@ -1065,10 +1319,17 @@ o="$(ghc related o/r 32 --since "$SINCE" 2>/dev/null)"; is "related, closing pul
 is "related, closing pull requests that were not read, and no news: verdict" "$(verdict "$o")" "VERDICT: error (no news was found around o/r#32 since 2026-12-10T00:00:00Z, and only 0 of the 25 pull requests that close o/r#32 were read)"
 o="$(ghc related o/r 33 --since "$SINCE" 2>/dev/null)"; is "related, issues that were not read, and no news: exit" "$?" 3
 is "related, issues that were not read, and no news: verdict" "$(verdict "$o")" "VERDICT: error (no news was found around o/r#33 since 2026-12-10T00:00:00Z, and only 0 of the 60 issues it closes were read)"
-o="$(ghc related o/r 34 --since "$SINCE" 2>/dev/null)"; is "related, an answer with no list of issues: exit" "$?" 3
-is "related, an answer with no list of issues: verdict" "$(verdict "$o")" "VERDICT: error (GitHub did not list the issues o/r#34 closes)"
+o="$(ghc related o/r 34 --since "$SINCE")"; is "related, an answer with no list of issues, and a merged pull request on its files: exit" "$?" 1
+has "related, an answer with no list of issues: the merged pull requests are searched all the same" "$o" "^touches	o/r#20	merged 2026-12-19T00:00:00Z	eve	src/a.py	Other 20$"
+has "related, an answer with no list of issues: a note says so" "$o" "^note	GitHub did not list the issues o/r#34 closes$"
+o="$(GH_CANNED="$S/gh/quiet" ghc related o/r 34 --since "$SINCE" 2>/dev/null)"; is "related, an answer with no list of issues, and no news: exit" "$?" 3
+is "related, an answer with no list of issues, and no news: verdict" "$(verdict "$o")" "VERDICT: error (no news was found around o/r#34 since 2026-12-10T00:00:00Z, and GitHub did not list the issues o/r#34 closes)"
 o="$(ghc related o/r 35 --since "$SINCE" 2>/dev/null)"; is "related, an answer with no list of closing pull requests: exit" "$?" 3
-is "related, an answer with no list of closing pull requests: verdict" "$(verdict "$o")" "VERDICT: error (GitHub did not list the pull requests that close o/r#35)"
+is "related, an answer with no list of closing pull requests: verdict" "$(verdict "$o")" "VERDICT: error (no news was found around o/r#35 since 2026-12-10T00:00:00Z, and GitHub did not list the pull requests that close o/r#35)"
+o="$(ghc related o/r 60 --since "$SINCE")"; is "related, news under one issue and no list of closing pull requests under the next: exit" "$?" 1
+has "related, news under one issue and no list under the next: the news is printed" "$o" "^also	o/r#62	open since 2026-12-13T00:00:00Z	eve	closes o/r#61	Other 62$"
+has "related, news under one issue and no list under the next: a note says what was not listed" "$o" "^note	GitHub did not list the pull requests that close o/r#63$"
+is "related, news under one issue and no list under the next: verdict" "$(verdict "$o")" "VERDICT: 1 issue(s) or pull request(s) around o/r#60 are news since 2026-12-10T00:00:00Z"
 o="$(GH_CANNED="$S/gh/null" ghc related o/r 9 lib/ --since "$SINCE" 2>/dev/null)"; is "related, a search that answers with no list: exit" "$?" 3
 is "related, a search that answers with no list: verdict" "$(verdict "$o")" "VERDICT: error (no news was found around o/r#9 since 2026-12-10T00:00:00Z, and the pull requests merged into o/r since 2026-12-10T00:00:00Z could not be read past the first 0 (GitHub printed no list of them))"
 o="$(GH_CANNED="$S/gh/loop" ghc related o/r 9 lib/ --since "$SINCE" 2>/dev/null)"; is "related, more merged pull requests than it reads, and no news: exit" "$?" 3
@@ -1088,9 +1349,22 @@ o="$(GH_CANNED="$S/gh/badfiles" ghc related o/r 7 --since "$SINCE")"; is "relate
 has "related, news and then its own files gh cannot read: a note says what was not read" "$o" "^note	the files o/r#7 changes could not be read \(gh api repos/o/r/pulls/7/files\?per_page=100 failed: gh: Bad Gateway \(HTTP 502\)\)$"
 o="$(GH_CANNED="$S/gh/badmerged" ghc related o/r 9 lib/ --since "$SINCE" 2>/dev/null)"; is "related, a merged pull request's files gh cannot read, and no news: exit" "$?" 3
 is "related, a merged pull request's files gh cannot read, and no news: it could not tell" "$(verdict "$o")" "VERDICT: error (no news was found around o/r#9 since 2026-12-10T00:00:00Z, and the files of o/r#26 could not all be read (gh api repos/o/r/pulls/26/files?per_page=100 failed: gh: Bad Gateway (HTTP 502)), and none of those read is one this work changes or relies on)"
+# Of a list that fails on a later page, the pages gh had printed are read
+o="$(GH_CANNED="$S/gh/somefiles" ghc related o/r 67 --since "$SINCE")"; is "related, its own files fail after their first page, and a merged pull request changes one of that page: exit" "$?" 1
+has "related, its own files fail after their first page: the files that were read are looked for" "$o" "^touches	o/r#20	merged 2026-12-19T00:00:00Z	eve	src/a.py	Other 20$"
+has "related, its own files fail after their first page: a note says how far they were read" "$o" "^note	the files o/r#67 changes could not be read past the first 2 \(gh api repos/o/r/pulls/67/files\?per_page=100 failed: gh: Bad Gateway \(HTTP 502\)\)$"
+o="$(GH_CANNED="$S/gh/somemerged" ghc related o/r 9 lib/ --since "$SINCE")"; is "related, a merged pull request's files fail after their first page, which holds a file the work relies on: exit" "$?" 1
+has "related, a merged pull request's files fail after their first page: the file on that page is found" "$o" "^relied-on	o/r#26	merged 2026-12-22T00:00:00Z	eve	lib/found.py	Other 26$"
+o="$(GH_CANNED="$S/gh/pagetwo" ghc related o/r 9 lib/ --since "$SINCE")"; is "related, a search that fails on its second page, after news on the first: exit" "$?" 1
+has "related, a search that fails on its second page: the first page's news is printed" "$o" "^relied-on	o/r#23	merged 2026-12-21T00:00:00Z	eve	lib/dep.py	Other 23$"
+has "related, a search that fails on its second page: a note says how far it was read" "$o" "^note	the pull requests merged into o/r since 2026-12-10T00:00:00Z could not be read past the first 1 \(gh api graphql failed: gh: Bad Gateway \(HTTP 502\)\)$"
 # A thing with no time is not "no news"
 o="$(ghc related o/r 45 --since "$SINCE" 2>/dev/null)"; is "related, a closing pull request that carries no time: exit" "$?" 3
 is "related, a closing pull request that carries no time: it could not tell" "$(verdict "$o")" "VERDICT: error (no news was found around o/r#45 since 2026-12-10T00:00:00Z, and o/r#46, which closes o/r#45, carries no time)"
+o="$(ghc related o/r 64 --since "$SINCE" 2>/dev/null)"; is "related, closing pull requests that are merged, and closed, with no time of either: exit" "$?" 3
+has "related, a closing pull request that is merged with no time of the merge: it is not called open" "$o" "^also	o/r#65	merged, at a time GitHub did not give	eve	closes o/r#64	Other 65$"
+has "related, a closing pull request that is closed with no time of the closing: it is not called open" "$o" "^also	o/r#66	closed, at a time GitHub did not give	eve	closes o/r#64	Other 66$"
+is "related, closing pull requests that are merged, and closed, with no time of either: it could not tell" "$(verdict "$o")" "VERDICT: error (no news was found around o/r#64 since 2026-12-10T00:00:00Z, and o/r#65, which closes o/r#64, is merged with no time of that; and o/r#66, which closes o/r#64, is closed with no time of that)"
 o="$(ghc related o/r 47 --since "$SINCE" 2>/dev/null)"; is "related, an issue that is closed with no time of its closing: exit" "$?" 3
 is "related, an issue that is closed with no time of its closing: it could not tell" "$(verdict "$o")" "VERDICT: error (no news was found around o/r#47 since 2026-12-10T00:00:00Z, and o/r#47 is closed with no time of its closing)"
 o="$(ghc related o/r 37 --since "$SINCE" 2>/dev/null)"; is "related, a pull request whose own files were not all read, and no news: exit" "$?" 3
@@ -1101,6 +1375,18 @@ o="$(ghc related o/r 5 --since "$SINCE" 2>/dev/null)"; is "related, a call gh fa
 has "related, a call gh fails: the verdict names the call" "$(verdict "$o")" "^VERDICT: error \(gh api graphql failed: gh: Not Found \(HTTP 404\)\)$"
 o="$(ghc related o/r 7 2>/dev/null)"; is "related, no --since: exit" "$?" 3
 has "related, no --since: the verdict says it is the usage" "$(verdict "$o")" "^VERDICT: error \(usage: related OWNER/REPO NUMBER --since TIME"
+
+# --- what SKILL.md and the README say
+skill="$(tr -s ' \n' ' ' < "$ROOT/skills/catch-up/SKILL.md")"
+has "SKILL.md: on the short path, pr is run for each piece that has a pull request or an issue" "$skill" "Away under 24 hours:.* run Step 3's .base. for each branch, and its .pr. for each piece that has a pull request or an issue"
+has "SKILL.md: on the short path, a note of gap that a branch or a notes file changed means go on" "$skill" "Away under 24 hours:.* If one exits 1 or 3, or .gap. printed such a note, go on\."
+has "SKILL.md: --since is a time or a commit's id, and never the base's name" "$skill" "never the name .<remote>/<base>.: the first command's fetch moves it"
+has "SKILL.md: the copy of the base wants the checkout's absolute path" "$skill" ".<repo>. is the checkout's absolute path"
+has "SKILL.md: a copy of the base that cannot be made is not checked" "$skill" "If the copy cannot be made.* goes under \"Not checked\""
+readme="$(cat "$ROOT/README.md")"
+has "README: the plugin's commands name catch-up" "$readme" "invoked as .*/stavxyz:catch-up"
+has "README: the symlink install links catch-up" "$readme" '^ln -s "\$PWD/skills/skills/catch-up" +~/\.claude/skills/catch-up$'
+has "README: the bare names include catch-up" "$readme" "bare name \(.*/catch-up"
 
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

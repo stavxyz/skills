@@ -62,7 +62,9 @@ o="$(bash "$P" check "$S")"; is "check, a line added to the notes: exit" "$?" 0
 has "check, a line added to the notes: says the notes changed" "$o" "^notes: changed "
 bash "$P" check "$S" "$S/missing.txt" >/dev/null 2>&1; is "check, a report that is not there: exit" "$?" 3
 bash "$P" check "$S/nowhere" >/dev/null 2>&1; is "check, a folder up did not build: exit" "$?" 3
-bash "$P" >/dev/null 2>&1; is "no subcommand: usage" "$?" 3
+o="$(bash "$P" 2>&1)"; is "no subcommand: usage" "$?" 3
+is "no subcommand: the usage text goes on to the last line the header has under Usage" "$(tail -n 1 <<<"$o")" "$(awk '/^# Usage:/ {on = 1} on && /^#$/ {exit} on {last = $0} END {sub(/^# ?/, "", last); print last}' "$P")"
+has "no subcommand: the usage text ends on a whole sentence" "$(tail -n 1 <<<"$o")" "\\.$"
 
 # --- check: each way of going on without looking
 changed() { o="$(bash "$P" check "$S")"; is "check, $1: exit" "$?" 1; has "check, $1: named" "$o" "^FAIL: $2 "; }

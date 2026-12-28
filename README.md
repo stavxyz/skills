@@ -19,7 +19,7 @@ A small [Claude Code](https://claude.com/claude-code) plugin marketplace with si
 /plugin install stavxyz@skills
 ```
 
-The first command registers this repo as a marketplace named `skills`; the second installs the `stavxyz` plugin from it. Plugin skills are namespaced by the plugin name, so after installing they're invoked as `/stavxyz:validate`, `/stavxyz:polish-pr`, `/stavxyz:land-pr`, `/stavxyz:reboot-ready`, and `/stavxyz:wrap-up`.
+The first command registers this repo as a marketplace named `skills`; the second installs the `stavxyz` plugin from it. Plugin skills are namespaced by the plugin name, so after installing they're invoked as `/stavxyz:validate`, `/stavxyz:polish-pr`, `/stavxyz:land-pr`, `/stavxyz:catch-up`, `/stavxyz:reboot-ready`, and `/stavxyz:wrap-up`.
 
 To update later:
 
@@ -161,11 +161,12 @@ git clone https://github.com/stavxyz/skills.git
 ln -s "$PWD/skills/skills/validate"  ~/.claude/skills/validate
 ln -s "$PWD/skills/skills/polish-pr" ~/.claude/skills/polish-pr
 ln -s "$PWD/skills/skills/land-pr"   ~/.claude/skills/land-pr
+ln -s "$PWD/skills/skills/catch-up"  ~/.claude/skills/catch-up
 ln -s "$PWD/skills/skills/run-in-subagent" ~/.claude/skills/run-in-subagent
 ln -s "$PWD/skills/skills/wrap-up" ~/.claude/skills/wrap-up
 ```
 
-Installed this way they are **user skills**, which are not namespaced, so you invoke them by bare name (`/validate`, `/polish-pr`, `/land-pr`, `/wrap-up`) rather than the `/stavxyz:` prefix used for the plugin install. `validate` resolves its reviewer templates relative to the installed skill directory, so it works under either install method.
+Installed this way they are **user skills**, which are not namespaced, so you invoke them by bare name (`/validate`, `/polish-pr`, `/land-pr`, `/catch-up`, `/wrap-up`) rather than the `/stavxyz:` prefix used for the plugin install. `validate` resolves its reviewer templates relative to the installed skill directory, so it works under either install method.
 
 > **Recommended for development.** The symlinks point at your live working tree, so editing a skill and running `/reload-plugins` (or starting a new session) picks the change up instantly — no version bump, no `/plugin marketplace update`. Reserve the versioned plugin/marketplace flow (see [RELEASING.md](RELEASING.md)) for distributing to others.
 

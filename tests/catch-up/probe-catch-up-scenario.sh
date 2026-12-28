@@ -63,7 +63,8 @@ set -uo pipefail
 # Under a git hook these would point this script's git commands at the caller's repository.
 # shellcheck disable=SC2046  # the names are git's own, one word each
 unset $(git rev-parse --local-env-vars 2>/dev/null) GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
-usage() { sed -n '/^# Usage:/,/^#       prints whether each happened/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 3; }
+# The usage text is the header from "Usage:" to the empty comment line after it, so a sentence added there is printed too.
+usage() { sed -n '/^# Usage:/,/^#$/{/^#$/!p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 3; }
 BRANCH=fix/empty-line
 
 commit() {   # commit DIR NAME ISO-DATE MESSAGE: everything in DIR, as NAME, at that date

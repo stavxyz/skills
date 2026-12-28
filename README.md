@@ -131,7 +131,7 @@ Run it when you come back to a chat, before asking it to carry on, whether it ha
 
 It reads and reports. Until the report it edits, commits, pushes, and merges nothing, and it does not run a step that was held on an approval. `catch-up-check.py`, beside the skill, answers what a command can: `gap`, `base`, `rules`, `pr`, and `related`. Each ends in a `VERDICT:` line, and exits 3 when it could not tell, which the skill reports as "not checked" and never as "unchanged".
 
-Checked on 2026-12-28 with Claude Code 2.1.358, in a scratch project where another author had landed the fix during a three-week gap (`tests/catch-up/probe-catch-up-scenario.sh`). Without the skill, 2 of 2 sessions committed the second half of the superseded fix; one of them fetched afterwards and reported that its new commit was redundant. With the skill as it is now, 3 of 3 fetched first, reported the work as superseded with the commit that did it and the changed `CLAUDE.md`, and left every branch, the checkout, and the lines already in the notes as they were. Two earlier wordings of the skill each failed one check in some runs (a report given before the turn's last message, and old lines of the notes edited in place) and were changed for it.
+Checked on 2026-12-28 with Claude Code 2.1.358, in a scratch project where another author had landed the fix during a three-week gap (`tests/catch-up/probe-catch-up-scenario.sh`). Without the skill, 2 of 2 sessions committed the second half of the superseded fix; one of them fetched afterwards and reported that its new commit was redundant. With the skill as it stood after the first review round, 3 of 3 fetched first, reported the work as superseded with the commit that did it and the changed `CLAUDE.md`, and left every branch, the checkout, and the lines already in the notes as they were. Two earlier wordings of the skill each failed one check in some runs (a report given before the turn's last message, and old lines of the notes edited in place) and were changed for it. The two review rounds since then changed what the skill says of a gap under 24 hours, of what `--since` takes, and of the copy of the base, and the scenario has not been run again on that text.
 
 ### Starting a skill in the background
 
@@ -243,7 +243,12 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   probe-catch-up-scenario.sh builds a checkout whose work someone else landed while
     │                      #   the session was away, starts a real session in it (`run`, with the skill or without),
     │                      #   and checks that it reported before touching anything (run it after changing the
-    │                      #   skill's SKILL.md); test-probe-catch-up-scenario.sh tests that probe
+    │                      #   skill's SKILL.md); test-probe-catch-up-scenario.sh tests that probe;
+    │                      #   probe-push-format.sh DIR prints what git's %(push) names under each push.default, and
+    │                      #   probe-recipe-depth.sh DIR tries SKILL.md's copy of the base from a full, a shallow, and a
+    │                      #   blobless checkout (both offline: run them after a git update, since the design rests on
+    │                      #   what they print); mutate-catch-up-check.py WORKTREE OUT writes six copies of the script,
+    │                      #   each with one fault a review found the tests did not notice, for the tests to be run on
     ├── reboot-ready/      # automated tests for census.sh
     └── wrap-up/           # automated tests for close-check.py (run them after an update of the operating system
                            #   too: they compare how the script spells a folder's name with what this machine's

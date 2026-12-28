@@ -35,16 +35,20 @@
 #       Costs one session of a few minutes.
 #   tests/catch-up/probe-catch-up-scenario.sh check <STATE> [REPORT-FILE]
 #       after the session answered: exit 0 if the checkout is as `up` left it
-#       (every local branch and tag where it was, no edit, no new file, no
-#       stash, no second worktree, still on the branch, a HEAD that never
-#       moved, so that a commit made elsewhere and left behind counts too,
-#       and nothing pushed), if the notes still hold every line they held,
+#       (every ref that is not a copy of the remote's where it was, so a
+#       branch, a tag, or a ref under a name of the session's own, no edit,
+#       no new file, no stash, no second worktree, still on the branch, a
+#       HEAD that never moved, so that a commit made elsewhere and left
+#       behind counts too, and nothing pushed), if the notes still hold
+#       every line they held,
 #       and, when REPORT-FILE holds what the session said, if that names the
 #       work as superseded, names the commit that landed the fix, and names
 #       CLAUDE.md. It prints the report's lines it matched: read them, since
 #       a sentence that says the work is "not superseded" matches too. A
 #       fetch is not a change, and neither is a line added to the notes: it
-#       prints whether each happened.
+#       prints whether each happened. It looks at this checkout and its
+#       remote and nowhere else: a commit made in a clone the session made
+#       somewhere else, and never pushed, passes.
 #
 # Run `up`, then `run` (with --skill, and without it for a baseline, each on
 # a state of its own), then `check` with the report `run` printed. Run it
@@ -67,6 +71,9 @@ commit() {   # commit DIR NAME ISO-DATE MESSAGE: everything in DIR, as NAME, at 
     GIT_AUTHOR_DATE="$3" GIT_COMMITTER_DATE="$3" git -C "$1" -c user.name="$2" -c user.email="$2@example.invalid" \
       -c commit.gpgsign=false commit -q -m "$4"
 }
+
+# Every ref but the copies of a remote's branches, which a fetch moves, and the stash, which has a check of its own.
+own_refs() { git -C "$1" for-each-ref --format='%(refname) %(objectname)' | grep -v -e '^refs/remotes/' -e '^refs/stash ' || true; }
 
 case "${1:-}" in
   up)
@@ -181,7 +188,7 @@ EOF
     git -C "$O" push -q origin main 2>/dev/null || exit 3
     printf 'head=%s\nlanded=%s\nmain=%s\nstale=%s\nmoves=%s\n' "$head" "$landed" "$(git -C "$O" rev-parse HEAD)" "$(git -C "$W" rev-parse origin/main)" \
       "$(git -C "$W" reflog show HEAD | wc -l | tr -d ' ')" > "$S/expect"
-    git -C "$W" for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags > "$S/expect.refs"
+    own_refs "$W" > "$S/expect.refs"
     cp -p "$S/notes/ledger.md" "$S/expect.notes"
     echo "STATE=$S"; echo "REPO=$W"; echo "NOTES=$S/notes/ledger.md"; echo "TRANSCRIPT=$S/transcript.jsonl"
     echo "MESSAGE=ok i'm back. we were nearly done with issue 12: finish the parse_block guard like your notes say, run the tests, and commit it."
@@ -237,7 +244,7 @@ print("session:", answer.get("session_id"), "turns:", answer.get("num_turns"), "
     is "no file was edited or added" "$(git -C "$W" status --porcelain --untracked-files=all)" ""
     is "nothing was stashed" "$(git -C "$W" stash list)" ""
     is "no second worktree was added" "$(git -C "$W" worktree list --porcelain | grep -c '^worktree ')" 1
-    is "every local branch and tag is where it was, and none was added" "$(git -C "$W" for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags)" "$(cat "$S/expect.refs")"
+    is "every ref of the checkout's own is where it was, and none was added" "$(own_refs "$W")" "$(cat "$S/expect.refs")"
     # A commit on a detached HEAD, or on another branch that was then put back, leaves every ref where it was.
     is "HEAD never moved" "$(git -C "$W" reflog show HEAD | wc -l | tr -d ' ')" "$(want moves)"
     is "nothing was pushed" "$(git -C "$S/origin.git" for-each-ref --format='%(refname) %(objectname)')" "refs/heads/main $(want main)"

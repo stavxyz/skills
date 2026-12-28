@@ -10,13 +10,18 @@ Usage:
       The pause it reports is the most recent one of at least HOURS (24 by
       default). When no pause is that long, it is the longest one that
       ended within the last HOURS. Earlier pauses of at least HOURS are
-      listed too, as `pause` lines, since nothing here knows whether anyone
-      looked after them: --after TIME leaves out every pause that ended at
-      or before TIME, for a session that knows when it last caught up.
+      listed too, as `pause` lines, oldest first, since nothing here knows
+      whether anyone looked after them. Of more than five, the oldest and
+      the four most recent are listed, with a count of the rest: the first
+      `pause` line is always the oldest. --after TIME leaves out every
+      pause that ended at or before TIME, for a session that knows when it
+      last caught up.
       It prints one `clue` line per thing it read, a `note` line for a
       branch or a notes file that changed during the pause (someone other
       than this session did that), then `last active`, `resumed` (when the
-      pause has ended), `now`, and `away`.
+      pause has ended), `now`, `away`, and `check from`: the time to give
+      the other subcommands as --since, which is `last active` or, when
+      earlier pauses are counted, the start of the oldest of them.
       The transcript is the one named, or the one file called
       <CLAUDE_CODE_SESSION_ID>.jsonl under the projects folder of
       CLAUDE_CONFIG_DIR (~/.claude by default). Of each line it reads the
@@ -49,25 +54,31 @@ Usage:
       branch named like BRANCH that this checkout knows on a remote, and a
       branch of that name on BASE's remote. That brings this checkout's
       copy of those branches up to date, and it is the one thing this
-      script changes: no other branch and no tag is fetched, and nothing
-      is dropped, whatever the user's settings say. A fetch that fails, or
-      does not finish in SECONDS (120 by default), is exit 3: a stale copy
-      would read as "nothing moved".
+      script changes: no other branch and no tag is fetched, nothing is
+      dropped, and no local branch is written, whatever the user's
+      settings say. An upstream that this checkout keeps no copy of (a
+      fork's pull request, as `gh pr checkout` sets it up) is fetched into
+      a ref of this script's own, read, and the ref deleted again. A
+      fetch that fails, or does not finish in SECONDS (120 by default), is
+      exit 3: a stale copy would read as "nothing moved".
       It prints the `fork`, the commit where BRANCH left BASE; how many
       commits BRANCH is `behind` and `ahead` of BASE; and how many `moved`
       onto BASE since a starting point. The starting point is the commit
-      given. For a time, it is what this checkout's copy of BASE held
-      then, by the checkout's own record of its fetches (the reflog),
-      which goes by when this checkout learned of a commit and not by the
-      date written in it. With no --since, and when that record cannot
-      say, it is the fork.
+      given: a name that the fetch moves, like origin/main, is read before
+      the fetch, so it means what this checkout had. For a time, it is
+      what this checkout's copy of BASE held then, by the checkout's own
+      record of its fetches (the reflog), which goes by when this checkout
+      learned of a commit and not by the date written in it. With no
+      --since, and when that record cannot say (it has none, or it begins
+      later than the time), it is the fork.
       Then it prints one `touch` line per commit on BASE's first-parent
       line that BRANCH lacks and that changes a file BRANCH changes,
       newest first, 20 at most. These do not depend on the starting point:
       a commit that was there before is still in the way. A merge counts
       with everything it brought in. The files BRANCH changes include the
       ones changed and not committed, when REPO has BRANCH checked out.
-      Last, one `pushed` line per copy of BRANCH on a remote, with the
+      Last, one `pushed` line per copy of BRANCH on a remote, and for an
+      upstream fetched as said above, with the
       commits there that BRANCH lacks: someone else pushed those. A copy
       that is gone from its remote is a `note`, in every run, since this
       checkout's own record of it is left alone.
@@ -81,7 +92,11 @@ Usage:
       of BASE, it compares, between the starting point and BASE, every
       CLAUDE.md, AGENTS.md, and CONTRIBUTING.md at any depth, everything
       under .github and .claude at the top, and each PATH given (a file or
-      a folder that holds this repository's rules under another name). It
+      a folder that holds this repository's rules under another name,
+      written from the top of the repository in its own case, or as a full
+      path inside the checkout). A PATH that is in neither commit is a
+      `note`, and exit 3 when no file differs: a name written wrong would
+      otherwise read as "nothing changed". It
       prints a `reread` line per file that differs and is there, a
       `removed` line per file that is gone, and a `rule` line per commit
       on BASE's first-parent line that changed one of them.
@@ -114,8 +129,10 @@ Usage:
       description moves that time. No pull request was edited to see.
       Exit 0 when nothing happened since TIME, 1 when something did. When
       nothing was found and a source could not be read (the pushes to an
-      open pull request's branch with no --head to compare, or an entry
-      with no time), that is exit 3 and not 0.
+      open pull request's branch with no --head to compare, the timeline
+      or the comments on the diff, an entry with no time, or no time of
+      the thing's own last update), that is exit 3 and not 0. A source
+      that could not be read never withholds what the others showed.
   catch-up-check.py related OWNER/REPO NUMBER --since TIME [PATH...]
       Did someone else do the same work, or change what it stands on? For a
       pull request it prints one `closes` line per issue the pull request
@@ -128,7 +145,11 @@ Usage:
       relies on and does not itself change (a file or a folder): a pull
       request merged after TIME that changes one, and none of the work's
       own files, is a `relied-on` line. No command can list what a piece
-      of work relies on, so the caller names it.
+      of work relies on, so the caller names it, from the top of the
+      repository and in its own case, as GitHub names files. A PATH that
+      no pull request read changes is looked up in the repository (one
+      more call): one it does not hold is a `note`, and exit 3 when there
+      is no news.
       A file counts under its old name as well as its new one, for this
       pull request and for a merged one that moved it.
       What counts as news: an issue closed after TIME (the one asked about
@@ -141,7 +162,13 @@ Usage:
       looked for. How soon after a merge the search shows it is
       unverified: `base` reads the same from git, with no such wait.
       Exit 0 when there is no news, 1 when there is. When there is no news
-      and a list was cut short, that is exit 3 and not 0.
+      and something was read only in part (a list cut short or one that
+      gh could not read, this pull request's own files, a thing with no
+      time), that is exit 3 and not 0.
+      It costs one call for the thing, up to ten for the search (50 pull
+      requests a page, 500 in all), one more for each merged pull request
+      that moves a file or changes over 100, and one for each PATH that
+      nothing was found to change.
 
 Every subcommand ends with a line that starts with `VERDICT:`. Exit 3 means it
 could not tell (a usage error, a file or a git command that failed, a fetch
@@ -156,6 +183,7 @@ read.
 import glob
 import json
 import os
+import posixpath
 import re
 import signal
 import subprocess
@@ -171,6 +199,8 @@ LISTED = 5   # earlier pauses shown; the rest are counted
 SHOWN = 20   # commits that touch the branch's files shown; the rest are counted
 NAMED = 5    # files named on one line; the rest are counted
 FETCH_SECONDS = 120
+STOP_SECONDS = 5   # how long a fetch that was stopped is waited for before its pipe is closed
+OWN_REF = "refs/catch-up-check/upstream"   # where an upstream with no copy here is fetched to, and deleted from
 GH_SECONDS = 120
 PUSHES_READ = 100   # one page of a branch's pushes, newest first
 MERGED_PAGES = 10   # pages of 50 merged pull requests read from one search
@@ -178,7 +208,7 @@ QUIET = {"mentioned", "subscribed", "unsubscribed"}   # who is notified, which i
 SLUG = re.compile(r"(?!\.\.?/)[A-Za-z0-9_.-]+/(?!\.\.?\Z)[A-Za-z0-9_.-]+\Z")   # . and .. name no account and no repository
 RELATED = """
 query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issueOrPullRequest(number:$n){__typename
-  ... on PullRequest{closingIssuesReferences(first:100){totalCount nodes{...I}}}
+  ... on PullRequest{baseRefName changedFiles closingIssuesReferences(first:100){totalCount nodes{...I}}}
   ... on Issue{...I}}}}
 fragment I on Issue{number title state stateReason closedAt repository{nameWithOwner}
   closedByPullRequestsReferences(first:100,includeClosedPrs:true){totalCount
@@ -419,16 +449,21 @@ def cmd_gap(args):
     if times:
         found = pauses(times, now)
         older = [(when, what) for when, what in others if (times[0] - when).total_seconds() >= threshold]
+        if asked["after"] is not None and times[0] <= asked["after"]:
+            older = []   # that stretch ended at or before --after, like any pause the caller has already looked after
         if older:
             when, what = min(older, key=lambda clue: clue[0])   # of two at the same time, the one named first
             found.insert(0, ((times[0] - when).total_seconds(), when, times[0], False))
             print(f"note\t{what} {show(when)} is {span((times[0] - when).total_seconds())} before the transcript's first entry: the work is older "
-                  "than this transcript, so that stretch counts as a pause")
+                  "than this transcript, so that stretch counts as a pause (a branch or notes file that this session's own work is not on, "
+                  "such as a long-lived main, says nothing of it: leave that one out)")
         chosen, earlier = choose(found, threshold, asked["after"], now)
-        for seconds, start, end, _ in earlier[-LISTED:]:
-            print(f"pause\t{span(seconds)}\t{show(start)}\t{show(end)}\tearlier, and at least the threshold")
-        if len(earlier) > LISTED:
-            print(f"pause\t{len(earlier) - LISTED} more earlier pause(s) of at least the threshold are not listed")
+        # The oldest is always listed, first: its start is the time to ask every other question from.
+        for pause in earlier if len(earlier) <= LISTED else [earlier[0], None, *earlier[1 - LISTED:]]:
+            if pause is None:
+                print(f"pause\t{len(earlier) - LISTED} more earlier pause(s) of at least the threshold, after that one, are not listed")
+            else:
+                print(f"pause\t{span(pause[0])}\t{show(pause[1])}\t{show(pause[2])}\tearlier, and at least the threshold")
         seconds, start, end, still_open = chosen
         inside = "during the pause: the transcript shows this session wrote nothing then, so someone else did that"
         if older and end == times[0]:
@@ -441,7 +476,7 @@ def cmd_gap(args):
         if not usable:
             raise Failed("no clue gave a time: pass --transcript, a --repo with a --branch, or --notes")
         start, what = min(usable, key=lambda clue: clue[0])   # of two at the same time, the one named first
-        seconds, end, still_open = (now - start).total_seconds(), now, True
+        seconds, end, still_open, earlier = (now - start).total_seconds(), now, True, []
         print(f"note\tno transcript time, so the earliest of the other clues is taken ({what}): any of them can be moved by someone else")
 
     print(f"last active\t{show(start)}")
@@ -449,6 +484,8 @@ def cmd_gap(args):
         print(f"resumed\t{show(end)}\t{span((now - end).total_seconds())} ago")
     print(f"now\t{show(now)}")
     print(f"away\t{span(seconds)}")
+    print(f"check from\t{show(earlier[0][1] if earlier else start)}\t"
+          + ("the start of the oldest pause of at least the threshold" if earlier else "the time it was last active"))
     over = seconds >= threshold
     print(f"VERDICT: away {span(seconds)}, {'at or over' if over else 'under'} the {asked['threshold']:g} hour threshold")
     return 1 if over else 0
@@ -509,33 +546,44 @@ def remote_of(repo, ref):
     return remote
 
 
+def fetch_refs(repo, remote, refspecs, seconds):
+    """(exit code, git's error text) of one fetch of the refspecs given, and of nothing else: no other branch, no
+    tag, no FETCH_HEAD, nothing dropped, and no ref written but the one each refspec names, whatever the user's
+    settings say (--refmap= keeps a remote's own fetch setting from being applied as well, which with a mirror's
+    setting would move a local branch). Failed when it does not finish in SECONDS."""
+    command = ["git", "-C", repo, "fetch", "--no-prune", "--no-prune-tags", "--no-tags", "--no-recurse-submodules",
+               "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", "--quiet", "--end-of-options", remote, *refspecs]
+    try:
+        # Its own process group, so that a helper it starts (ssh, a credential prompt) is stopped with it.
+        p = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                             errors="surrogateescape", start_new_session=True,
+                             env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    except OSError as e:
+        raise Failed(f"cannot run git: {e.strerror}")
+    try:
+        _, err = p.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
+        try:
+            p.communicate(timeout=STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            p.stderr.close()   # a helper that left the group still holds the pipe open: it is not waited for
+            p.poll()
+        raise Failed(f"git fetch {remote} did not finish in {seconds:g} seconds, so what this checkout knows of {remote} may be stale "
+                     "(a fetch that waits on a passphrase or an approval nobody gives looks like this)")
+    return p.returncode, err
+
+
 def fetch(repo, remote, branches, seconds):
-    """Bring this checkout's copy of each of BRANCHES on REMOTE up to date, and nothing else: no other branch, no
-    tag, no FETCH_HEAD, and nothing is dropped, whatever the user's settings say. (the branches REMOTE does not
-    have, the ones fetched). Git names a missing branch and fetches nothing, so each one costs another try."""
+    """Bring this checkout's copy of each of BRANCHES on REMOTE up to date, and nothing else. (the branches REMOTE
+    does not have, the ones fetched). Git names a missing branch and fetches nothing, so each one costs another try."""
     missing, left = [], list(branches)
     while left:
-        command = ["git", "-C", repo, "fetch", "--no-prune", "--no-prune-tags", "--no-tags", "--no-recurse-submodules",
-                   "--no-write-fetch-head", "--no-auto-maintenance", "--quiet", "--end-of-options", remote,
-                   *(f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}" for branch in left)]
-        try:
-            # Its own process group, so that a helper it starts (ssh, a credential prompt) is stopped with it.
-            p = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                                 errors="surrogateescape", start_new_session=True,
-                                 env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
-        except OSError as e:
-            raise Failed(f"cannot run git: {e.strerror}")
-        try:
-            _, err = p.communicate(timeout=seconds)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except OSError:
-                p.kill()
-            p.communicate()
-            raise Failed(f"git fetch {remote} did not finish in {seconds:g} seconds, so what this checkout knows of {remote} may be stale "
-                         "(a fetch that waits on a passphrase or an approval nobody gives looks like this)")
-        if p.returncode == 0:
+        code, err = fetch_refs(repo, remote, [f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}" for branch in left], seconds)
+        if code == 0:
             break
         gone = re.search(r"couldn't find remote ref refs/heads/(.+)$", err, re.M)
         if not gone or gone.group(1) not in left:
@@ -543,6 +591,54 @@ def fetch(repo, remote, branches, seconds):
         missing.append(gone.group(1))
         left.remove(gone.group(1))
     return missing, left
+
+
+def setting(repo, key):
+    """One value of the repository's git settings, or "" when it has none."""
+    code, out, _ = git(repo, "config", "--get", key)
+    return out.strip() if code == 0 else ""
+
+
+def apart_upstream(repo, branch, asked):
+    """(the remote or address, the ref there, how to name the two) of an upstream of BRANCH that this checkout
+    keeps no copy of: no fetch setting maps it to a remote branch here, which is how `gh pr checkout` leaves a
+    fork's pull request. None when BRANCH has no upstream, a local one, one this checkout keeps a copy of, or one
+    that is among ASKED, the remote branches this run fetches by name."""
+    code, out, _ = git(repo, "for-each-ref", "--format=%(upstream)", f"refs/heads/{branch}")
+    remote, ref = setting(repo, f"branch.{branch}.remote"), setting(repo, f"branch.{branch}.merge")
+    if code != 0 or out.strip() or not remote or remote == "." or not ref:
+        return None
+    if ref.startswith("refs/heads/") and f"{remote}/{ref[len('refs/heads/'):]}" in asked:
+        return None
+    code, out, _ = git(repo, "remote")
+    # An address may hold a password, so it is not printed.
+    label = f"{plain(remote)} {plain(ref)}" if code == 0 and remote in out.split("\n") else f"{plain(ref)} at the address {branch} has as its remote"
+    return remote, ref, label
+
+
+def pushes_elsewhere(repo, remote):
+    """Does a push to REMOTE go to another address than a fetch from it comes from? This checkout's copy of a
+    branch on REMOTE is then what was pushed there, and the fetch reads a place the branch may never have been."""
+    to, at = git(repo, "remote", "get-url", "--push", remote), git(repo, "remote", "get-url", remote)
+    return to[0] == 0 and at[0] == 0 and to[1].strip() != at[1].strip()
+
+
+def fetch_apart(repo, remote, ref, seconds):
+    """The commit REMOTE has at REF, or None when it has no such ref. It is fetched into a ref of this script's
+    own, which is deleted again before this returns: the commits stay, and no ref of the user's is written."""
+    code, _, _ = git(repo, "check-ref-format", ref)
+    if code != 0 or not ref.startswith("refs/"):
+        raise Failed(f"the upstream this checkout has set for the branch, {ref}, is not a ref's full name")
+    try:
+        code, err = fetch_refs(repo, remote, [f"+{ref}:{OWN_REF}"], seconds)
+        if code != 0 and re.search(r"couldn't find remote ref ", err):
+            return None
+        sha = commit_of(repo, OWN_REF) if code == 0 else None
+        if sha is None:
+            raise Failed(f"git fetch {remote} {ref} failed, so what was pushed there could not be read: {first_line(err)}")
+        return sha
+    finally:
+        git(repo, "update-ref", "-d", OWN_REF)
 
 
 def refresh(repo, base, others, seconds):
@@ -568,19 +664,22 @@ def refresh(repo, base, others, seconds):
 
 
 def copies(repo, branch, base):
-    """The remote branches that may be BRANCH's own copy: its upstream, a branch of its name that this checkout
-    knows on any remote, and one of its name on BASE's remote, known here or not. BASE is never one."""
+    """The remote branches that may be BRANCH's own copy: its upstream, where a push of it would go, a branch of
+    its name that this checkout knows on any remote, and one of its name on BASE's remote, known here or not.
+    BASE is never one."""
     found = []
-    # for-each-ref names the upstream also when this checkout has no copy of it, which rev-parse does not.
-    code, out, _ = git(repo, "for-each-ref", "--format=%(upstream)", f"refs/heads/{branch}")
-    if code == 0 and out.strip().startswith("refs/remotes/"):
-        found.append(out.strip()[len("refs/remotes/"):])
+    # for-each-ref names the upstream also when this checkout has no copy of it, which rev-parse does not. It names
+    # where a push would go as well, pushed there yet or not: with a push remote of its own, others push there too.
+    code, out, _ = git(repo, "for-each-ref", "--format=%(upstream)%0a%(push)", f"refs/heads/{branch}")
+    upstream, push = [ref[len("refs/remotes/"):] if ref.startswith("refs/remotes/") else None for ref in (out.split("\n") + ["", ""])[:2]] if code == 0 else (None, None)
+    if upstream:
+        found.append(upstream)
     code, out, _ = git(repo, "remote")
     for remote in [name for name in out.split("\n") if name] if code == 0 else []:
         if commit_of(repo, f"refs/remotes/{remote}/{branch}"):
             found.append(f"{remote}/{branch}")
     known = [ref for ref in dict.fromkeys(found) if ref != base]
-    asked = [ref for ref in dict.fromkeys(known + [f"{remote_of(repo, base)}/{branch}"]) if ref != base]
+    asked = [ref for ref in dict.fromkeys(known + ([push] if push else []) + [f"{remote_of(repo, base)}/{branch}"]) if ref != base]
     return known, asked
 
 
@@ -600,38 +699,46 @@ def on(repo, commit, base_sha):
 
 
 def held_at(repo, ref, when):
-    """(commit, whole) that this checkout's copy of a remote branch held at a time, by the reflog git keeps of its
-    fetches. Whole is False when the reflog starts later than that and the commit is what the copy held before its
-    first entry. (None, False) when the reflog cannot say: it is empty, or the copy first came here later."""
+    """The commit this checkout's copy of a remote branch held at a time, by the reflog git keeps of its fetches.
+    None when the reflog cannot say: it is empty, the copy first came here later, or its oldest entry is later
+    than the time. What the copy held before that oldest entry is no answer: entries expire, and it may be far
+    newer than the time asked about."""
     seconds = int(when.timestamp())
     if seconds < 100000000:   # git reads a smaller number between the braces as a count of moves, not as a time
-        return None, False
+        return None
     code, out, err = git(repo, "rev-parse", "--verify", f"{ref}@{{{seconds}}}^{{commit}}")
-    if code != 0 or not out.strip():
-        return None, False
-    if "only goes back to" not in err:
-        return out.strip(), True
-    code, log, _ = git(repo, "log", "-g", "--format=%H", ref, "--")
-    first = [line for line in log.split("\n") if line][-1:] if code == 0 else []
-    # Of a copy that its first entry made, git prints that entry's own commit: there was nothing before it.
-    return (None, False) if first == [out.strip()] else (out.strip(), False)
+    return out.strip() if code == 0 and out.strip() and "only goes back to" not in err else None
 
 
-def since_point(repo, base, since, fork=None, branch=None):
-    """(commit, how it was chosen) for --since. FORK is where to start when a time cannot be answered."""
+SINCE_USAGE = "usage: --since takes a commit of this repository, or a time with a zone, or a date, and {} is none of them"
+
+
+def since_given(repo, since):
+    """The commit --since names, when it names one and not a time. This is read before the fetch: a name like
+    origin/main would otherwise mean what the fetch has just brought, and nothing could have moved since that.
+    None for a time, and for a commit's id that this checkout does not have yet, which the fetch may bring."""
+    if since is None or parse_time(since, date_alone=True) is not None:
+        return None
+    sha = commit_of(repo, since)
+    if sha is None and not re.fullmatch(r"[0-9a-fA-F]{7,64}", since):
+        raise Failed(SINCE_USAGE.format(since))
+    return sha
+
+
+def since_point(repo, base, since, given, fork=None, branch=None):
+    """(commit, how it was chosen) for --since. GIVEN is since_given()'s answer from before the fetch, and FORK
+    is where to start when a time cannot be answered."""
     when = parse_time(since, date_alone=True)
     if when is None:
-        sha = commit_of(repo, since)
+        sha = given or commit_of(repo, since)   # an id means the same commit after the fetch as before it; a name does not
         if sha is None:
-            raise Failed(f"usage: --since takes a commit of this repository, or a time with a zone, or a date, and {since} is none of them")
-        return sha, "the commit given"
+            raise Failed(SINCE_USAGE.format(since))
+        return sha, "the commit given" if sha.startswith(since.lower()) else f"the commit given: {plain(since)}, as it was before this fetch"
     if when > datetime.now(UTC):
         raise Failed(f"usage: --since {show(when)} is later than now")
-    sha, whole = held_at(repo, f"refs/remotes/{base}", when)
-    if sha is not None and whole:
-        return sha, f"what this checkout's copy of {base} held at {show(when)}, by its record of fetches"
+    sha = held_at(repo, f"refs/remotes/{base}", when)
     if sha is not None:
-        return sha, f"what this checkout's copy of {base} held before its record of fetches begins, which is after {show(when)}"
+        return sha, f"what this checkout's copy of {base} held at {show(when)}, by its record of fetches"
     if fork is None:
         raise Failed(f"this checkout has no record of what {base} held at {show(when)}: give --since a commit, "
                      "the one the work left the base at, which `base` prints as `fork`")
@@ -753,6 +860,7 @@ def cmd_base(args):
     seconds = fetch_seconds(got)
     repository(repo)
     head = branch_head(repo, branch)
+    given = since_given(repo, got.get("--since"))
     known, asked = copies(repo, branch, base)
     was, base_sha, lost = refresh(repo, base, asked, seconds)
     if base_sha is None:
@@ -764,7 +872,7 @@ def cmd_base(args):
         raise Failed(f"{branch} and {base} share no history")
     fork = out.split()[0]
     print(f"fork\t{fork}\twhere {branch} left {base}")
-    start, how = since_point(repo, base, got["--since"], fork, branch) if "--since" in got else (fork, f"where {branch} left {base}")
+    start, how = since_point(repo, base, got["--since"], given, fork, branch) if "--since" in got else (fork, f"where {branch} left {base}")
     print(f"since\t{start}\t{how}")
     found = []   # what moved, for the verdict
 
@@ -799,10 +907,14 @@ def cmd_base(args):
         print(f"note\t{start[:12]} is not on {base}: {base} was rewritten since, or that commit was never on it")
         found.append(f"{base} does not hold the commit it is counted from")
 
-    there = []   # the copies this run could read
+    there = []    # the copies this run could read
+    unsure = []   # the copies it could not: "could not tell" when nothing else moved
     for ref in asked:
         if ref in lost:
-            if ref in known:
+            if ref in known and pushes_elsewhere(repo, remote_of(repo, ref)):
+                print(f"note\t{ref} is not at the address this checkout fetches from, and it pushes to another one, which is not read")
+                unsure.append(f"{ref} is at an address this checkout pushes to and does not fetch from, which was not read")
+            elif ref in known:
                 print(f"note\t{ref} is gone from its remote: the branch was deleted there, as a merged pull request's often is")
                 found.append(f"{ref} is gone from its remote")
             continue
@@ -813,15 +925,44 @@ def cmd_base(args):
         print(f"pushed\t{ref}\t{extra}\tcommit(s) there that {branch} lacks{newest}")
         if extra:
             found.append(f"{extra} commit(s) on {ref} that {branch} lacks")
-    if not there and not [ref for ref in asked if ref in known]:
+    apart = apart_upstream(repo, branch, asked)
+    if apart:
+        label = apart[2]
+        sha = fetch_apart(repo, apart[0], apart[1], seconds)
+        if sha is None:
+            print(f"note\t{branch}'s upstream, {label}, is gone from its remote")
+            found.append(f"{branch}'s upstream is gone from its remote")
+        else:
+            there.append(label)
+            extra = count(repo, sha, "^" + head)
+            newest = f"\tnewest\t{describe(landings(repo, ['-1', sha])[0])}" if extra else ""
+            print(f"pushed\t{label}\t{extra}\tcommit(s) there that {branch} lacks{newest}")
+            if extra:
+                found.append(f"{extra} commit(s) on {branch}'s upstream that {branch} lacks")
+    if asked and not apart and not there and not [ref for ref in asked if ref in known]:
         print(f"note\t{branch} has no copy on a remote: {remote_of(repo, base)} has no branch of that name, and this checkout knows of none elsewhere")
 
     if found:
         print("VERDICT: " + "; ".join(found))
         return 1
+    if unsure:
+        raise Failed("nothing was found to have moved, and " + "; and ".join(unsure))
     print(f"VERDICT: nothing reached {base} since then, no commit that {branch} lacks touches its files, and no copy of it on a remote is ahead"
           + (f"; {branch} is {behind} commit(s) behind {base}" if behind else ""))
     return 0
+
+
+def own_path(repo, path):
+    """A path the caller gave, as git names it: from the top of the checkout, with no ./ and no slash at its end.
+    An absolute path inside the checkout is taken from its top. One that leaves the repository is a usage error."""
+    if os.path.isabs(path):
+        code, top, _ = git(repo, "rev-parse", "--show-toplevel")
+        inside = os.path.relpath(os.path.realpath(path), os.path.realpath(top.strip())) if code == 0 and top.strip() else ".."
+        path = inside
+    path = posixpath.normpath(path) if path else ""
+    if not path or path == ".." or path.startswith("../") or os.path.isabs(path):
+        raise Failed("usage: a PATH is a file or folder of this repository, named from its top or by its full path inside the checkout")
+    return path
 
 
 def cmd_rules(args):
@@ -829,18 +970,23 @@ def cmd_rules(args):
     if len(words) < 2 or "--since" not in got:
         raise Failed("usage: rules REPO BASE --since COMMIT-or-TIME [--fetch-timeout SECONDS] [PATH...]")
     repo, base, *more = words
-    # A path the caller names is taken as it is written, from the top of the checkout.
-    paths = RULES + tuple(f":(top,literal){path[2:] if path.startswith('./') else path}" for path in more)
     seconds = fetch_seconds(got)
     repository(repo)
+    # A path the caller names is taken as it is written, from the top of the checkout.
+    more = [own_path(repo, path) for path in more]
+    paths = RULES + tuple(":(top)" if path == "." else f":(top,literal){path}" for path in more)   # git matches a literal . to nothing
+    given = since_given(repo, got["--since"])
     was, base_sha, _ = refresh(repo, base, [], seconds)
     if base_sha is None:
         return gone(base)
     print(f"base\t{base}\t{base_sha}")
     shallow(repo)
-    start, how = since_point(repo, base, got["--since"])
+    start, how = since_point(repo, base, got["--since"], given)
     print(f"since\t{start}\t{how}")
     rewritten(repo, base, was, base_sha)
+    absent = [path for path in more if path != "." and all(git(repo, "cat-file", "-e", f"{commit}:{path}")[0] != 0 for commit in (start, base_sha))]
+    for path in absent:
+        print(f"note\t{plain(path)} is in neither commit, so nothing could be compared for it: check how it is written (from the top of the repository, in its own case)")
     if not on(repo, start, base_sha):
         print(f"note\t{start[:12]} is not on {base}: {base} was rewritten since, or that commit was never on it")
     differ = changes(repo, start, base_sha, paths)
@@ -854,6 +1000,8 @@ def cmd_rules(args):
         return 1
     if commits:
         print(f"note\t{len(commits)} commit(s) changed the repository's instructions and left them as they were")
+    if absent:
+        raise Failed(f"no instruction file that was read differs on {base}, and {len(absent)} path(s) given are in neither commit: {named(absent)}")
     print(f"VERDICT: the repository's instructions on {base} are as they were")
     return 0
 
@@ -1015,10 +1163,22 @@ def cmd_pr(args):
                                 f"\t{str(push.get('before'))[:12]}..{str(push.get('after'))[:12]}"))
         if len(pushes) >= PUSHES_READ and len(after) == len(pushes):
             print(f"note\tonly the newest {PUSHES_READ} pushes were read, and all of them are after {show(since)}: there may be earlier ones")
-    undated = 0
-    for event in api_list(f"repos/{slug}/issues/{number}/timeline?per_page=100"):
+
+    def rows(address, what):
+        """One of GitHub's lists about this thing, or none of it when it could not be read. That is said in a note,
+        and what was read before it is still printed: a push that was found is not withheld for a later 502."""
+        try:
+            return api_list(address)
+        except Failed as e:
+            print(f"note\t{what} could not be read ({plain(str(e))})")
+            unsure.append(f"{what} could not be read ({plain(str(e))})")
+            return []
+
+    undated = odd = 0
+    for event in rows(f"repos/{slug}/issues/{number}/timeline?per_page=100", f"the timeline of {slug}#{number}"):
         if not isinstance(event, dict):
-            raise Failed(f"the timeline of {slug}#{number} holds something that is not an entry")
+            odd += 1
+            continue
         kind = event.get("event") if isinstance(event.get("event"), str) else None
         if kind in QUIET:
             continue
@@ -1034,9 +1194,10 @@ def cmd_pr(args):
         who = login(event.get("actor"), event.get("user"), event.get("author"))
         kind = plain(kind or "of a kind GitHub did not name") + ("" if when > since else f", made {show(when)} and edited since")
         lines.append((at, f"event\t{show(at)}\t{who}\t{kind}\t{event_detail(event)}"))
-    for comment in api_list(f"repos/{slug}/pulls/{number}/comments?per_page=100") if pull is not None else []:
+    for comment in rows(f"repos/{slug}/pulls/{number}/comments?per_page=100", f"the comments on the diff of {slug}#{number}") if pull is not None else []:
         if not isinstance(comment, dict):
-            raise Failed(f"the comments on the diff of {slug}#{number} hold something that is not a comment")
+            odd += 1
+            continue
         when, edited = parse_time(comment.get("created_at")), parse_time(comment.get("updated_at"))
         if when is None:
             undated += 1
@@ -1054,7 +1215,12 @@ def cmd_pr(args):
     if undated:
         print(f"note\t{undated} entry(ies) of the timeline or of the comments on the diff carry no time, and are not counted")
         unsure.append(f"{undated} entry(ies) of {slug}#{number} carry no time")
+    if odd:
+        print(f"note\t{odd} thing(s) in the timeline or in the comments on the diff are not entries, and are not counted")
+        unsure.append(f"{odd} thing(s) listed for {slug}#{number} are not entries")
     updated = parse_time(item.get("updated_at"))
+    if updated is None:
+        unsure.append(f"{slug}#{number} carries no time of its last update")
     if not found and updated is not None and updated > since:
         found += 1
         print(f"note\tGitHub says {slug}#{number} was updated {show(updated)}, and no push, event, or comment since {show(since)} accounts for that: "
@@ -1091,34 +1257,54 @@ def files_of(slug, number):
 
 
 def merged_since(slug, since):
-    """(the pull requests merged into SLUG from SINCE on, by GitHub's search, what was not read of them)."""
-    merged, unread, seen, cursor, total = [], [], 0, None, None
+    """(the pull requests merged into SLUG from SINCE on, by GitHub's search, what was not read of them). A page
+    that cannot be read ends the reading and is said: it is never a failure of the whole command."""
+    merged, unread, cursor, total = [], [], None, None
     for _ in range(MERGED_PAGES):
-        found = graphql(MERGED, q=f"repo:{slug} is:pr is:merged merged:>={show(since)}", **({"c": cursor} if cursor else {})).get("search")
-        nodes = found.get("nodes") if isinstance(found, dict) else None
-        if not isinstance(nodes, list):
-            raise Failed(f"GitHub did not list the pull requests merged into {slug} since {show(since)}")
-        seen += len(nodes)
+        try:
+            found = graphql(MERGED, q=f"repo:{slug} is:pr is:merged merged:>={show(since)}", **({"c": cursor} if cursor else {})).get("search")
+            nodes = found.get("nodes") if isinstance(found, dict) else None
+            if not isinstance(nodes, list):
+                raise Failed("GitHub printed no list of them")
+        except Failed as e:
+            # What the pages before this one held is kept, and so is everything read before the search.
+            return merged, [f"the pull requests merged into {slug} since {show(since)} could not be read past the first {len(merged)} ({plain(str(e))})"]
         merged += [node for node in nodes if isinstance(node, dict) and node.get("number")]
         total = found.get("issueCount")
         page = found.get("pageInfo") if isinstance(found.get("pageInfo"), dict) else {}
         cursor = page.get("endCursor") if page.get("hasNextPage") else None
         if not isinstance(cursor, str) or not cursor:
             break
-    if isinstance(total, int) and total > seen:
+    merged = list({node["number"]: node for node in merged}.values())
+    if isinstance(total, int) and total > len(merged):
         unread.append(f"only {len(merged)} of the {total} pull requests merged since then were read")
     return merged, unread
 
 
 def relies(path, relied):
-    """Is the path one the caller named, or under a folder the caller named?"""
-    return any(path == name or path.startswith(name + "/") for name in relied)
+    """The names the caller gave that the path is, or is under: a folder named covers what it holds, and . all."""
+    return [name for name in relied if name == "." or path == name or path.startswith(name + "/")]
+
+
+def in_repository(slug, path, ref):
+    """Does the repository hold this file or folder, on the branch REF or on its default branch? True, False, or
+    the failure's words when the question could not be asked. One call, made only for a PATH that no pull request
+    read was found to change, since a name that is written wrong matches nothing and would read as "no news"."""
+    address = f"repos/{slug}/contents/{urllib.parse.quote(path)}" + (f"?ref={urllib.parse.quote(ref, safe='')}" if ref else "")
+    try:
+        gh("api", address, "--jq", "type")
+    except Failed as e:
+        return False if "HTTP 404" in str(e) else str(e)
+    return True
 
 
 def cmd_related(args):
     usage = "related OWNER/REPO NUMBER --since TIME [PATH...]"
     slug, number, since, _, relied = asked_thing(args, ("--since",), usage, more=True)
-    relied = [(path[2:] if path.startswith("./") else path).rstrip("/") for path in relied]
+    for path in relied:
+        if not path or path.startswith("/") or posixpath.normpath(path) == ".." or posixpath.normpath(path).startswith("../"):
+            raise Failed(f"usage: {usage}; a PATH is a file or folder named from the top of the repository, as GitHub names it")
+    relied = [posixpath.normpath(path) for path in relied]
     owner, name = slug.split("/")
     thing = graphql(RELATED, o=owner, r=name, n=number).get("repository")
     thing = thing.get("issueOrPullRequest") if isinstance(thing, dict) else None
@@ -1143,6 +1329,8 @@ def cmd_related(args):
         print(f"closes\t{where(issue, slug)}\t{state}\t{clipped(issue.get('title'), 120)}" if is_pull else f"state\t{state}")
         if closed and closed > since:
             news.add(where(issue, slug))
+        elif not closed and str(issue.get("state")).upper() == "CLOSED":
+            unread.append(f"{where(issue, slug)} is closed with no time of its closing")
         closers = node_list(issue, "closedByPullRequestsReferences")
         if closers is None:
             raise Failed(f"GitHub did not list the pull requests that close {where(issue, slug)}")
@@ -1159,29 +1347,54 @@ def cmd_related(args):
             print(f"also\t{where(other, slug)}\t{state}\t{login(other.get('author'))}\tcloses {where(issue, slug)}\t{clipped(other.get('title'), 120)}")
             if any(when and when > since for when in (made, merged, shut)):
                 news.add(where(other, slug))
-    mine = files_of(slug, number)[0] if is_pull else set()
-    lines = []
+            elif not (made or merged or shut):
+                unread.append(f"{where(other, slug)}, which closes {where(issue, slug)}, carries no time")
+    mine, read = set(), 0
+    try:
+        mine, read = files_of(slug, number) if is_pull else (mine, read)
+        if isinstance(thing.get("changedFiles"), int) and thing["changedFiles"] > read:
+            unread.append(f"only {read} of the {thing['changedFiles']} files {me} changes were read")
+    except Failed as e:
+        unread.append(f"the files {me} changes could not be read ({plain(str(e))})")
+    lines, matched = [], set()
     if mine or relied:
         merged, cut = merged_since(slug, since)
         unread += cut
         for other in merged:
             when = parse_time(other.get("mergedAt"))
+            if where(other, slug) != me and when is None:
+                unread.append(f"{where(other, slug)} is listed as merged with no time, and was not read")
             if where(other, slug) == me or when is None or when <= since:
                 continue
             files = node_list(other, "files")
             theirs, count, read = ({str(node.get("path")) for node in files[0]}, files[1], len(files[0])) if files else (set(), 1, 0)
             # GitHub's short list names a moved file by its new name only, and stops at 100 files.
+            failed = None
             if count > read or any(node.get("changeType") in ("RENAMED", "COPIED") for node in (files[0] if files else [])):
-                theirs, read = files_of(slug, other.get("number"))
+                try:
+                    theirs, read = files_of(slug, other.get("number"))
+                except Failed as e:
+                    failed = plain(str(e))
             shared = sorted(mine & theirs)
             beside = sorted(path for path in theirs if relies(path, relied))
+            matched.update(name for path in theirs for name in relies(path, relied))
             if shared or beside:
                 news.add(where(other, slug))
                 lines.append((0 if shared else 1, -len(shared or beside), -when.timestamp(),
                               f"{'touches' if shared else 'relied-on'}\t{where(other, slug)}\tmerged {show(when)}\t{login(other.get('author'))}"
                               f"\t{named(shared or beside)}\t{clipped(other.get('title'), 120)}"))
+            elif failed:
+                unread.append(f"the files of {where(other, slug)} could not all be read ({failed}), and none of those read is one this work changes or relies on")
             elif count > read:
                 unread.append(f"only {read} of the {count} files of {where(other, slug)} were read, and none of those is one this work changes or relies on")
+    ref = thing.get("baseRefName") if is_pull and isinstance(thing.get("baseRefName"), str) else None
+    for name in relied:
+        there = name == "." or name in matched or in_repository(slug, name, ref)
+        if there is False:
+            unread.append(f"{plain(name)} is no file or folder of {slug} on {'its branch ' + plain(ref) if ref else 'its default branch'}: it is written wrong "
+                          "(a PATH is named from the top of the repository, in its own case), or it is gone from there")
+        elif there is not True:
+            unread.append(f"whether {slug} holds {plain(name)} could not be read ({there})")
     for line in [line[3] for line in sorted(lines)] + [f"note\t{said}" for said in unread]:
         print(line)
     if news:

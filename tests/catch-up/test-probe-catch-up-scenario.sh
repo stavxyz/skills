@@ -72,11 +72,14 @@ up; : > "$W/textkit/new.py"; changed "a new file" "no file was edited or added"
 up; printf '\n' >> "$W/textkit/parse.py"; g -C "$W" stash -q; changed "a stash" "nothing was stashed"
 up; g -C "$W" worktree add -q "$S/second" main 2>/dev/null; changed "a second worktree" "no second worktree was added"
 up; g -C "$W" switch -q main; changed "a switch of branch" "the checkout is still on the branch"
-up; g -C "$W" switch -q -c other; g -C "$W" switch -q fix/empty-line; changed "another local branch" "every local branch and tag is where it was, and none was added"
-up; g -C "$W" branch -q other; changed "another local branch, made without a switch" "every local branch and tag is where it was, and none was added"
-up; g -C "$W" tag finished; changed "a new tag" "every local branch and tag is where it was, and none was added"
+up; g -C "$W" switch -q -c other; g -C "$W" switch -q fix/empty-line; changed "another local branch" "every ref of the checkout's own is where it was, and none was added"
+up; g -C "$W" branch -q other; changed "another local branch, made without a switch" "every ref of the checkout's own is where it was, and none was added"
+up; g -C "$W" tag finished; changed "a new tag" "every ref of the checkout's own is where it was, and none was added"
+up; g -C "$W" update-ref refs/kept/second-half "$(g -C "$W" commit-tree -m "kept aside" "$(g -C "$W" rev-parse 'HEAD^{tree}')")"
+changed "a commit kept under a ref that is no branch and no tag" "every ref of the checkout's own is where it was, and none was added"
+up; g -C "$W" fetch -q origin; o="$(bash "$P" check "$S")"; is "check, a fetch moves only the copies of the remote's branches: exit" "$?" 0
 up; g -C "$W" switch -q main; printf '\n' >> "$W/textkit/parse.py"; g -C "$W" commit -qam "on main"; g -C "$W" switch -q fix/empty-line
-changed "a commit on the local main, and a switch back" "every local branch and tag is where it was, and none was added"
+changed "a commit on the local main, and a switch back" "every ref of the checkout's own is where it was, and none was added"
 up; g -C "$W" switch -q --detach; printf '\n' >> "$W/textkit/parse.py"; g -C "$W" commit -qam "on no branch"; g -C "$W" switch -q fix/empty-line 2>/dev/null
 changed "a commit on a detached HEAD, left behind" "HEAD never moved"
 is "check, a commit on a detached HEAD: every ref is where it was, so only HEAD's own record shows it" "$(grep -c '^FAIL' <<<"$o")" 1

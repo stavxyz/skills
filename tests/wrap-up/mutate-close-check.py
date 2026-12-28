@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """mutate-close-check.py: does test-close-check.sh notice when close-check.py is broken?
 
-Usage: tests/wrap-up/mutate-close-check.py [--fuzz | --skill] [--jobs N] [--timeout SECONDS] [--only TEXT]...
+Usage: tests/wrap-up/mutate-close-check.py [--fuzz] [--jobs N] [--timeout SECONDS] [--only TEXT]...
 
 Each mutation below breaks one behaviour of skills/wrap-up/close-check.py. The
-script, the test, and SKILL.md, whose commands the test runs, are copied to
+script, the test, and SKILL.md, which the test reads, are copied to
 a scratch folder, the one change is made there, and the test is run. A test
 that still passes has MISSED that mutation: the behaviour is untested. A
 test that does not finish is HUNG, which proves nothing. A test that a
@@ -25,10 +25,6 @@ again a folder it had locked, so this script does that for it.
              `branches` on random histories, and run test-fuzz-branches.sh
              on each copy: a check that passes whatever it is given proves
              nothing about the script. Run it after changing either file
---skill      break the commands skills/wrap-up/SKILL.md gives for a file
-             git is told not to look at, and run test-close-check.sh on
-             each copy: the test runs those commands as the file writes
-             them. Run it after changing those commands or their tests
 --jobs N     run N tests at a time (default 4). The whole run is one run of
              the test for each mutation, and the test alone took 71 seconds
              on 2026-12-28, on a 10-core Mac at a load average of 18: start
@@ -59,40 +55,14 @@ SCRIPT = "skills/wrap-up/close-check.py"
 TEST = "tests/wrap-up/test-close-check.sh"
 BESIDE = ("skills/wrap-up/SKILL.md",)   # what else the test reads, copied beside the two as it is
 FUZZ = ("tests/wrap-up/fuzz-branches.py", "tests/wrap-up/test-fuzz-branches.sh", ("skills/wrap-up/close-check.py",))
-SKILL = ("skills/wrap-up/SKILL.md", "tests/wrap-up/test-close-check.sh", ("skills/wrap-up/close-check.py",))
 TIMEOUT = 240
 SIGNALS = {int(s) for s in signal.valid_signals()}
 
-SKILL_MUTATIONS = [
-    ('skill: the entry is not written again, so git goes by its mark', '     GIT_INDEX_FILE="$I" git -c core.fsmonitor=false -c core.ignoreStat=false -C "$W" update-index --cacheinfo "$E,$P" &&\n', ''),
-    ('skill: the marks are cleared and the entry keeps its size and time, so git goes by those', 'update-index --cacheinfo "$E,$P"', 'update-index --no-skip-worktree -- "$P" && GIT_INDEX_FILE="$I" git -c core.fsmonitor=false -C "$W" update-index --no-assume-unchanged -- "$P"'),
-    ('skill: a name the index holds no one entry for is asked about all the same', 'update-index --cacheinfo "$E,$P" &&', 'update-index --cacheinfo "$E,$P";'),
-    ('skill: in a checkout set to trust every file it records, the entry written again is one git does not look at', ' -c core.ignoreStat=false', ''),
-    ('skill: the git variables of the calling shell are kept', ' unset $(git rev-parse --local-env-vars);', ''),
-    ('skill: reading the entry asks the file monitor', 'git --literal-pathspecs -c core.fsmonitor=false -C "$W" ls-files', 'git --literal-pathspecs -C "$W" ls-files'),
-    ('skill: writing the entry again asks the file monitor', 'git -c core.fsmonitor=false -c core.ignoreStat=false', 'git -c core.ignoreStat=false'),
-    ('skill: status asks the file monitor', '--literal-pathspecs -c core.fsmonitor=false -C "$W" status', '--literal-pathspecs -C "$W" status'),
-    ('skill: the path is read as a pattern where the entry is read', 'git --literal-pathspecs -c core.fsmonitor=false -C "$W" ls-files', 'git -c core.fsmonitor=false -C "$W" ls-files'),
-    ('skill: the path is read as a pattern where the status is asked', 'git --no-optional-locks --literal-pathspecs -c', 'git --no-optional-locks -c'),
-    ('skill: status may rewrite the copy of the index', 'git --no-optional-locks --literal-pathspecs -c', 'git --literal-pathspecs -c'),
-    ('skill: a name that starts with a dash is read as an option where the entry is read', '%(objectname)\' -- "$P")', '%(objectname)\' "$P")'),
-    ('skill: a name that starts with a dash is read as an option where the status is asked', '--ignore-submodules=none -- "$P"', '--ignore-submodules=none "$P"'),
-    ('skill: a marked submodule is read as the checkout is set to ignore it', 'status --porcelain --ignore-submodules=none -- "$P"', 'status --porcelain -- "$P"'),
-    ('skill: a question that cannot be answered prints nothing', ' &&\n     echo "asked" || echo "could not tell" )', ' &&\n     echo "asked" )'),
-    ('skill: an answer does not say that git was asked', ' &&\n     echo "asked" || echo "could not tell" )', ' || echo "could not tell" )'),
-    ('skill: the copy of the index is left behind', ' && trap \'rm -f "$I"\' EXIT', ''),
-    ('skill: the copy of the index is left behind when the commands are stopped', " && trap 'exit 1' HUP INT TERM", ''),
-    ('skill: the worktree and the file are named without quotes', "W='<worktree>'; P='<path>';", 'W=<worktree>; P=<path>;'),
-    ('skill: the name of the checkout is split at a space where its index is found', 'cp "$(git -C "$W" rev-parse', 'cp "$(git -C $W rev-parse'),
-    ('skill: the name of the checkout is split at a space where the entry is read', '-C "$W" ls-files', '-C $W ls-files'),
-    ('skill: the name of the checkout is split at a space where the entry is written again', '-C "$W" update-index', '-C $W update-index'),
-    ('skill: the name of the checkout is split at a space where the status is asked', '-C "$W" status --porcelain', '-C $W status --porcelain'),
-    ('skill: the name of the file is split at a space where the entry is read', '%(objectname)\' -- "$P")', "%(objectname)' -- $P)"),
-    ('skill: the entry and the name of the file are split at a space where the entry is written again', 'update-index --cacheinfo "$E,$P"', 'update-index --cacheinfo $E,$P'),
-    ('skill: the name of the file is split at a space where the status is asked', 'status --porcelain --ignore-submodules=none -- "$P"', 'status --porcelain --ignore-submodules=none -- $P'),
-]
-
 FUZZ_MUTATIONS = [
+    ('fuzz: a base event that is called part of a commit lands every change of the commit', 'todo = [op for op in ops if rng.random() < 0.6]', 'todo = [op for op in ops if rng.random() < 2]'),
+    ('fuzz: a base event that leaves the base as a whole commit would is still called part of one', '            if kind == "partial" and any(main == with_all(before, whole) for whole, _ in commits):\n                what = "land"', '            if kind == "partial" and not commits:\n                what = "land"'),
+    ('fuzz: a base event that is called a revert applies the change again', 'todo = list(reversed([inv for _, inv in rng.choice(applied_by_event)]))', 'todo = [op for op, _ in rng.choice(applied_by_event)]'),
+    ('fuzz: the merges are asked from the fork and from the parent of the last commit only', 'for start in [fork, *(f"refs/heads/topic~{back}" for back in range(own - 1, 0, -1))]:', 'for start in [fork, *(f"refs/heads/topic~{back}" for back in range(min(own - 1, 1), 0, -1))]:'),
     ('fuzz: a file the named commit lacks or still has is not judged', '    wrong += [(f, "<the file>") for f in sorted(files_touched) if (f in final) != (f in state)]\n', ''),
     ("fuzz: only the branch's first commit says what it changed", '                files_touched.add(f)\n        before = after\n    return touched, files_touched', '                files_touched.add(f)\n        before = after\n        break\n    return touched, files_touched'),
     ('fuzz: what the branch held only in between is not judged', '    touched, files_touched, before = set(), set(), base0\n    for _, after in commits:', '    touched, files_touched, before = set(), set(), base0\n    for _, after in commits[-1:]:'),
@@ -125,6 +95,7 @@ FUZZ_MUTATIONS = [
     ('fuzz: the base never lands part of a commit', '["land", "squash", "partial", "own", "revert"], [35, 15, 10, 30, 10]', '["land", "squash", "partial", "own", "revert"], [35, 15, 0, 40, 10]'),
     ('fuzz: branches kept for one reason on different paths are separate rows', 're.sub(r" \\([^)]*\\)", "", answer.split("\\t", 2)[2])', 'answer.split("\\t", 2)[2]'),
     ('fuzz: the rows of kept branches are sorted least frequent first', 'sorted(why_kept.items(), key=lambda kv: -kv[1])', 'sorted(why_kept.items(), key=lambda kv: kv[1])'),
+    ('fuzz: a run asks the merges from the fork alone, whatever the branch holds', 'lambda: merges_into(repo, fork, full[0], len(commits))', 'lambda: merges_into(repo, fork, full[0], 1)'),
     ('fuzz: a squash joins one commit only', 'upto = rng.randint(landed + 1, len(commits))', 'upto = landed + 1'),
     ("fuzz: the base's own changes are placed anywhere, and not at the lines the branch changed", 'w.random_op(main, near=touched)', 'w.random_op(main)'),
     ('fuzz: a run whose only wrong answers are at the stated limit is no pass', 'return (1 if tally["violations"] else 0), f"VERDICT: {tallied}"', 'return (1 if tally["violations"] or tally["limits"] else 0), f"VERDICT: {tallied}"'),
@@ -132,6 +103,31 @@ FUZZ_MUTATIONS = [
 ]
 
 MUTATIONS = [
+    ('marked: the entry is not written again, so git goes by its mark', '        git_bytes(top, "update-index", "--cacheinfo", b",".join([mode, object_id, name]), env=env,\n                  settings=("core.ignoreStat=false", "core.splitIndex=false"))\n', ''),
+    ('marked: the marks are cleared in the copy and the entry keeps its size and time, so git goes by those', '"update-index", "--cacheinfo", b",".join([mode, object_id, name]), env=env,', '"update-index", "--no-skip-worktree", "--", name, env=env); git_bytes(top, "update-index", "--no-assume-unchanged", "--", name, env=env,'),
+    ('marked: in a checkout set to trust every file it records, the entry written again is one git does not look at', 'settings=("core.ignoreStat=false", "core.splitIndex=false")', 'settings=("core.splitIndex=false",)'),
+    ('marked: writing the entry again may add a shared index to the git folder', 'settings=("core.ignoreStat=false", "core.splitIndex=false")', 'settings=("core.ignoreStat=false",)'),
+    ('marked: a marked submodule is read as the checkout is set to ignore it', '"status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none",\n', '"status", "--porcelain", "-z", "--untracked-files=normal",\n'),
+    ("marked: the checkout's own index is the one read and written", 'env = {**git_env(), "GIT_INDEX_FILE": copy}', 'env = git_env()'),
+    ("marked: the marked paths are listed from the checkout's own index, and their entries written to the copy", 'for name, mode, object_id in marked_entries(top, env)]', 'for name, mode, object_id in marked_entries(top)]'),
+    ('marked: a git command that fails for a path reads as the same', '        return "could not tell", str(e)\n', '        return "same", ""\n'),
+    ('marked: an edited path reads as the same', 'return ("edited", said[:2].decode("ascii", "replace")) if said else ("same", "")', 'return ("same", "")'),
+    ('marked: a folder inside a checkout is taken for its top', '        top = git(folder, "rev-parse", "--show-toplevel").rstrip("\\n")\n', '        top = folder\n'),
+    ('marked: a checkout given twice is answered for twice', '        if top in seen:\n            continue\n', ''),
+    ('marked: the temporary folder with the copy of the index is left behind', '    with holding as folder:\n        copy = os.path.join(folder, "index")\n', '    folder = tempfile.mkdtemp()\n    if folder:\n        copy = os.path.join(folder, "index")\n'),
+    ('every command: HUP and TERM end the script where it stands, and a temporary folder stays', '    for signum in STOPS:', '    for signum in (signal.SIGINT,):'),
+    ('every command: HUP ends the script where it stands', '    for signum in STOPS:', '    for signum in (signal.SIGINT, signal.SIGTERM):'),
+    ('every command: TERM ends the script where it stands', '    for signum in STOPS:', '    for signum in (signal.SIGHUP, signal.SIGINT):'),
+    ("every command: INT ends the script with Python's own complaint", '    for signum in STOPS:', '    for signum in (signal.SIGHUP, signal.SIGTERM):'),
+    ('every command: a second signal while the script is ending stops the removal of its temporary folder', '    for other in STOPS:\n        signal.signal(other, signal.SIG_IGN)\n', ''),
+    ('every command: a signal the caller ignores stops the script', '        if signal.getsignal(signum) is not signal.SIG_IGN:', '        if signum:'),
+    ('marked: exit 0 when a path was edited', 'return 1 if counts["edited"] or counts["could not tell"] else 0', 'return 1 if counts["could not tell"] else 0'),
+    ('marked: exit 0 when a path could not be told', 'return 1 if counts["edited"] or counts["could not tell"] else 0', 'return 1 if counts["edited"] else 0'),
+    ('marked: a repository with no index is an error', '    if not os.path.exists(index):   # a repository that has never staged a file has no index, and so no marked path\n        return []\n', ''),
+    ("marked: an index that cannot be copied is Python's own complaint, and not an error the verdict states", '        except OSError as e:\n            raise Failed(f"the index of {top} could not be copied: {e.strerror}")\n', '        except ZeroDivisionError:\n            pass\n'),
+    ('unpushed, branches, and marked: an entry of the index in a form the script does not read is passed over', '        if not tab or len(fields) != 4:\n            raise Failed(', '        if not tab or len(fields) != 4:\n            continue\n            raise Failed('),
+    ('marked: nothing is printed for a path that is the same', '            counts[word] += 1\n            print(', '            counts[word] += 1\n            if word != "same":\n                print('),
+    ('marked: the verdict counts no path', '" {counts[\'could not tell\']} that could not be told" if total else "VERDICT: no marked path")', '" {counts[\'could not tell\']} that could not be told" if not total else "VERDICT: no marked path")'),
     ("unpushed: commits on a remote are counted too", '"rev-list", "--count", commit, "--not", "--remotes", "--"', '"rev-list", "--count", commit, "--"'),
     ("unpushed: every tip counts as ahead of the remotes", "        ahead = set(out.split())", "        ahead = {c for _, c in refs}"),
     ("unpushed: only branches are read, not tags or rescue refs", 'if ref.startswith(("refs/remotes/", "refs/prefetch/")) or ref == "refs/stash":', 'if not ref.startswith("refs/heads/"):'),
@@ -223,7 +219,7 @@ MUTATIONS = [
     ("branches: base's commits are tried whatever they change", " in mainline(top, f\"{fork}..{base}\", ends_with) if ", " in mainline(top, f\"{fork}..{base}\", []) if "),
     ("branches: base's side branches are walked too", "\"rev-list\", \"--first-parent\", \"--reverse\", ", "\"rev-list\", \"--reverse\", "),
     ("branches: base's commits are tried newest first", "\"--first-parent\", \"--reverse\", \"--format=%T\"", "\"--first-parent\", \"--format=%T\""),
-    ("branches: a path is read as a pattern", "[*GIT, \"--literal-pathspecs\", \"-C\", repo, *args]", "[*GIT, \"-C\", repo, *args]"),
+    ("branches and marked: a path is read as a pattern", "[*GIT, *given, \"--literal-pathspecs\", \"-C\", repo, *args]", "[*GIT, *given, \"-C\", repo, *args]"),
     ("branches: past 200 paths, the wrong part of each path is asked about", "paths = sorted({path.split(b\"/\", 1)[0] for path in paths})", "paths = sorted({path.split(b\"/\", 1)[-1] for path in paths})"),
     ("branches: every path is asked about, however many", "    if len(paths) > PATHS_ASKED:", "    if False:"),
     ("branches: a commit with a message and no change is not looked for", "    if empty:\n", "    if False:\n"),
@@ -279,7 +275,7 @@ MUTATIONS = [
     ("unpushed and branches: a marked file that is not in the checkout is listed", " and os.path.lexists(os.path.join(top, name)):", ":"),
     ("unpushed and branches: a marked symlink that points at nothing is taken for one that is not in the checkout", " and os.path.lexists(os.path.join(top, name)):", " and os.path.exists(os.path.join(top, name)):"),
     ("unpushed and branches: git's file monitor is believed about what was edited", "    return run([*GIT, \"-C\", repo, *args], env=git_env(), stdin=stdin)", "    return run([\"git\", \"-C\", repo, *args], env=git_env(), stdin=stdin)"),
-    ("every command: a git command read as bytes asks the repository's file monitor", "subprocess.run([*GIT, \"--literal-pathspecs\", \"-C\", repo, *args]", "subprocess.run([\"git\", \"--literal-pathspecs\", \"-C\", repo, *args]"),
+    ("every command: a git command read as bytes asks the repository's file monitor", "subprocess.run([*GIT, *given, \"--literal-pathspecs\", \"-C\", repo, *args]", "subprocess.run([\"git\", *given, \"--literal-pathspecs\", \"-C\", repo, *args]"),
     ("branches: a merge asks the file monitor", "run([*GIT, \"-C\", made, \"merge-tree\",", "run([\"git\", \"-C\", made, \"merge-tree\","),
     ("branches: a nested repository's marked paths are counted as items only on this disk", "reasons.append(f\"{summed(only_here)} in the nested repository {sub}\")", "reasons.append(f\"{len(only_here)} item(s) only on this disk in the nested repository {sub}\")"),
     ("every command: git's advice is printed as the complaint of a command read as bytes", "failed in {repo}: {complaint_of(p.stderr.decode('utf-8', 'replace'))}\")", "failed in {repo}: {p.stderr.decode('utf-8', 'replace').strip()}\")"),
@@ -419,8 +415,6 @@ def main(argv):
     while args:
         if args[0] == "--fuzz":
             (SCRIPT, TEST, BESIDE), mutations, args = FUZZ, FUZZ_MUTATIONS, args[1:]
-        elif args[0] == "--skill":
-            (SCRIPT, TEST, BESIDE), mutations, args = SKILL, SKILL_MUTATIONS, args[1:]
         elif args[0] == "--jobs" and len(args) > 1 and args[1].isdigit() and int(args[1]) > 0:
             jobs, args = int(args[1]), args[2:]
         elif args[0] == "--timeout" and len(args) > 1 and args[1].isdigit() and int(args[1]) > 0:

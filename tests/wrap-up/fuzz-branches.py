@@ -156,6 +156,19 @@ def copy(state):
     return {f: list(toks) for f, toks in state.items()}
 
 
+def with_all(state, ops):
+    """A copy of state with each of ops applied that applies to it: what a base that lands a
+    whole commit of the branch holds afterwards."""
+    out = copy(state)
+    for op in ops:
+        try:
+            inverse(out, op)
+        except (KeyError, ValueError):
+            continue
+        apply(out, op)
+    return out
+
+
 def build(seed):
     w = World(seed)
     rng = w.rng
@@ -202,7 +215,7 @@ def build(seed):
             what = "squash" if upto - landed > 1 else "land"   # one commit joined to no other is a commit landed
             landed = upto
         elif kind == "partial":
-            ops = rng.choice(commits)[0]
+            ops, before = rng.choice(commits)[0], copy(main)
             todo = [op for op in ops if rng.random() < 0.6]
         elif kind == "revert" and applied_by_event:
             todo = list(reversed([inv for _, inv in rng.choice(applied_by_event)]))
@@ -217,6 +230,8 @@ def build(seed):
             if apply(main, op):
                 applied.append((op, inv))
         if applied:
+            if kind == "partial" and any(main == with_all(before, whole) for whole, _ in commits):
+                what = "land"   # the base is as a whole commit of the branch would leave it: that is a commit landed, and no part of one
             applied_by_event.append(applied)
             base_commits.append((what, copy(main)))
     if not base_commits:

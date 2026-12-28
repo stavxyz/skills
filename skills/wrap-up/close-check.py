@@ -14,9 +14,25 @@ Usage:
       all that is compared.
       Exit 0 when there are none, 1 when something is only on this disk
       or a marked path is there to look at. Whether a marked path was
-      edited is not looked into: git says, when it is asked for the path's
-      status from a copy of the index that holds the path's entry without
-      the mark, and SKILL.md gives the commands.
+      edited is not looked into here: `marked` says.
+  close-check.py marked WORKTREE...
+      Per tracked path in each checkout that is marked assume-unchanged or
+      skip-worktree and is in it: `edited`, `same`, or `could not tell`,
+      with the checkout and the path. Git is asked for the path's status
+      from a temporary copy of the index in which the path's entry is
+      written again, with no mark and with no size or time recorded. Git
+      then compares the file's content (`ie_modified` in git's
+      `read-cache.c` says so of an entry that `update-index --cacheinfo`
+      wrote): by size and time alone, an edit that keeps both reads as
+      unedited. `edited` comes with the two letters `git status
+      --porcelain` gives the path, and `could not tell` with git's
+      complaint. A folder inside a checkout is answered for with the whole
+      checkout. The checkout and its own index are left as they were. What
+      a `clean` filter takes out of a file on its way into a commit is not
+      something git compares. Two git commands are run for each marked
+      path.
+      Exit 0 when every marked path is the same, or there is none, and 1
+      when one was edited or could not be told.
   close-check.py branches [--scan N] REPO BASE BRANCH...
       Per local branch, `removable`, or `keep` with the reason. A branch is
       kept when it is checked out in the repository's main worktree; when
@@ -119,6 +135,11 @@ Every subcommand ends its stdout with one `VERDICT:` line. Exit 3 is a usage
 error or a command (git, gh, ps, lsof) that could not be run. Nothing here
 deletes, pushes, fetches, or edits (`branches` says what its merges can do to
 a modification time); `stop` sends SIGTERM to the one process named.
+`branches` and `marked` work in a temporary folder, which is removed when
+they end, and also when HUP, INT, or TERM stops the script: it then ends
+with no `VERDICT:` line, at 128 plus the signal's number, and ignores any
+further one of the three while it ends. `kill -9` leaves the folder under
+the system temp folder.
 `unpushed` and `branches` read the remote refs as they are, so run
 `git fetch --prune` on every remote first: without --prune, a branch deleted
 on the remote still reads as pushed. `processes` and `stop` need a ps that
@@ -129,6 +150,7 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -282,19 +304,90 @@ def status(path, *more):
     return [l for l in out.splitlines() if l]
 
 
-def unwatched(path):
-    """The tracked paths in the checkout at path that git is told not to look at, with `git
-    update-index --assume-unchanged` or `--skip-worktree`, and that are in it. `git status`
-    shows no edit to one, and removing the worktree takes the edit with it. Whether one was
-    edited is not looked into: the mark is put on a file in order to edit it. A path that is
-    not in the checkout is left out, since a sparse checkout marks every file it leaves out."""
+def marked_entries(path, env=None):
+    """[(name, mode, object id)] for the tracked paths in the checkout at path that git is told
+    not to look at, with `git update-index --assume-unchanged` or `--skip-worktree`, and that
+    are in it, as the index records them. A path that is not in the checkout is left out,
+    since a sparse checkout marks every file it leaves out. env names another index to read."""
     top, found = os.fsencode(path), []
-    # `ls-files -v` puts a letter before each path: lower case for assume-unchanged, S for skip-worktree.
-    for entry in git_bytes(path, "ls-files", "-v", "-z").split(b"\0"):
-        tag, _, name = entry.partition(b" ")
-        if name and (tag == b"S" or tag.islower()) and os.path.lexists(os.path.join(top, name)):
-            found.append(name)
+    # `ls-files -v --stage` prints `[<tag> ]<mode> <object> <stage> <file>` (git-ls-files(1),
+    # under OUTPUT), with a tab before the file. The tag is a lower-case letter for
+    # assume-unchanged and S for skip-worktree.
+    for entry in git_bytes(path, "ls-files", "-v", "--stage", "-z", env=env).split(b"\0"):
+        if not entry:
+            continue
+        before, tab, name = entry.partition(b"\t")
+        fields = before.split(b" ")
+        if not tab or len(fields) != 4:
+            raise Failed(f"git ls-files -v --stage printed an entry in {path} that is not a letter, a mode,"
+                         " an object id, and a stage before a path")
+        tag, mode, object_id, _ = fields
+        if (tag == b"S" or tag.islower()) and os.path.lexists(os.path.join(top, name)):
+            found.append((name, mode, object_id))
     return found
+
+
+def unwatched(path):
+    """The names of the marked paths in the checkout at path. `git status` shows no edit to
+    one, and removing the worktree takes the edit with it. Whether one was edited is not
+    looked into here: the mark is put on a file in order to edit it, and `marked` asks git."""
+    return [name for name, _, _ in marked_entries(path)]
+
+
+def without_its_mark(top, env, name, mode, object_id):
+    """("edited", the two letters of git's status), ("same", ""), or ("could not tell", git's
+    complaint) for one marked path of the checkout at top, in the copy of the index that env
+    names. The path's entry is written there again. An entry that `update-index --cacheinfo`
+    wrote has no mark, and no size or time, so git compares the file's content with it."""
+    try:
+        # With core.ignoreStat set, git marks an entry it writes as one not to look at. With
+        # core.splitIndex set, writing an index can add a shared index file to the git folder.
+        git_bytes(top, "update-index", "--cacheinfo", b",".join([mode, object_id, name]), env=env,
+                  settings=("core.ignoreStat=false", "core.splitIndex=false"))
+        said = git_bytes(top, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none",
+                         "--", name, env=env)
+    except Failed as e:
+        return "could not tell", str(e)
+    return ("edited", said[:2].decode("ascii", "replace")) if said else ("same", "")
+
+
+def marked_in(top):
+    """[(name, "edited", "same", or "could not tell", and what goes with it)] for the marked
+    paths of the checkout at top. Its index is copied to a temporary folder, the marked paths
+    are read from that copy, and every write goes to it."""
+    index = os.path.join(top, git(top, "rev-parse", "--git-path", "index").rstrip("\n"))
+    if not os.path.exists(index):   # a repository that has never staged a file has no index, and so no marked path
+        return []
+    try:
+        holding = tempfile.TemporaryDirectory()
+    except OSError as e:
+        raise Failed(f"no temporary folder for a copy of the index of {top}: {e.strerror}")
+    with holding as folder:
+        copy = os.path.join(folder, "index")
+        try:
+            shutil.copyfile(index, copy)
+        except OSError as e:
+            raise Failed(f"the index of {top} could not be copied: {e.strerror}")
+        env = {**git_env(), "GIT_INDEX_FILE": copy}
+        return [(name, *without_its_mark(top, env, name, mode, object_id)) for name, mode, object_id in marked_entries(top, env)]
+
+
+def cmd_marked(folders):
+    if not folders:
+        raise Failed("marked needs at least one worktree")
+    counts, seen = {"edited": 0, "same": 0, "could not tell": 0}, set()
+    for folder in folders:
+        top = git(folder, "rev-parse", "--show-toplevel").rstrip("\n")
+        if top in seen:
+            continue
+        seen.add(top)
+        for name, word, more in marked_in(top):
+            counts[word] += 1
+            print("\t".join([word, top, shown([name]), *([more] if more else [])]))
+    total = sum(counts.values())
+    print(f"VERDICT: {total} marked path(s): {counts['edited']} edited, {counts['same']} the same, and"
+          f" {counts['could not tell']} that could not be told" if total else "VERDICT: no marked path")
+    return 1 if counts["edited"] or counts["could not tell"] else 0
 
 
 def nested_repositories(path):
@@ -489,12 +582,14 @@ def empty_commits(repo, span):
     return sum(1 for row in rows if len(row) == 2 and row[0] == trees[row[1]])
 
 
-def git_bytes(repo, *args, stdin=None):
+def git_bytes(repo, *args, stdin=None, env=None, settings=()):
     """A git command's output as bytes, with paths on its standard input read as they are
-    written: a path is bytes, need not be UTF-8, and may look like a pattern."""
+    written: a path is bytes, need not be UTF-8, and may look like a pattern. Each of
+    settings is a `name=value` that git is given for this one command."""
+    given = [word for setting in settings for word in ("-c", setting)]
     try:
-        p = subprocess.run([*GIT, "--literal-pathspecs", "-C", repo, *args], input=stdin, capture_output=True,
-                           env=git_env())
+        p = subprocess.run([*GIT, *given, "--literal-pathspecs", "-C", repo, *args], input=stdin, capture_output=True,
+                           env=env or git_env())
     except FileNotFoundError:
         raise Failed("git is not installed")
     if p.returncode != 0:
@@ -1025,8 +1120,21 @@ def cmd_stop(args):
     return 1
 
 
-COMMANDS = {"unpushed": cmd_unpushed, "branches": cmd_branches, "boxes": cmd_boxes, "ledger": cmd_ledger,
-            "secrets": cmd_secrets, "processes": cmd_processes, "stop": cmd_stop}
+COMMANDS = {"unpushed": cmd_unpushed, "marked": cmd_marked, "branches": cmd_branches, "boxes": cmd_boxes,
+            "ledger": cmd_ledger, "secrets": cmd_secrets, "processes": cmd_processes, "stop": cmd_stop}
+
+
+STOPS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+
+
+def stopped(signum, _frame):
+    """Ends the script as an exit, so that a temporary folder is removed on the way out. Left
+    to itself, HUP or TERM ends Python where it stands, and the folder stays. A further
+    signal, as from a key pressed twice, is ignored from here on: it would end the removal
+    of that folder halfway."""
+    for other in STOPS:
+        signal.signal(other, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
 
 
 def main(argv):
@@ -1034,6 +1142,9 @@ def main(argv):
         sys.stderr.write(__doc__.split("\n\n", 1)[1].split("\n\nEvery subcommand")[0] + "\n")
         print("VERDICT: error (usage)")
         return 3
+    for signum in STOPS:
+        if signal.getsignal(signum) is not signal.SIG_IGN:   # a caller that ignores one, as nohup does, goes on ignoring it
+            signal.signal(signum, stopped)
     try:
         return COMMANDS[argv[1]](argv[2:])
     except Failed as e:

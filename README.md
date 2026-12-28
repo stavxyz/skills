@@ -114,7 +114,7 @@ Makes a chat safe to close: when it finishes, nothing the session did exists onl
 5. **Cleans up what the session created**, and nothing it cannot show to be its own.
 6. **Reports** whether it is safe to close, who has what, and what needs you.
 
-`close-check.py` answers the parts a command can answer, each with a `VERDICT:` line: work that is only on this disk, branches that are safe to remove, unticked test-plan boxes, open lines in a ledger, untracked files shaped like secrets (a list to read, never a clean bill), and leftover processes. It deletes, pushes, and fetches nothing; its `stop` subcommand ends one process, and only if the pid still has the start time that was listed.
+`close-check.py` answers the parts a command can answer, each with a `VERDICT:` line: work that is only on this disk, whether a file that git was told not to look at was edited, branches that are safe to remove, unticked test-plan boxes, open lines in a ledger, untracked files shaped like secrets (a list to read, never a clean bill), and leftover processes. It deletes, pushes, and fetches nothing; its `stop` subcommand ends one process, and only if the pid still has the start time that was listed.
 
 Wrapping up is not a permission to merge, deploy, or release anything. Run it from the main conversation: it cannot run in a `/subtask` fork or a subagent.
 
@@ -221,8 +221,7 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   for each mutation, so start it in the background; run both after any change to
                            #   the script or its tests; a test that a signal stopped is KILLED, which is no
                            #   result: run that mutation again, and a signal that stops only one command inside
-                           #   a test is not seen), and with --skill breaks the commands SKILL.md
-                           #   gives for a marked file the same way (run it after changing them); a test that
+                           #   a test is not seen); a test that
                            #   the harness stops its test runs when it is interrupted and tells a stopped test
                            #   from a failed one; fuzz-branches.py, which builds random branches and bases and
                            #   checks every `removable` answer against a rule of its own (run it after changing

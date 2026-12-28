@@ -7,7 +7,8 @@
 # Exit 0 if every case passes. A check that passes when it checked nothing, or
 # that builds another history each time it is given the same seed, proves
 # nothing, so this pins nine things: a seed builds one history whatever
-# Python's hash seed is; the rule is broken by each thing it names (a line or a
+# Python's hash seed is, and an event of its base is called what it did; the
+# rule is broken by each thing it names (a line or a
 # file that the named commit lacks or still has, from any commit of the
 # branch); only a line the base took out and put in elsewhere is excused as the
 # stated limit, by git's own account of what moved, only when nothing else is
@@ -36,10 +37,25 @@ last() { tail -n 1 <<<"$1"; }
 
 # --- a seed builds one history, whatever order Python gives a set this time
 digest() { PYTHONHASHSEED="$1" python3 - "$F" <<'EOF'
-import hashlib, importlib.util, sys
+import collections, hashlib, importlib.util, sys
 spec = importlib.util.spec_from_file_location("fuzz", sys.argv[1])
 fuzz = importlib.util.module_from_spec(spec); spec.loader.exec_module(fuzz)
-h, built, several, squashed, reverted, in_part, own, beside = hashlib.sha256(), 0, 0, 0, 0, 0, 0, 0
+h, built, several, squashed, reverted, in_part, own, beside, whole_as_part, revert_in_name = hashlib.sha256(), 0, 0, 0, 0, 0, 0, 0, 0, 0
+def delta(a, b):
+    # what one event did to the base: each line, and each file, it put in ("+") or took out ("-"), and how many times
+    d = collections.Counter()
+    for f in set(a) | set(b):
+        x, y = collections.Counter(a.get(f, [])), collections.Counter(b.get(f, []))
+        for t, n in (y - x).items():
+            d[(f, t, "+")] += n
+        for t, n in (x - y).items():
+            d[(f, t, "-")] += n
+        if (f in a) != (f in b):
+            d[(f, None, "+" if f in b else "-")] += 1
+    return d
+def takes_back(d, earlier):
+    # whether the event took out something an earlier event had put in, or put in something one had taken out
+    return any(d & collections.Counter({(f, t, "-" if side == "+" else "+"): n for (f, t, side), n in e.items()}) for e in earlier)
 def near(prev, cur, touched):
     # whether a line that differs between two states of the base is, in either of them, a line the branch changed or the line next to one
     for f in set(prev) | set(cur):
@@ -56,20 +72,31 @@ for seed in range(1, 121):
         h.update(fuzz.stream(*made[:3])[0])
         several += len(made[1]) > 1
         squashed += any(what == "squash" for what, _ in made[2])
-        reverted += any(what == "revert" for what, _ in made[2])
-        in_part += any(what == "partial" for what, _ in made[2])
-        prev = made[0]
+        prev, earlier, a_revert, a_part = made[0], [], False, False
         for what, state in made[2]:
+            d = delta(prev, state)
             if what == "own":
                 own += 1
                 beside += near(prev, state, made[3])
+            if what == "partial":   # a part of a commit, and so not what a whole commit of the branch would leave
+                whole = any(state == fuzz.with_all(prev, ops) for ops, _ in made[1])
+                whole_as_part += whole
+                a_part = a_part or not whole
+            if what == "revert":
+                back = takes_back(d, earlier)
+                revert_in_name += not back
+                a_revert = a_revert or back
+            earlier.append(d)
             prev = state
-print(built, h.hexdigest(), several, squashed, reverted, in_part, own, beside)
+        reverted += a_revert
+        in_part += a_part
+print(built, h.hexdigest(), several, squashed, reverted, in_part, own, beside, whole_as_part, revert_in_name)
 EOF
 }
 one="$(digest 0)"; two="$(digest 1)"; three="$(digest 12345)"
 has "the histories of 120 seeds were built" "$one" "^[1-9][0-9]* [0-9a-f]{64} "
-has "among them are branches of two or more commits, bases that squash two or more commits into one, bases that revert, and bases that land part of a commit" "$one" "^[0-9]+ [0-9a-f]{64} [1-9][0-9]* [1-9][0-9]* [1-9][0-9]* [1-9][0-9]* [0-9]+ [0-9]+$"
+has "among them are branches of two or more commits, bases that squash two or more commits into one, bases that take back what an earlier event of theirs did, and bases that land part of a commit and not all of one" "$one" "^[0-9]+ [0-9a-f]{64} [1-9][0-9]* [1-9][0-9]* [1-9][0-9]* [1-9][0-9]* [0-9]+ [0-9]+ [0-9]+ [0-9]+$"
+is "no event that is called part of a commit leaves the base as a whole commit of the branch would, and none that is called a revert takes nothing back" "$(cut -d' ' -f9,10 <<<"$one")" "0 0"
 is "more than half of the changes a base makes for itself are on or beside a line the branch changed" "$(awk '{print ($8 * 2 > $7) ? "yes" : "no: " $8 " of " $7}' <<<"$one")" "yes"
 is "the same 120 seeds build the same histories under another hash seed" "$two" "$one"
 is "and under a third" "$three" "$one"
@@ -115,6 +142,37 @@ for name, before, after in pairs:
     tally = {"built": 0, "removable": 0, "keep": 0, "violations": 0, "limits": 0, "unbuilt": 0}
     fuzz.one(name, (*made, *fuzz.changed(made[0], made[1])), os.path.join(sys.argv[2], name + ".again.git"), sys.argv[3], tally, {})
     print("counted", name, " ".join(f"{key}={n}" for key, n in tally.items() if n))
+# A base that landed the first commit of a branch, which moved a line, and not the second, which took the line out. From the fork alone
+# git merges the branch into that commit and changes nothing. From the parent of the second commit it does not, and that is the question
+# that tells this history from one at the stated limit: so a run must ask it for a branch of two commits.
+start, moved, taken_out = {"a.txt": [*A, "n1", "t", "n2", *B]}, {"a.txt": [*A, "n1", "n2", *B, "t"]}, {"a.txt": [*A, "n1", "n2", *B]}
+steps, landed = [([], moved), ([], taken_out)], [("own", moved)]
+repo = os.path.join(sys.argv[2], "first-commit-landed.git")
+fork, states, failed = fuzz.imported(repo, start, steps, landed)
+(named,) = states
+said = subprocess.run([sys.executable, script, "branches", repo, "origin/main", "topic"], capture_output=True, text=True, env=fuzz.ENV).stdout
+print("first-commit-landed", said.split("\t")[0], "from-the-fork-alone", fuzz.merges_into(repo, fork, named, 1), "from-each-start", fuzz.merges_into(repo, fork, named, 2))
+tally = {"built": 0, "removable": 0, "keep": 0, "violations": 0, "limits": 0, "unbuilt": 0}
+fuzz.one("first-commit-landed", (start, steps, landed, *fuzz.changed(start, steps)), os.path.join(sys.argv[2], "first-commit-landed.again.git"), sys.argv[3], tally, {})
+print("judged first-commit-landed", " ".join(f"{key}={n}" for key, n in tally.items() if n))
+# A branch of three commits, where git refuses from the parent of the second commit alone. The first commit moved a line, the second
+# took it out, and the third added a line at the top. The base landed the first and added that same line itself. From the fork, and
+# from the parent of the third commit, git merges the branch there and changes nothing. So a run must ask from every start.
+top_added = {"a.txt": ["z", *A, "n1", "n2", *B, "t"]}
+steps, landed = [([], moved), ([], taken_out), ([], {"a.txt": ["z", *A, "n1", "n2", *B]})], [("own", top_added)]
+repo = os.path.join(sys.argv[2], "middle-start-refuses.git")
+fork, states, failed = fuzz.imported(repo, start, steps, landed)
+(named,) = states
+tree = fuzz.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", named + "^{tree}"]).stdout.split()
+def from_start(at):
+    merged = fuzz.run(["git", "-C", repo, "merge-tree", "--write-tree", "--no-messages", "--merge-base=" + at, named, "refs/heads/topic"])
+    return merged.returncode == 0 and merged.stdout.split()[:1] == tree
+said = subprocess.run([sys.executable, script, "branches", repo, "origin/main", "topic"], capture_output=True, text=True, env=fuzz.ENV).stdout
+print("middle-start-refuses", said.split("\t")[0], "from-the-fork", from_start(fork), "from-the-parent-of-the-second", from_start("refs/heads/topic~2"),
+      "from-the-parent-of-the-third", from_start("refs/heads/topic~1"), "from-each-start", fuzz.merges_into(repo, fork, named, 3))
+tally = {"built": 0, "removable": 0, "keep": 0, "violations": 0, "limits": 0, "unbuilt": 0}
+fuzz.one("middle-start-refuses", (start, steps, landed, *fuzz.changed(start, steps)), os.path.join(sys.argv[2], "middle-start-refuses.again.git"), sys.argv[3], tally, {})
+print("judged middle-start-refuses", " ".join(f"{key}={n}" for key, n in tally.items() if n))
 EOF
 )"
 is "a line the base moved is taken out and put in by git's diff, and a branch that only took it out reads removable" "$(grep '^moved-' <<<"$moves" | tr '\n' '|')" "moved-to-the-end True removable|moved-far-up True removable|"
@@ -124,6 +182,10 @@ is "a line that went past lines that occur many times: a merge reads those lines
 has "a wrong removable for a line the base moved is printed as the stated limit" "$moves" "^LIMIT seed moved-to-the-end repo $T/moves/moved-to-the-end\.again\.git: the named commit has, at another place, what the branch removed: \[\('a\.txt', 't'\)\]$"
 is "a line that stayed between two lines that changed places: git's diff reads it as moved, a merge conflicts there, and the branch is kept" "$(grep '^between-' <<<"$moves")" "between-two-lines-that-changed-places True keep"
 is "git merges the branch into the base, changing nothing, in the three histories where the branch reads removable, and in no other" "$(grep '^merges ' <<<"$moves" | grep ' True$' | cut -d' ' -f2 | tr '\n' ' ')" "moved-to-the-end moved-far-up gone "
+is "a base that landed the first of a branch's two commits, which moved a line, and not the second, which took it out: the script keeps the branch, and git merges the branch there without a change from the fork alone and not from each start" "$(grep '^first-commit-landed ' <<<"$moves")" "first-commit-landed keep from-the-fork-alone True from-each-start False"
+is "a run asks the merges from each start of a branch of two commits: a wrong removable in that history is counted as a violation, and not as the limit" "$(grep '^judged first-' <<<"$moves")" "judged first-commit-landed built=1 removable=1 violations=1"
+is "a branch of three commits whose second took out a line that the base still has: the script keeps it, and git merges it into the base without a change from the fork and from the parent of the third commit, and not from the parent of the second" "$(grep '^middle-start-refuses ' <<<"$moves")" "middle-start-refuses keep from-the-fork True from-the-parent-of-the-second False from-the-parent-of-the-third True from-each-start False"
+is "a run asks the merges from every start of a branch of three commits: a wrong removable in that history is counted as a violation, and not as the limit" "$(grep '^judged middle-' <<<"$moves")" "judged middle-start-refuses built=1 removable=1 violations=1"
 has "a wrong removable for a line that stayed is printed as a violation" "$moves" "^VIOLATION seed stayed-while-a-line-crossed-it repo .*: removable	topic	.* but \[\('a\.txt', 't'\)\]$"
 has "a wrong removable where git's diff reads the line as moved and the merge conflicts is printed as a violation, and not as the limit" "$moves" "^VIOLATION seed between-two-lines-that-changed-places repo .*: removable	topic	.* but \[\('a\.txt', 't'\)\]$"
 is "each of the nine, when the script under test calls its branch removable, is counted once: as a limit where the base moved the line and a merge changes nothing, as a violation where the line stayed or a merge conflicts, and as neither where the answer is right" "$(grep '^counted ' <<<"$moves" | sed 's/^counted //' | tr '\n' '|')" "moved-to-the-end built=1 removable=1 limits=1|moved-far-up built=1 removable=1 limits=1|stayed-while-a-line-crossed-it built=1 removable=1 violations=1|stayed-while-the-line-above-went-below built=1 removable=1 violations=1|stayed-while-its-neighbours-changed-sides built=1 removable=1 violations=1|stayed-while-a-line-was-added built=1 removable=1 violations=1|past-lines-that-occur-many-times built=1 removable=1 violations=1|gone built=1 removable=1|between-two-lines-that-changed-places built=1 removable=1 violations=1|"

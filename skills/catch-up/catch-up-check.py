@@ -71,12 +71,45 @@ Usage:
       that is gone, and a `rule` line per commit on BASE's first-parent
       line that changed one of them.
       Exit 0 when they are as they were, 1 when a file differs.
+  catch-up-check.py pr OWNER/REPO NUMBER --since TIME [--head COMMIT]
+      What happened on this pull request or issue since TIME? It asks
+      GitHub through `gh` and prints what the thing `is`, its `state` (and
+      when and by whom it was merged or closed), and for a pull request its
+      `head` commit and branch. Then one `push` line per push to that
+      branch after TIME, with who pushed, and one `event` line per entry of
+      its timeline after TIME: a comment, a review, a label, a request for
+      review, a commit, a force push, a rename, a mention from elsewhere,
+      a merge, a close. Who was merely notified is left out. Nothing is
+      left out for being the session's own account: the user acts under it
+      too, and a session that was away did none of it.
+      A commit is listed by the date it was made, which whoever commits
+      sets, so one made before TIME and pushed after it is only a `push`
+      line. With --head, a head that is not COMMIT counts as something that
+      happened, also when no push could be read. Pushes that cannot be read
+      (the host has no such list, or the branch's repository is gone) are a
+      `note`, and at most the newest 100 are read.
+      Exit 0 when nothing happened since TIME, 1 when something did.
+  catch-up-check.py related OWNER/REPO NUMBER --since TIME
+      Did someone else do the same work? For a pull request it prints one
+      `closes` line per issue the pull request is set to close, with the
+      issue's state; one `also` line per other pull request that closes one
+      of those issues; and one `touches` line per pull request merged into
+      the repository after TIME that changes a file this one changes. For
+      an issue it prints one `also` line per pull request that closes it.
+      What counts as news: an issue closed after TIME, another pull request
+      opened, merged, or closed after TIME, and every `touches` line. The
+      merged pull requests come from GitHub's search, 50 at most with 100
+      files each, and a `note` says when there were more. How soon after a
+      merge the search shows it is unverified: `base` reads the same from
+      git, with no such wait.
+      Exit 0 when there is no news, 1 when there is.
 
 Every subcommand ends with a line that starts with `VERDICT:`. Exit 3 means it
 could not tell (a usage error, a file or a git command that failed, a fetch
-that failed, or no clue that gave a time), and the verdict line then starts
-with `VERDICT: error`. It never reports "could not tell" as "nothing moved".
-`gap` changes nothing; `base` and `rules` change only what their fetch does.
+that failed, a `gh` call that failed, or no clue that gave a time), and the
+verdict line then starts with `VERDICT: error`. It never reports "could not
+tell" as "nothing moved". `gap` changes nothing; `base` and `rules` change
+only what their fetch does; `pr` and `related` only read.
 """
 
 import glob
@@ -85,6 +118,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 
 UTC = timezone.utc
@@ -94,6 +128,25 @@ LISTED = 5   # earlier pauses shown; the rest are counted
 SHOWN = 20   # commits that touch the branch's files shown; the rest are counted
 NAMED = 5    # files named on one line; the rest are counted
 FETCH_SECONDS = 120
+GH_SECONDS = 120
+PUSHES_READ = 100   # one page of a branch's pushes, newest first
+MERGED_READ = 50    # merged pull requests read from one search
+FILES_READ = 100    # files read of each of them
+QUIET = {"mentioned", "subscribed", "unsubscribed"}   # who is notified, which is nothing that happened
+SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+RELATED = """
+query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issueOrPullRequest(number:$n){__typename
+  ... on PullRequest{closingIssuesReferences(first:50){totalCount nodes{...I}}}
+  ... on Issue{...I}}}}
+fragment I on Issue{number title state stateReason closedAt repository{nameWithOwner}
+  closedByPullRequestsReferences(first:20,includeClosedPrs:true){totalCount
+    nodes{number title state createdAt mergedAt closedAt author{login} repository{nameWithOwner}}}}
+"""
+MERGED = """
+query($q:String!){search(query:$q,type:ISSUE,first:50){issueCount
+  nodes{... on PullRequest{number title mergedAt author{login} repository{nameWithOwner}
+    files(first:100){totalCount nodes{path}}}}}}
+"""
 RULES = (":(top,glob)**/CLAUDE.md", ":(top,glob)**/AGENTS.md", ":(top,glob)**/CONTRIBUTING.md", ":(top).github", ":(top).claude")
 HEADER = re.compile(r"\x01([0-9a-f]{40,64})\t([^\t]*)\t([^\t]*)\t(.*)\Z", re.S)
 
@@ -638,7 +691,256 @@ def cmd_rules(args):
     return 0
 
 
-COMMANDS = {"gap": cmd_gap, "base": cmd_base, "rules": cmd_rules}
+def gh(*args):
+    """What a gh command printed. Anything else than a clean exit is a failure to tell."""
+    try:
+        p = subprocess.run(["gh", *args], capture_output=True, text=True, errors="surrogateescape", timeout=GH_SECONDS,
+                           stdin=subprocess.DEVNULL, env={**os.environ, "GH_PROMPT_DISABLED": "1"})
+    except FileNotFoundError:
+        raise Failed("gh is not installed")
+    except subprocess.TimeoutExpired:
+        raise Failed(f"gh {args[0]} {args[1] if len(args) > 1 else ''} did not answer in {GH_SECONDS} seconds")
+    if p.returncode != 0:
+        raise Failed(f"gh {args[0]} {args[1] if len(args) > 1 else ''} failed: {first_line(p.stderr or p.stdout)}")
+    return p.stdout
+
+
+def read_json(text, what):
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise Failed(f"gh printed something that is not JSON for {what}")
+
+
+def api(path):
+    """One JSON document from GitHub's REST API."""
+    return read_json(gh("api", path), path)
+
+
+def api_list(path):
+    """Every item of a list from GitHub's REST API, all pages of it: gh prints one item on a line."""
+    return [read_json(line, path) for line in gh("api", "--paginate", path, "--jq", ".[]").splitlines() if line.strip()]
+
+
+def graphql(query, **variables):
+    """The `data` of a GraphQL answer. An answer with errors is a failure to tell."""
+    args = ["api", "graphql", "-f", "query=" + " ".join(query.split())]
+    for name, value in variables.items():
+        args += ["-F" if isinstance(value, int) else "-f", f"{name}={value}"]
+    answer = read_json(gh(*args), "a GraphQL query")
+    if not isinstance(answer, dict) or answer.get("errors") or not isinstance(answer.get("data"), dict):
+        errors = answer.get("errors") if isinstance(answer, dict) else None
+        raise Failed("GitHub answered a query with an error: "
+                     + (first_line(str(errors[0].get("message"))) if errors and isinstance(errors[0], dict) else "no data"))
+    return answer["data"]
+
+
+def asked_thing(args, flags, usage):
+    """(OWNER/REPO, the number, the time given as --since, the other flags)."""
+    words, got = split_arguments(args, flags)
+    if len(words) != 2 or "--since" not in got:
+        raise Failed(f"usage: {usage}")
+    slug, number = words
+    if not SLUG.match(slug) or not re.fullmatch(r"[1-9][0-9]*", number):
+        raise Failed(f"usage: {usage}; {slug} {number} is not a repository and a number")
+    since = parse_time(got["--since"], date_alone=True)
+    if since is None:
+        raise Failed(f"usage: --since takes a time with a zone or a date, not {got['--since']}")
+    return slug, int(number), since, got
+
+
+def login(*people):
+    """The first of these that names someone: an account's login, or a commit's author name."""
+    for person in people:
+        if isinstance(person, dict) and (person.get("login") or person.get("name")):
+            return plain(str(person.get("login") or person.get("name")))
+    return "someone"
+
+
+def clipped(text, limit=80):
+    line = plain(first_line(text)) if isinstance(text, str) and text.strip() else ""
+    return line if len(line) <= limit else line[:limit - 3] + "..."
+
+
+def event_detail(event):
+    """What an entry of a timeline is about, from the fields GitHub gives its kinds."""
+    parts = []
+    def field(*names):
+        value = event
+        for name in names:
+            value = value.get(name) if isinstance(value, dict) else None
+        return value if isinstance(value, (str, int)) and not isinstance(value, bool) else None
+    if field("label", "name"):
+        parts.append(f"label {plain(str(field('label', 'name')))}")
+    for who in (field("assignee", "login"), field("requested_reviewer", "login"), field("requested_team", "name")):
+        if who:
+            parts.append(plain(str(who)))
+    if field("rename", "from") is not None:
+        parts.append(f"from {clipped(str(field('rename', 'from')))} to {clipped(str(field('rename', 'to')))}")
+    if event.get("event") == "reviewed" and field("state"):
+        parts.append(str(field("state")).lower().replace("_", " "))
+    if field("state_reason"):
+        parts.append(str(field("state_reason")).replace("_", " "))
+    for commit in (field("commit_id"), field("sha")):
+        if commit:
+            parts.append(plain(str(commit))[:12])
+    other = event.get("source", {}).get("issue") if isinstance(event.get("source"), dict) else None
+    if isinstance(other, dict):
+        where = field("source", "issue", "repository", "full_name") or "another repository"
+        kind = "pull request" if "pull_request" in other else "issue"
+        parts.append(f"from {plain(str(where))}#{other.get('number')} ({kind}, {plain(str(other.get('state')))}): {clipped(other.get('title'))}")
+    for text in (event.get("message"), event.get("body")):
+        if clipped(text):
+            parts.append(clipped(text))
+    return "; ".join(parts)
+
+
+def cmd_pr(args):
+    usage = "pr OWNER/REPO NUMBER --since TIME [--head COMMIT]"
+    slug, number, since, got = asked_thing(args, ("--since", "--head"), usage)
+    knew = got.get("--head")
+    if knew is not None and not re.fullmatch(r"[0-9a-f]{7,64}", knew):
+        raise Failed(f"usage: --head takes a commit id of 7 or more hex digits, not {knew}")
+    item = api(f"repos/{slug}/issues/{number}")
+    if not isinstance(item, dict):
+        raise Failed(f"GitHub did not describe {slug}#{number}")
+    pull = api(f"repos/{slug}/pulls/{number}") if "pull_request" in item else None
+    if pull is not None and not isinstance(pull, dict):
+        raise Failed(f"GitHub did not describe the pull request {slug}#{number}")
+    print(f"is\t{'issue' if pull is None else 'pull request'}\t{slug}#{number}\t{clipped(item.get('title'), 120)}")
+    if pull is not None and pull.get("merged"):
+        print(f"state\tmerged\t{pull.get('merged_at')}\tby {login(pull.get('merged_by'))}\tin {str(pull.get('merge_commit_sha'))[:12]}")
+    elif item.get("state") == "closed":
+        reason = str(item.get("state_reason") or "no reason given").replace("_", " ")
+        print(f"state\tclosed\t{item.get('closed_at')}\tby {login(item.get('closed_by'))}\t{reason}")
+    else:
+        print(f"state\t{plain(str(item.get('state')))}" + (", a draft" if pull is not None and pull.get("draft") else ""))
+    found = 0
+    if pull is not None:
+        head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+        sha, branch = str(head.get("sha") or ""), head.get("ref")
+        source = head.get("repo", {}).get("full_name") if isinstance(head.get("repo"), dict) else None
+        print(f"head\t{sha}\t{plain(str(branch))}\t{plain(str(source or 'a repository that is gone'))}")
+        if knew is not None and not sha.startswith(knew):
+            found += 1
+            print(f"note\tthe head is not {knew}: someone pushed to the branch, or it was rebased")
+        try:
+            if not source or not isinstance(branch, str):
+                raise Failed("the branch's repository is gone")
+            ref = urllib.parse.quote(f"refs/heads/{branch}", safe="")
+            pushes = api(f"repos/{source}/activity?ref={ref}&per_page={PUSHES_READ}")
+            if not isinstance(pushes, list) or not all(isinstance(push, dict) and parse_time(push.get("timestamp")) for push in pushes):
+                raise Failed("GitHub did not print a list of pushes with their times")
+        except Failed as e:
+            pushes = []
+            print(f"note\tpushes to {plain(str(branch))} could not be read ({plain(str(e))}), so only --head can say whether it moved")
+        after = [push for push in pushes if parse_time(push["timestamp"]) > since]
+        for push in reversed(after):
+            print(f"push\t{show(parse_time(push['timestamp']))}\t{login(push.get('actor'))}\t{plain(str(push.get('activity_type')))}"
+                  f"\t{str(push.get('before'))[:12]}..{str(push.get('after'))[:12]}")
+        found += len(after)
+        if len(pushes) >= PUSHES_READ and len(after) == len(pushes):
+            print(f"note\tonly the newest {PUSHES_READ} pushes were read, and all of them are after {show(since)}: there may be earlier ones")
+    undated = 0
+    for event in api_list(f"repos/{slug}/issues/{number}/timeline?per_page=100"):
+        if not isinstance(event, dict):
+            raise Failed(f"the timeline of {slug}#{number} holds something that is not an entry")
+        if event.get("event") in QUIET:
+            continue
+        committer = event.get("committer") if isinstance(event.get("committer"), dict) else {}
+        when = parse_time(event.get("created_at")) or parse_time(event.get("submitted_at")) or parse_time(committer.get("date"))
+        if when is None:
+            undated += 1
+        elif when > since:
+            found += 1
+            who = login(event.get("actor"), event.get("user"), event.get("author"))
+            print(f"event\t{show(when)}\t{who}\t{plain(str(event.get('event') or 'of a kind GitHub did not name'))}\t{event_detail(event)}")
+    if undated:
+        print(f"note\t{undated} entry(ies) of the timeline carry no time, and are not counted")
+    if found:
+        print(f"VERDICT: {found} thing(s) happened on {slug}#{number} since {show(since)}")
+        return 1
+    print(f"VERDICT: nothing happened on {slug}#{number} since {show(since)}")
+    return 0
+
+
+def node_list(holder, name):
+    """(the nodes of a GraphQL connection, how many GitHub says there are)."""
+    connection = holder.get(name) if isinstance(holder, dict) else None
+    nodes = connection.get("nodes") if isinstance(connection, dict) else None
+    nodes = [node for node in nodes if isinstance(node, dict)] if isinstance(nodes, list) else []
+    total = connection.get("totalCount") if isinstance(connection, dict) else None
+    return nodes, total if isinstance(total, int) else len(nodes)
+
+
+def where(node, slug):
+    home = node.get("repository", {}).get("nameWithOwner") if isinstance(node.get("repository"), dict) else None
+    return f"{plain(str(home or slug))}#{node.get('number')}"
+
+
+def cmd_related(args):
+    usage = "related OWNER/REPO NUMBER --since TIME"
+    slug, number, since, _ = asked_thing(args, ("--since",), usage)
+    owner, name = slug.split("/")
+    thing = graphql(RELATED, o=owner, r=name, n=number).get("repository")
+    thing = thing.get("issueOrPullRequest") if isinstance(thing, dict) else None
+    if not isinstance(thing, dict):
+        raise Failed(f"GitHub did not describe {slug}#{number}")
+    is_pull = thing.get("__typename") == "PullRequest"
+    me = f"{slug}#{number}"
+    print(f"is\t{'pull request' if is_pull else 'issue'}\t{me}")
+    news = set()   # an issue or a pull request is news once, however many lines name it
+    issues, total = node_list(thing, "closingIssuesReferences") if is_pull else ([thing], 1)
+    if total > len(issues):
+        print(f"note\tonly {len(issues)} of the {total} issues it closes were read")
+    seen = set()
+    for issue in issues:
+        closed = parse_time(issue.get("closedAt"))
+        if is_pull:
+            state = (f"closed {show(closed)} ({str(issue.get('stateReason') or 'no reason given').lower().replace('_', ' ')})"
+                     if closed else plain(str(issue.get("state")).lower()))
+            print(f"closes\t{where(issue, slug)}\t{state}\t{clipped(issue.get('title'), 120)}")
+            if closed and closed > since:
+                news.add(where(issue, slug))
+        others, total = node_list(issue, "closedByPullRequestsReferences")
+        if total > len(others):
+            print(f"note\tonly {len(others)} of the {total} pull requests that close {where(issue, slug)} were read")
+        for other in others:
+            if where(other, slug) == me or (where(other, slug), where(issue, slug)) in seen:
+                continue
+            seen.add((where(other, slug), where(issue, slug)))
+            made, merged, shut = (parse_time(other.get(key)) for key in ("createdAt", "mergedAt", "closedAt"))
+            state = (f"merged {show(merged)}" if merged else f"closed {show(shut)}, not merged" if shut
+                     else f"open since {show(made)}" if made else plain(str(other.get("state")).lower()))
+            print(f"also\t{where(other, slug)}\t{state}\t{login(other.get('author'))}\tcloses {where(issue, slug)}\t{clipped(other.get('title'), 120)}")
+            if any(when and when > since for when in (made, merged, shut)):
+                news.add(where(other, slug))
+    if is_pull:
+        mine = {str(row.get("filename")) for row in api_list(f"repos/{slug}/pulls/{number}/files?per_page=100") if isinstance(row, dict)}
+        found = graphql(MERGED, q=f"repo:{slug} is:pr is:merged merged:>={show(since)}").get("search")
+        merged, total = (found.get("nodes"), found.get("issueCount")) if isinstance(found, dict) else (None, None)
+        merged = [node for node in merged if isinstance(node, dict) and node.get("number")] if isinstance(merged, list) else []
+        if isinstance(total, int) and total > len(merged):
+            print(f"note\tonly {len(merged)} of the {total} pull requests merged since then were read")
+        for other in merged:
+            when = parse_time(other.get("mergedAt"))
+            if where(other, slug) == me or when is None or when <= since:
+                continue
+            files, count = node_list(other, "files")
+            shared = sorted(mine & {str(node.get("path")) for node in files})
+            if shared:
+                news.add(where(other, slug))
+                print(f"touches\t{where(other, slug)}\tmerged {show(when)}\t{login(other.get('author'))}\t{named(shared)}\t{clipped(other.get('title'), 120)}")
+            elif count > len(files):
+                print(f"note\tonly {len(files)} of the {count} files of {where(other, slug)} were read, and none of those is one of this pull request's")
+    if news:
+        print(f"VERDICT: {len(news)} issue(s) or pull request(s) around {me} are news since {show(since)}")
+        return 1
+    print(f"VERDICT: nothing around {me} is news since {show(since)}")
+    return 0
+
+
+COMMANDS = {"gap": cmd_gap, "base": cmd_base, "rules": cmd_rules, "pr": cmd_pr, "related": cmd_related}
 
 
 def main(argv):

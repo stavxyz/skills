@@ -4,8 +4,9 @@
 # Usage: tests/catch-up/test-catch-up-check.sh
 # Exit 0 if every case passes. It works on transcripts and repositories it
 # writes itself under the system temp folder, reaches no network (the remote
-# it fetches from is a folder beside them), and starts no session. Scratch
-# directories are left there.
+# it fetches from is a folder beside them, and gh is a stub on PATH that
+# prints canned answers), and starts no session. Scratch directories are
+# left there.
 
 set -uo pipefail
 # Under a git hook these would point this test's git commands at the caller's repository.
@@ -388,6 +389,193 @@ has "base, the fetch never ends: it says so" "$(verdict "$o")" "^VERDICT: error 
 o="$(PATH="$S/slower:$PATH" python3 "$C" rules "$W" origin/main --since "$MID" --fetch-timeout 1 2>/dev/null)"; is "rules, the fetch never ends and its helper keeps the pipe open: exit" "$?" 3
 has "rules, the fetch never ends and its helper keeps the pipe open: it says so" "$(verdict "$o")" "did not finish in 1 seconds"
 o="$(python3 "$C" 2>&1)"; has "the usage text names base" "$o" "catch-up-check.py base REPO BASE BRANCH"; has "the usage text names rules" "$o" "catch-up-check.py rules REPO BASE --since"
+has "the usage text names pr" "$o" "catch-up-check.py pr OWNER/REPO NUMBER --since TIME"; has "the usage text names related" "$o" "catch-up-check.py related OWNER/REPO NUMBER --since TIME"
+
+# --- pr and related: gh is a stub that prints what a file under $GH_CANNED holds for the call, and writes the call down
+mkdir -p "$S/gh/bin" "$S/gh/canned" "$S/gh/none"; export GH_CANNED="$S/gh/canned"
+cat > "$S/gh/bin/gh" <<'SHEOF'
+#!/bin/sh
+[ "$1" = api ] || { echo "gh stub: only api is canned" >&2; exit 2; }
+shift; path=""; query=""; number=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --jq) shift ;;
+    -f|-F) case "$2" in query=*) query="$2" ;; n=*) number="${2#n=}" ;; q=*) printf 'search\t%s\n' "${2#q=}" >> "$GH_CANNED/asked" ;; esac; shift ;;
+    -*) ;;
+    *) [ -n "$path" ] || path="$1" ;;
+  esac
+  shift
+done
+name="$path"
+if [ "$path" = graphql ]; then
+  case "$query" in *issueOrPullRequest*) name="graphql related $number" ;; *"search("*) name="graphql search" ;; *) name="graphql unknown" ;; esac
+fi
+printf 'api\t%s\n' "$name" >> "$GH_CANNED/asked"
+file="$GH_CANNED/$(printf %s "$name" | tr -c 'A-Za-z0-9' '_')"
+[ -f "$file.fails" ] && { cat "$file.fails" >&2; exit 1; }
+[ -f "$file" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+cat "$file"
+SHEOF
+chmod +x "$S/gh/bin/gh"
+python3 - "$GH_CANNED" <<'PYEOF'
+import json, os, re, sys
+folder = sys.argv[1]
+def put(name, answer, lines=False, fails=False, raw=False):
+    path = os.path.join(folder, re.sub(r"[^A-Za-z0-9]", "_", name) + (".fails" if fails else ""))
+    with open(path, "w") as f:
+        f.write(answer if fails or raw else "".join(json.dumps(row) + "\n" for row in answer) if lines else json.dumps(answer))
+A, B = "a" * 40, "b" * 40
+# 7: an open draft pull request from a fork, with pushes and a busy timeline
+put("repos/o/r/issues/7", {"title": "Fix the\tthing\nsecond line", "state": "open", "pull_request": {}})
+put("repos/o/r/pulls/7", {"merged": False, "draft": True, "head": {"sha": A, "ref": "feat/x#1", "repo": {"full_name": "fork/r"}}})
+put("repos/fork/r/activity?ref=refs%2Fheads%2Ffeat%2Fx%231&per_page=100", [
+    {"activity_type": "force_push", "timestamp": "2026-12-20T10:00:00Z", "actor": {"login": "mallory"}, "before": B, "after": A},
+    {"activity_type": "push", "timestamp": "2026-12-11T09:00:00Z", "actor": {"login": "sam"}, "before": "c" * 40, "after": B},
+    {"activity_type": "push", "timestamp": "2026-12-01T09:00:00Z", "actor": {"login": "me"}, "before": "d" * 40, "after": "c" * 40}])
+put("repos/o/r/issues/7/timeline?per_page=100", [
+    {"event": "commented", "created_at": "2026-12-05T00:00:00Z", "actor": {"login": "me"}, "body": "before the gap"},
+    {"event": "commented", "created_at": "2026-12-12T08:00:00Z", "actor": {"login": "sam"}, "body": "Stop: we no longer want this.\nSee the thread."},
+    {"event": "reviewed", "submitted_at": "2026-12-12T09:00:00Z", "user": {"login": "rev"}, "state": "CHANGES_REQUESTED", "body": ""},
+    {"event": "labeled", "created_at": "2026-12-12T10:00:00Z", "actor": {"login": "sam"}, "label": {"name": "blocked"}},
+    {"event": "review_requested", "created_at": "2026-12-12T11:00:00Z", "actor": {"login": "sam"}, "requested_reviewer": {"login": "rev2"}},
+    {"event": "renamed", "created_at": "2026-12-12T12:00:00Z", "actor": {"login": "sam"}, "rename": {"from": "Fix the thing", "to": "Fix the other thing"}},
+    {"event": "subscribed", "created_at": "2026-12-12T12:30:00Z", "actor": {"login": "lurker"}},
+    {"event": "committed", "sha": B, "author": {"name": "Ann Other", "date": "2026-12-11T08:59:00Z"}, "committer": {"date": "2026-12-11T08:59:30Z"}, "message": "rework the fix\n\nbody"},
+    {"event": "cross-referenced", "created_at": "2026-12-13T00:00:00Z", "actor": {"login": "eve"},
+     "source": {"type": "issue", "issue": {"number": 12, "title": "Fix it another way", "state": "open", "pull_request": {}, "repository": {"full_name": "o/r"}}}},
+    {"event": "closed", "created_at": "2026-12-14T00:00:00Z", "actor": {"login": "sam"}, "state_reason": "not_planned", "commit_id": None},
+    {"event": "something_new", "created_at": "2026-12-15T00:00:00Z", "actor": None},
+    {"event": "pinned"}], lines=True)
+# 8: merged before the gap, its fork deleted, nothing since
+put("repos/o/r/issues/8", {"title": "Old work", "state": "closed", "pull_request": {}, "closed_at": "2026-12-02T00:00:00Z"})
+put("repos/o/r/pulls/8", {"merged": True, "merged_at": "2026-12-02T00:00:00Z", "merged_by": {"login": "merger"}, "merge_commit_sha": "e" * 40,
+                          "head": {"sha": B, "ref": "old", "repo": None}})
+put("repos/o/r/issues/8/timeline?per_page=100", [{"event": "merged", "created_at": "2026-12-02T00:00:00Z", "actor": {"login": "merger"}}], lines=True)
+# 9: an issue closed as not planned during the gap
+put("repos/o/r/issues/9", {"title": "A bug", "state": "closed", "state_reason": "not_planned", "closed_at": "2026-12-16T00:00:00Z", "closed_by": {"login": "closer"}})
+put("repos/o/r/issues/9/timeline?per_page=100", [{"event": "closed", "created_at": "2026-12-16T00:00:00Z", "actor": {"login": "closer"}, "state_reason": "not_planned"}], lines=True)
+# 10: a host with no list of pushes; 11: more pushes than one page, all since
+for n in (10, 11):
+    put(f"repos/o/r/issues/{n}", {"title": "Work", "state": "open", "pull_request": {}})
+    put(f"repos/o/r/pulls/{n}", {"merged": False, "draft": False, "head": {"sha": A, "ref": f"b{n}", "repo": {"full_name": "o/r"}}})
+    put(f"repos/o/r/issues/{n}/timeline?per_page=100", [], lines=True)
+put("repos/o/r/activity?ref=refs%2Fheads%2Fb10&per_page=100", "gh: Not Found (HTTP 404)\n", fails=True)
+put("repos/o/r/activity?ref=refs%2Fheads%2Fb11&per_page=100",
+    [{"activity_type": "push", "timestamp": f"2026-12-20T10:{n // 60:02d}:{n % 60:02d}Z", "actor": {"login": "bot"}, "before": B, "after": A} for n in range(100, 0, -1)])
+# 14: a timeline that is not JSON; 15: one that holds something that is no entry; 16: pushes, one of which has no time
+for n in (14, 15):
+    put(f"repos/o/r/issues/{n}", {"title": "Odd", "state": "open"})
+put("repos/o/r/issues/14/timeline?per_page=100", "<html>502</html>\n", raw=True)
+put("repos/o/r/issues/15/timeline?per_page=100", [{"event": "commented", "created_at": "2026-12-12T08:00:00Z"}, "not an entry"], lines=True)
+put("repos/o/r/issues/16", {"title": "Work", "state": "open", "pull_request": {}})
+put("repos/o/r/pulls/16", {"merged": False, "draft": False, "head": {"sha": A, "ref": "b16", "repo": {"full_name": "o/r"}}})
+put("repos/o/r/issues/16/timeline?per_page=100", [], lines=True)
+put("repos/o/r/activity?ref=refs%2Fheads%2Fb16&per_page=100", [{"activity_type": "push", "timestamp": "2026-12-20T10:00:00Z"}, {"activity_type": "push"}])
+# related, for the pull request 7: two issues it closes, other pull requests that close them, and merged ones since
+def other(number, **more):
+    return {"number": number, "title": f"Other {number}", "author": {"login": "eve"}, "repository": {"nameWithOwner": "o/r"}, **more}
+put("graphql related 7", {"data": {"repository": {"issueOrPullRequest": {"__typename": "PullRequest", "closingIssuesReferences": {"totalCount": 3, "nodes": [
+    {"number": 3, "title": "The bug", "state": "OPEN", "stateReason": None, "closedAt": None, "repository": {"nameWithOwner": "o/r"},
+     "closedByPullRequestsReferences": {"totalCount": 3, "nodes": [
+         other(7, state="OPEN", createdAt="2026-12-01T00:00:00Z"),
+         other(12, state="OPEN", createdAt="2026-12-13T00:00:00Z"),
+         other(13, state="MERGED", createdAt="2026-11-01T00:00:00Z", mergedAt="2026-11-02T00:00:00Z", closedAt="2026-11-02T00:00:00Z")]}},
+    {"number": 4, "title": "The same bug, upstream", "state": "CLOSED", "stateReason": "COMPLETED", "closedAt": "2026-12-18T00:00:00Z",
+     "repository": {"nameWithOwner": "o/other"},
+     "closedByPullRequestsReferences": {"totalCount": 5, "nodes": [other(12, state="OPEN", createdAt="2026-12-13T00:00:00Z")]}}]}}}}})
+put("repos/o/r/pulls/7/files?per_page=100", [{"filename": "src/a.py"}, {"filename": "docs/b.md"}, {"filename": "odd\tname.txt"}], lines=True)
+put("graphql search", {"data": {"search": {"issueCount": 60, "nodes": [
+    other(7, mergedAt="2026-12-19T00:00:00Z", files={"totalCount": 3, "nodes": [{"path": "src/a.py"}]}),
+    other(20, mergedAt="2026-12-19T00:00:00Z", files={"totalCount": 2, "nodes": [{"path": "src/a.py"}, {"path": "x.txt"}]}),
+    other(21, mergedAt="2026-12-19T00:00:00Z", files={"totalCount": 150, "nodes": [{"path": f"gen/{n}.txt"} for n in range(100)]}),
+    other(22, mergedAt="2026-12-10T00:00:00Z", files={"totalCount": 1, "nodes": [{"path": "src/a.py"}]}),
+    {}]}}})
+# related, for the issue 9: one pull request closed it before the gap
+put("graphql related 9", {"data": {"repository": {"issueOrPullRequest": {"__typename": "Issue", "number": 9, "title": "A bug", "state": "CLOSED",
+    "repository": {"nameWithOwner": "o/r"}, "closedByPullRequestsReferences": {"totalCount": 1, "nodes": [
+        other(30, state="MERGED", createdAt="2026-11-01T00:00:00Z", mergedAt="2026-11-02T00:00:00Z", closedAt="2026-11-02T00:00:00Z")]}}}}})
+# related, for a number that is neither: GitHub answers with an error and exits clean
+put("graphql related 99", {"data": {"repository": {"issueOrPullRequest": None}}, "errors": [{"message": "Could not resolve to an issue or pull request with the number of 99."}]})
+PYEOF
+SINCE=2026-12-10T00:00:00Z
+ghc() { PATH="$S/gh/bin:$PATH" python3 "$C" "$@"; }
+o="$(ghc pr o/r 7 --since "$SINCE")"; is "pr, a busy pull request: exit" "$?" 1
+has "pr: what it is, with a title that held a tab and a second line" "$o" "^is	pull request	o/r#7	Fix the\?thing$"
+has "pr: an open draft" "$o" "^state	open, a draft$"
+has "pr: the head, its branch, and the fork it is on" "$o" "^head	a{40}	feat/x#1	fork/r$"
+has "pr: the branch's name is escaped in the address asked for" "$(cat "$GH_CANNED/asked")" "^api	repos/fork/r/activity\?ref=refs%2Fheads%2Ffeat%2Fx%231&per_page=100$"
+has "pr: a push after the time, oldest first" "$o" "^push	2026-12-11T09:00:00Z	sam	push	cccccccccccc..bbbbbbbbbbbb$"
+has "pr: a force push after the time, with who pushed" "$o" "^push	2026-12-20T10:00:00Z	mallory	force_push	bbbbbbbbbbbb..aaaaaaaaaaaa$"
+is "pr: a push before the time is not listed" "$(grep -c '^push' <<<"$o")" 2
+hasnt "pr: a comment before the time is not listed" "$o" "before the gap"
+has "pr: a comment, by its first line" "$o" "^event	2026-12-12T08:00:00Z	sam	commented	Stop: we no longer want this\.$"
+has "pr: a review, with its state in words" "$o" "^event	2026-12-12T09:00:00Z	rev	reviewed	changes requested$"
+has "pr: a label" "$o" "^event	2026-12-12T10:00:00Z	sam	labeled	label blocked$"
+has "pr: a request for review names who was asked" "$o" "^event	2026-12-12T11:00:00Z	sam	review_requested	rev2$"
+has "pr: a rename, old and new" "$o" "^event	2026-12-12T12:00:00Z	sam	renamed	from Fix the thing to Fix the other thing$"
+hasnt "pr: who was only notified is left out" "$o" "lurker"
+has "pr: a commit, by the date it was made and its author's name" "$o" "^event	2026-12-11T08:59:30Z	Ann Other	committed	bbbbbbbbbbbb; rework the fix$"
+has "pr: a mention from another pull request" "$o" "^event	2026-12-13T00:00:00Z	eve	cross-referenced	from o/r#12 \(pull request, open\): Fix it another way$"
+has "pr: a close, with its reason" "$o" "^event	2026-12-14T00:00:00Z	sam	closed	not planned$"
+has "pr: a kind this script has never heard of is printed all the same" "$o" "^event	2026-12-15T00:00:00Z	someone	something_new	$"
+has "pr: an entry with no time is counted apart" "$o" "^note	1 entry\(ies\) of the timeline carry no time, and are not counted$"
+is "pr: verdict" "$(verdict "$o")" "VERDICT: 11 thing(s) happened on o/r#7 since 2026-12-10T00:00:00Z"
+o="$(ghc pr o/r 7 --since "$SINCE" --head aaaaaaa)"; hasnt "pr --head, the head it knew: no note" "$o" "^note	the head is not"
+o="$(ghc pr o/r 7 --head bbbbbbb --since "$SINCE")"; has "pr --head, another head: said" "$o" "^note	the head is not bbbbbbb: someone pushed to the branch, or it was rebased$"
+is "pr --head, another head: counted" "$(verdict "$o")" "VERDICT: 12 thing(s) happened on o/r#7 since 2026-12-10T00:00:00Z"
+o="$(ghc pr o/r 7 --since 2026-12-12)"; has "pr: a date alone is midnight UTC" "$(verdict "$o")" "^VERDICT: 9 thing\(s\) happened on o/r#7 since 2026-12-12T00:00:00Z$"
+o="$(ghc pr o/r 8 --since "$SINCE")"; is "pr, merged before the time and quiet since: exit" "$?" 0
+has "pr: merged, when, by whom, and in which commit" "$o" "^state	merged	2026-12-02T00:00:00Z	by merger	in eeeeeeeeeeee$"
+has "pr: a fork that is gone" "$o" "^head	b{40}	old	a repository that is gone$"
+has "pr: pushes that cannot be read are a note" "$o" "^note	pushes to old could not be read \(the branch's repository is gone\), so only --head can say whether it moved$"
+is "pr, quiet: verdict" "$(verdict "$o")" "VERDICT: nothing happened on o/r#8 since 2026-12-10T00:00:00Z"
+: > "$GH_CANNED/asked"; o="$(ghc pr o/r 9 --since "$SINCE")"; is "pr, an issue closed since: exit" "$?" 1
+has "pr: an issue" "$o" "^is	issue	o/r#9	A bug$"
+has "pr: closed, when, by whom, and why" "$o" "^state	closed	2026-12-16T00:00:00Z	by closer	not planned$"
+hasnt "pr: an issue is not asked about as a pull request" "$(cat "$GH_CANNED/asked")" "pulls/9|activity"
+o="$(ghc pr o/r 10 --since "$SINCE")"; is "pr, a host with no list of pushes: exit" "$?" 0
+has "pr, a host with no list of pushes: a note with the host's answer" "$o" "^note	pushes to b10 could not be read \(gh api repos/o/r/activity\?ref=refs%2Fheads%2Fb10&per_page=100 failed: gh: Not Found \(HTTP 404\)\), so only --head"
+o="$(ghc pr o/r 11 --since "$SINCE")"; is "pr, a full page of pushes, all since: exit" "$?" 1
+has "pr, a full page of pushes, all since: it says there may be more" "$o" "^note	only the newest 100 pushes were read, and all of them are after 2026-12-10T00:00:00Z: there may be earlier ones$"
+is "pr, a full page of pushes: each is counted" "$(verdict "$o")" "VERDICT: 100 thing(s) happened on o/r#11 since 2026-12-10T00:00:00Z"
+o="$(ghc pr o/r 404 --since "$SINCE" 2>/dev/null)"; is "pr, a number GitHub does not know: exit" "$?" 3
+is "pr, a number GitHub does not know: verdict" "$(verdict "$o")" "VERDICT: error (gh api repos/o/r/issues/404 failed: gh: Not Found (HTTP 404))"
+o="$(ghc pr o/r 14 --since "$SINCE" 2>/dev/null)"; is "pr, a timeline that is not JSON: exit" "$?" 3
+has "pr, a timeline that is not JSON: said" "$(verdict "$o")" "^VERDICT: error \(gh printed something that is not JSON for repos/o/r/issues/14/timeline"
+o="$(ghc pr o/r 15 --since "$SINCE" 2>/dev/null)"; is "pr, a timeline that holds something that is no entry: exit" "$?" 3
+is "pr, a timeline that holds something that is no entry: verdict" "$(verdict "$o")" "VERDICT: error (the timeline of o/r#15 holds something that is not an entry)"
+o="$(ghc pr o/r 16 --since "$SINCE")"; is "pr, a push with no time: exit" "$?" 0
+has "pr, a push with no time: none of the pushes is trusted, and the note says so" "$o" "^note	pushes to b16 could not be read \(GitHub did not print a list of pushes with their times\), so only --head"
+o="$(PATH="$S/gh/none" "$(python3 -c 'import sys; print(sys.executable)')" "$C" pr o/r 7 --since "$SINCE" 2>/dev/null)"; is "pr, no gh: exit" "$?" 3; is "pr, no gh: verdict" "$(verdict "$o")" "VERDICT: error (gh is not installed)"
+for bad in "o 7 --since $SINCE" "o/r x --since $SINCE" "../.. 7 --since $SINCE" "o/r 7" "o/r 7 --since yesterday" "o/r 7 --since $SINCE --head HEAD" "o/r 7 8 --since $SINCE" "o/r 0 --since $SINCE"; do
+  # shellcheck disable=SC2086  # the words of one command line
+  ghc pr $bad >/dev/null 2>&1; is "pr $bad: exit" "$?" 3
+done
+
+: > "$GH_CANNED/asked"; o="$(ghc related o/r 7 --since "$SINCE")"; is "related, a pull request with news around it: exit" "$?" 1
+has "related: what it is" "$o" "^is	pull request	o/r#7$"
+has "related: fewer issues read than GitHub counts is said" "$o" "^note	only 2 of the 3 issues it closes were read$"
+has "related: an issue it closes that is still open" "$o" "^closes	o/r#3	open	The bug$"
+has "related: an issue in another repository, closed since" "$o" "^closes	o/other#4	closed 2026-12-18T00:00:00Z \(completed\)	The same bug, upstream$"
+hasnt "related: the pull request itself is not its own rival" "$o" "^also	o/r#7	"
+has "related: another pull request opened since that closes the same issue" "$o" "^also	o/r#12	open since 2026-12-13T00:00:00Z	eve	closes o/r#3	Other 12$"
+has "related: one merged before the time is listed and is not news" "$o" "^also	o/r#13	merged 2026-11-02T00:00:00Z	eve	closes o/r#3	Other 13$"
+has "related: the same pull request under the second issue it closes" "$o" "^also	o/r#12	open since 2026-12-13T00:00:00Z	eve	closes o/other#4	Other 12$"
+has "related: fewer closing pull requests read than GitHub counts is said" "$o" "^note	only 1 of the 5 pull requests that close o/other#4 were read$"
+has "related: the search asks for pull requests merged from the time on" "$(cat "$GH_CANNED/asked")" "^search	repo:o/r is:pr is:merged merged:>=2026-12-10T00:00:00Z$"
+has "related: a pull request merged since that changes a file this one changes" "$o" "^touches	o/r#20	merged 2026-12-19T00:00:00Z	eve	src/a.py	Other 20$"
+hasnt "related: the pull request itself is not listed as touching its own files" "$o" "^touches	o/r#7	"
+hasnt "related: one merged at the time itself, not after it, is not listed" "$o" "^touches	o/r#22	"
+has "related: files that were not all read, with none in common, is said" "$o" "^note	only 100 of the 150 files of o/r#21 were read, and none of those is one of this pull request's$"
+has "related: more merged pull requests than were read is said" "$o" "^note	only 4 of the 60 pull requests merged since then were read$"
+is "related: each issue or pull request is news once" "$(verdict "$o")" "VERDICT: 3 issue(s) or pull request(s) around o/r#7 are news since 2026-12-10T00:00:00Z"
+o="$(ghc related o/r 9 --since "$SINCE")"; is "related, an issue with nothing new around it: exit" "$?" 0
+has "related, an issue: the pull request that closed it" "$o" "^also	o/r#30	merged 2026-11-02T00:00:00Z	eve	closes o/r#9	Other 30$"
+is "related, an issue: verdict" "$(verdict "$o")" "VERDICT: nothing around o/r#9 is news since 2026-12-10T00:00:00Z"
+o="$(ghc related o/r 99 --since "$SINCE" 2>/dev/null)"; is "related, an answer with an error in it: exit" "$?" 3
+has "related, an answer with an error in it: GitHub's words" "$(verdict "$o")" "^VERDICT: error \(GitHub answered a query with an error: Could not resolve to an issue or pull request with the number of 99\.\)$"
+o="$(ghc related o/r 5 --since "$SINCE" 2>/dev/null)"; is "related, a call gh fails: exit" "$?" 3
+ghc related o/r 7 >/dev/null 2>&1; is "related, no --since: exit" "$?" 3
 
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

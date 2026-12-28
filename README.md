@@ -215,6 +215,11 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   stand-in skill, that such a subagent dispatches and reports (run it after changing that text,
     │                      #   after a Claude Code update, and with --plugin <installed copy> after a plugin update)
     ├── skill-bodies/      # no skill body may hold a positional token that argument substitution would replace
+    ├── catch-up/          # automated tests for catch-up-check.py, with gh as a stub that prints canned answers;
+    │                      #   probe-gap-live.sh starts a real session, resumes it after a pause, and checks that gap
+    │                      #   measures the pause (run it after a Claude Code update); probe-pr-live.sh OWNER/REPO NUMBER
+    │                      #   runs pr and related on a real pull request and compares them with gh pr view (run it
+    │                      #   after a gh update, and after changing what either reads)
     ├── reboot-ready/      # automated tests for census.sh
     └── wrap-up/           # automated tests for close-check.py (run them after an update of the operating system
                            #   too: they compare how the script spells a folder's name with what this machine's

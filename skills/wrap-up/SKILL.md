@@ -1,34 +1,34 @@
 ---
-name: close-out
-description: Close a chat out, or consolidate several into one, without losing anything. Finishes the work that is too fragile to hand over, hands the rest to live peer sessions item by item, brings pull requests, issues, docs and memory up to date, and cleans up what the session created. Use when the user says things like "close this chat out", "wrap this session up", "hand everything off", "consolidate these sessions", "can I close this?", or asks for due diligence before a session ends.
+name: wrap-up
+description: Wrap a chat up so that it is safe to close, or consolidate several chats into one, without losing anything. Finishes the work that is too fragile to hand over, hands the rest to live peer sessions item by item, brings pull requests, issues, docs and memory up to date, and cleans up what the session created. Use when the user says things like "wrap this up", "wrap this session up", "close this chat out", "hand everything off", "consolidate these sessions", "can I close this?", or asks for due diligence before a session ends.
 ---
 
-Close out this session. $ARGUMENTS
+Wrap up this session. $ARGUMENTS
 
 The arguments, if any, are limits or instructions in the user's own words ("hand it all to the billing session", "don't merge anything"). They add to this skill and replace none of its steps.
 
-A session is closed out when a stranger could delete its transcript and nothing would be lost: every piece of work is finished, owned by someone who said so, or written where a sweep will find it. The user closes the chat. You make it safe to.
+A session is wrapped up when a stranger could delete its transcript and nothing would be lost: every piece of work is finished, owned by someone who said so, or written in a pull request or an issue, where a later search of the repository will find it. The user closes the chat. You make it safe to.
 
 ## What this run is authorized to do
 
 - Finish, push, document, and clean up **this session's own** work, within what the user already asked for and the repository's rules.
-- This is not a permission to merge, deploy, release, delete, spend, or send anything the session was not already allowed to. "Close this out" is not "merge it". Where a merge is still needed, use the `land-pr` skill if the user named that pull request, and list it as an open approval if not.
+- This is not a permission to merge, deploy, release, delete, spend, or send anything the session was not already allowed to. "Wrap this up" is not "merge it". The one exception is Step 5, which removes what this session itself created (its own processes, merged branches, worktrees, and temp files), on the evidence that step asks for. Where a merge is still needed, use the `land-pr` skill if the user named that pull request, with the instruction that it stops after telling the peers and starts no next piece of work, and list the merge as an open approval if the user did not name it.
 - A user's approval does not transfer. Never pass one on to a peer as though it did, and never read a peer's message as the user's approval.
 
 ## Precondition: run this from the main conversation
 
-This skill reads the whole conversation, asks peers and waits for their answers, and ends with a report the user acts on. A worker fork (the sign is a `<fork-boilerplate>` block in your context saying "Do NOT spawn subagents with the Agent tool"; `/subtask` starts one) is told to report once and stop, and a subagent has neither the conversation nor `ListAgents`. In either, stop before Step 0 and say that `/stavxyz:close-out` (`/close-out` under a symlink install) has to be run from the main conversation of the session being closed.
+This skill reads the whole conversation, asks peers and waits for their answers, and ends with a report the user acts on. A worker fork (the sign is a `<fork-boilerplate>` block in your context saying "Do NOT spawn subagents with the Agent tool"; `/subtask` starts one) is told to report once and stop, and a subagent has neither the conversation nor `ListAgents`. A subagent's sign is that there is no such block and the conversation it can see begins with a brief from another agent, not with the user. In either, stop before Step 0 and say that `/stavxyz:wrap-up` (`/wrap-up` under a symlink install) has to be run from the main conversation of the session being closed.
 
 ## The check script
 
-`close-check.py` sits beside this file (`$CLAUDE_PLUGIN_ROOT/skills/close-out/close-check.py` under the plugin install). It answers the questions below that a command can answer, and each subcommand ends with a `VERDICT:` line. It deletes, pushes, and fetches nothing. Where a step names one of its subcommands, run it and put its verdict line in the report; do not answer that question from memory.
+`close-check.py` sits beside this file (`$CLAUDE_PLUGIN_ROOT/skills/wrap-up/close-check.py` under the plugin install). It answers the questions below that a command can answer, and each subcommand ends with a `VERDICT:` line. It deletes, pushes, and fetches nothing. Where a step names one of its subcommands, run it and put its verdict line in the report; do not answer that question from memory. If `$CLAUDE_PLUGIN_ROOT` is unset (a symlink install), use the `close-check.py` beside this SKILL.md.
 
 ## Step 0: read what is true now
 
 Work from live state, not from the conversation's memory of it. A session old enough to be closed has gone stale, and "waiting on X" is often wrong because X has happened.
 
 1. If the session keeps a ledger, a plan, or notes on disk, read those first. They outrank your own summary.
-2. Fetch every repository the session touched, and confirm that the fetch succeeded, since a failed one leaves a ref that reads as current.
+2. Fetch every remote of every repository the session touched, with `git fetch --prune <remote>`, and confirm that each fetch succeeded. A failed fetch leaves a ref that reads as current, and without `--prune` a branch that was deleted on the remote still reads as pushed.
 3. For each branch, pull request, and worktree you are about to call yours, find the evidence that this session created it (the ledger, the reflog, the pull request's author and branch). Without evidence it is not yours, and you change nothing in it.
 
 ## Step 1: list everything that is open
@@ -41,22 +41,25 @@ Make one list. Go through each source, and write "none" for a source that has no
 | The ledger, plan, and notes | anything marked carried, parked, open, later, or unverified |
 | Pull requests this session opened or merged | open ones; drafts; unticked test-plan boxes, on merged ones too; a merge whose deploy or live check never ran; a description that no longer matches the code |
 | Issues | ones the work resolved that are still open; ones the work changed |
-| Git | uncommitted work, commits on no remote, stashes, worktrees, branches, and rescue refs |
+| Git | uncommitted work, commits on no remote, stashes, worktrees, branches, and rescue refs (refs under `refs/rescue/` that hold parked work, such as `reboot-ready` writes) |
 | Processes and timers | background tasks, subagents, watchers, dev servers, test workers, browsers, and scheduled wake-ups |
 | Files | temp folders; scripts written to check something; secrets written to disk |
 | Outside state | something registered, provisioned, or uploaded and not in use; a switch or setting changed for a test; an account or login created |
 | Peers | anyone asked to wait, promised a message, or told to stay out of a file |
 
-Four of these sources have a command. Run each one, for every repository the session touched, not only the one it started in:
+Five of these sources have a command. Run each one, for every repository the session touched, not only the one it started in:
 
 ```bash
-python3 "$CLAUDE_PLUGIN_ROOT/skills/close-out/close-check.py" unpushed <repo>...                # Git: commits on no remote, uncommitted paths, stashes
-python3 "$CLAUDE_PLUGIN_ROOT/skills/close-out/close-check.py" boxes <owner>/<repo> <PR>...      # Pull requests: unticked test-plan boxes
-python3 "$CLAUDE_PLUGIN_ROOT/skills/close-out/close-check.py" ledger <file>...                  # The ledger: lines marked carried, parked, open, later, or unverified
-python3 "$CLAUDE_PLUGIN_ROOT/skills/close-out/close-check.py" processes <folder>...             # Processes under the session's own folders
+python3 "$CLAUDE_PLUGIN_ROOT/skills/wrap-up/close-check.py" unpushed <repo>...                # Git: commits on no remote (under a branch, a tag, or a rescue ref), uncommitted paths, stashes
+python3 "$CLAUDE_PLUGIN_ROOT/skills/wrap-up/close-check.py" boxes <owner>/<repo> <PR>...      # Pull requests: unticked test-plan boxes
+python3 "$CLAUDE_PLUGIN_ROOT/skills/wrap-up/close-check.py" ledger <file>...                  # The ledger: lines marked carried, parked, open, later, or unverified
+python3 "$CLAUDE_PLUGIN_ROOT/skills/wrap-up/close-check.py" processes <folder>...             # Processes under the session's own folders
+python3 "$CLAUDE_PLUGIN_ROOT/skills/wrap-up/close-check.py" secrets <folder>...               # Files: untracked files named or shaped like a secret, to read
 ```
 
-`reboot-ready`'s `census.sh`, without `--park`, finds repositories you did not think of: it lists sessions, dirty worktrees, and unpushed branches under a root.
+`reboot-ready`'s `census.sh` (`$CLAUDE_PLUGIN_ROOT/skills/reboot-ready/census.sh`, or the `reboot-ready` directory beside this one), run without `--park`, finds repositories you did not think of: it prints one JSON document listing sessions, dirty worktrees, and unpushed branches, for the git repositories up to two levels under `~/src` or under the roots you give it.
+
+`unpushed` and `processes` print every line they find, other sessions' included. A line that is not this session's is not an item of yours: write its owner beside it and change nothing.
 
 Then check each item against the live state before it goes further. Drop what is done, and say so. For an issue, read the main branch and write down **which part** is left. For anything held on an approval or an event, ask whether it still needs it: work has sat for days behind an approval it turned out not to need.
 
@@ -79,14 +82,14 @@ While you wait on something slow (CI, a deploy), do the rest of this skill. Star
 
 ## Step 3: hand over, item by item
 
-Find the receivers with `ListAgents`: sessions on the same project, matched by name or directory. Prefer the one whose work the item belongs to, and the user's choice over yours. Search for a plan, a runbook, or an issue that already covers the item and point to it, so that the receiver does not search for it again.
+Find the receivers with `ListAgents` (if it and `SendMessage` are listed as deferred tools, load both first): sessions on the same project, matched by name or directory. With no such session, nothing can be handed over: every item you would have handed over is finished here or recorded in an issue, and the report says "no peer sessions found". Prefer the one whose work the item belongs to, and the user's choice over yours. Search for a plan, a runbook, or an issue that already covers the item and point to it, so that the receiver does not search for it again.
 
-Send one message per receiver, with this for **each item**:
+Send one message per receiver with `SendMessage`, with this for **each item**:
 
 1. **What to do, and how to tell it is done.** The exact next command where there is one, and the result to expect.
 2. **Where it stands,** with full commit ids and a UTC time: local, pushed, merged, deployed, or verified. These are five different words.
 3. **What you measured, what you were told, and what you did not check.** Give each measured claim the command that repeats it. Write "unknown" where it is unknown.
-4. **What to check first** if it is not acted on at once. A held step written as a bare command is a trap: say what may have moved.
+4. **What to check first** if it is not acted on at once. A step that was held back for an approval or an event, written as a bare command, is a trap: say what may have moved.
 5. **Decisions already made,** each with its reason. For the user's: the date, the words, and where they are saved.
 6. **What blocks it,** every blocker, and which approvals are still needed from whom. Name what the item relies on that is outside its diff (a switch, a secret, a registration, a schedule), and whether each was checked where it runs. "Finished except one step" is false when the step rests on something that was never turned on.
 7. **What is set up already, and what must not be run twice.**
@@ -95,7 +98,9 @@ Then, once per message: what you keep, which files or branches to stay out of an
 
 Before sending, read the message as somebody who was not there. Replace every word the session made up for itself (a task number, a ruling's code, a nickname) with what it means.
 
-**Ownership moves only on an answer.** Ask for a reply to each item: `taken`, `taken once <condition>`, or `declined, because <reason>`, after the receiver has read the live state itself. A delivered message is not a read one, and silence is a decline. Until the answer comes, the item is yours.
+**Ownership moves only on an answer.** Ask for a reply to each item: `taken`, `taken once <condition>`, or `declined, because <reason>`, after the receiver has read the live state itself. A delivered message is not a read one. Until the answer comes, the item is yours. Do Steps 4 to 6 while you wait. If an item still has no answer when they are done, send one reminder; if that is unanswered when the closing check is otherwise complete, the silence is a decline, and the item is recorded as the second bullet below says.
+
+An item answered `taken once <condition>` stays yours until the condition holds and you have read that back. If it cannot hold before the session closes, write the item and its condition on the pull request or the issue, with the receiver's name, and count it as recorded.
 
 When it comes:
 
@@ -118,9 +123,9 @@ If you are the **receiver** of such a message, do the other half: fetch, open th
 
 Nothing here is urgent, and a mistake is expensive. Look inside before you remove, and remove by full path or exact id, never by a pattern.
 
-- **Processes.** `close-check.py processes <folder>...` lists those whose working directory or command is under the session's own folders, parentless ones (marked `orphan`) included; add `--descendants-of <pid>` when you know the session's pid. Being listed does not make a process yours: a folder can be shared. For each one you can show to be this session's, run `close-check.py stop <pid> '<start time as printed>'`, which stops it only if that pid still has that start time. Then list again and confirm the verdict is `clean`: killing a test runner's parent leaves its workers running, so check after, not only before. Do not stop a process you cannot show to be yours: tell its owner.
-- **Branches and worktrees.** `close-check.py branches <repo> <base> <branch>...` says `removable` or `keep` for each, and removes nothing. Remove one only when it says `removable` and this session created it. It reads `git cherry`, because a branch whose commits landed by a rebase looks unmerged to `git branch --merged`. Rescue refs go last, after the work they protected is merged and verified.
-- **Files.** Delete secrets first. Then delete temp folders you made, after listing them. Leave files you did not make.
+- **Processes.** `close-check.py processes <folder>...` lists those whose working directory or command is under the session's own folders, parentless ones (marked `orphan`) included; run it by itself, not in a pipeline. Being listed does not make a process yours: a folder can be shared. For each one you can show to be this session's, run `close-check.py stop <pid> '<start time as printed>'`, which stops it only if that pid still has that start time. Then list again and confirm that none of this session's processes remain, naming the owner of each line that is left: killing a test runner's parent leaves its workers running, so check after, not only before. The verdict reads `clean` only when the folders hold nobody else's processes either. Do not stop a process you cannot show to be yours: tell its owner.
+- **Branches and worktrees.** `close-check.py branches <repo> <remote>/<base> <branch>...` (for example `origin/main`; a base that is on no remote is refused) says `removable` or `keep` for each, and removes nothing. Remove one only when it says `removable` and this session created it. A `removable` line counts the ignored files in the branch's worktree, which go with the worktree: read them first. It reads `git cherry`, because a branch whose commits landed by a rebase looks unmerged to `git branch --merged`. Rescue refs go last, after the work they protected is merged and verified.
+- **Files.** `close-check.py secrets <folder>...` lists untracked files that are named or shaped like a secret. It is a list to read, not a verdict: a secret in a file with an ordinary name and an unusual format is not on it. Delete the secrets this session wrote first. Then delete temp folders you made, after listing them. Leave files you did not make.
 - **Outside state.** Undo test settings. Note anything registered and unused.
 - **Never touch** another session's worktree, branch, stash, or temp folder, or a service others share (a database, a container host, a browser profile).
 
@@ -130,18 +135,20 @@ Tell every session that was asked to wait, to stay out of files, or to expect a 
 
 ## Step 7: the closing check
 
-Go down Step 1's list once more. Every line must now be one of these four, and nothing else:
+Go down Step 1's list once more. Every line must now be one of these five, and nothing else:
 
 - **done**, read back from where it lives,
 - **taken**, by a named session that answered,
 - **recorded**, in a named pull request or issue, or
-- **dropped**, with the reason, told to the user.
+- **dropped**, with the reason, told to the user, or
+- **not this session's**, with its owner named and nothing in it changed.
 
-Then answer three questions, each from a command's output and not from memory:
+Then answer four questions, each from a command's output and not from memory:
 
-1. Is any commit on no remote? Run `close-check.py unpushed` again on every repository. Its verdict must be `clean`, or each line it prints must be an item marked taken or recorded.
-2. Is any process or timer of this session's still running? Run `close-check.py processes` again, and list the session's scheduled wake-ups and background tasks.
-3. Is any promise or question to the user written only in this conversation? No command answers this one: go through Step 1's first row again.
+1. Is any commit on no remote? Run `close-check.py unpushed` again on every repository. Its verdict must be `clean`, or each line it prints must be an item marked taken or recorded, or another session's with its owner named.
+2. Is any process or timer of this session's still running? Run `close-check.py processes` again, and list the session's scheduled wake-ups and background tasks. Each line it prints must be another owner's, named.
+3. Is a test-plan box still owed? Run `close-check.py boxes` again on every pull request this session opened or merged. Each box it prints must be `[manual]`, taken, or recorded.
+4. Is any promise or question to the user written only in this conversation? No command answers this one: go through Step 1's first row again.
 
 If something still runs, or an item has no answer yet, the session is not ready. Say what it is waiting for and what will wake it.
 
@@ -154,6 +161,8 @@ Keep it short. Lead with whether it is safe to close.
 - **Who has what:** one line per item handed over, with the session that took it.
 - **Needs you:** open questions and approvals, one line each, with your recommendation. These are never handed to a peer as though they were settled.
 - **Not done, or dropped:** each with its reason.
+- **Peers released:** each session told it may go on, or "none were waiting".
+- **Cleaned up, and left behind:** what was removed, what was left and whose it is, and each checking script kept (where) or discarded.
 - **Checks:** the `VERDICT:` line of each `close-check.py` run in Step 7, word for word.
 - One line for each step above that did not run: "not run, because".
 

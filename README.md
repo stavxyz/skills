@@ -218,8 +218,9 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     ├── reboot-ready/      # automated tests for census.sh
     └── wrap-up/           # automated tests for close-check.py; mutate-close-check.py, which breaks the script
                            #   one behaviour at a time and checks that the tests notice (about ten minutes on an
-                           #   idle machine; run both after any change to the script or its tests); and a test
-                           #   that the harness stops its test runs when it is interrupted
+                           #   idle machine; run both after any change to the script or its tests); a test
+                           #   that the harness stops its test runs when it is interrupted; and
+                           #   time-branches.sh, which times `branches` against a base thousands of commits ahead
 ```
 
 Contributing: enable the release guard once per clone with

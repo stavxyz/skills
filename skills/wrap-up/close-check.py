@@ -257,8 +257,9 @@ def cmd_unpushed(repos):
 
 
 # The options keep the user's git configuration out of the patch (colour, an external diff, how
-# a submodule's change is shown): a patch that `git patch-id` cannot read gets no id.
-PATCH_LOG = ["log", "-p", "--no-merges", "--no-color", "--no-ext-diff", "--no-textconv",
+# a submodule's change or a rename is shown): a patch that `git patch-id` cannot read gets no
+# id, and the same change must read the same on every machine.
+PATCH_LOG = ["log", "-p", "--no-merges", "--no-color", "--find-renames", "--no-ext-diff", "--no-textconv",
              "--ignore-submodules=none", "--submodule=short", "--full-diff", "--format=commit %H", "--stdin"]
 
 
@@ -275,7 +276,8 @@ def patch_ids(repo, span, paths=()):
         asked.write(b"\n".join([os.fsencode(span), b"--", *paths, b""]))
         asked.seek(0)
         try:
-            log = subprocess.Popen(["git", "--literal-pathspecs", "-C", repo, *PATCH_LOG],
+            # log.follow=true would turn a single path into --follow, which git refuses here.
+            log = subprocess.Popen(["git", "-c", "log.follow=false", "--literal-pathspecs", "-C", repo, *PATCH_LOG],
                                    stdin=asked, stdout=subprocess.PIPE, stderr=complaint, env=env)
             ids = subprocess.Popen(["git", "-C", repo, "patch-id", "--verbatim"],
                                    stdin=log.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
@@ -316,10 +318,14 @@ def unlanded(repo, base, ref):
     commits = git(repo, "rev-list", "--no-merges", f"{base}..{ref}", "--").split()
     if not commits:
         return [], True
-    mine = patch_ids(repo, f"{base}..{ref}")
+    # Git prints paths from the top of the checkout and reads them from where it runs, so the
+    # two must be the same folder. A bare repository has no checkout, and is its own top.
+    code, out, _ = git_try(repo, "rev-parse", "--show-toplevel")
+    top = out.strip() if code == 0 and out.strip() else repo
+    mine = patch_ids(top, f"{base}..{ref}")
     # Of base's side, only the commits that touch what the branch touched are read: a landed
     # patch touches the same paths, and reading every patch of a base far ahead takes minutes.
-    theirs = patch_ids(repo, f"{ref}..{base}", touched(repo, f"{base}..{ref}")) if mine else {}
+    theirs = patch_ids(top, f"{ref}..{base}", touched(top, f"{base}..{ref}")) if mine else {}
     if mine is None or theirs is None:
         return [l[2:] for l in git(repo, "cherry", base, ref).splitlines() if l.startswith("+")], False
     landed = set(theirs.values())

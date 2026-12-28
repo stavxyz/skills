@@ -140,11 +140,11 @@ o="$(python3 "$C" branches "$S/repo" local-only topic 2>/dev/null)"; is "a base 
 
 # --- branches: what the comparison of patches must not be fooled by
 pid="$S/pid"; git init -q --bare "$S/pid.git"; git init -q "$pid"; git -C "$pid" symbolic-ref HEAD refs/heads/main; git -C "$pid" config core.autocrlf false
-printf 'cafe\n' > "$pid/l.txt"; printf 'a\n' > "$pid/e.txt"; mkdir "$pid/sub"; g -C "$pid" add -A
+printf 'cafe\n' > "$pid/l.txt"; printf 'a\n' > "$pid/e.txt"; echo a > "$pid/r.txt"; mkdir "$pid/sub" "$pid/inner"; echo i > "$pid/inner/i.txt"; g -C "$pid" add -A
 # A gitlink with no repository behind it: enough for a commit that moves a submodule's pointer.
 g -C "$pid" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,sub; g -C "$pid" commit -q -m base
 git -C "$pid" remote add origin "$S/pid.git"; git -C "$pid" push -q origin main
-for b in colour pointer pointer-landed latin crlf empty bigger newline; do git -C "$pid" branch "$b" main; done
+for b in colour pointer pointer-landed latin crlf empty bigger newline one-file renamed; do git -C "$pid" branch "$b" main; done
 git -C "$pid" checkout -q colour; commit "$pid" colour-work c.txt
 git -C "$pid" checkout -q pointer; g -C "$pid" update-index --cacheinfo 160000,2222222222222222222222222222222222222222,sub; g -C "$pid" commit -q -m "move the pointer"
 git -C "$pid" checkout -q pointer-landed; g -C "$pid" update-index --cacheinfo 160000,3333333333333333333333333333333333333333,sub; g -C "$pid" commit -q -m "move the pointer elsewhere"; moved="$(git -C "$pid" rev-parse HEAD)"
@@ -153,7 +153,10 @@ git -C "$pid" checkout -q crlf; printf 'a\nb\r\n' > "$pid/e.txt"; g -C "$pid" co
 git -C "$pid" checkout -q empty; g -C "$pid" commit -q --allow-empty -m "a message and no change"
 git -C "$pid" checkout -q bigger; commit "$pid" bigger-work big.txt
 git -C "$pid" checkout -q newline; echo n > "$pid/$(printf 'two\nlines.txt')"; g -C "$pid" add -A; g -C "$pid" commit -q -m "a file name with a newline in it"; named="$(git -C "$pid" rev-parse HEAD)"
+git -C "$pid" checkout -q one-file; commit "$pid" one-file-work o.txt; single="$(git -C "$pid" rev-parse HEAD)"
+git -C "$pid" checkout -q renamed; git -C "$pid" mv r.txt r2.txt; g -C "$pid" commit -q -m "a rename"; renamed="$(git -C "$pid" rev-parse HEAD)"
 git -C "$pid" checkout -q main
+echo b >> "$pid/r.txt"; g -C "$pid" commit -q -am "the file changes before its rename lands"; g -C "$pid" cherry-pick "$renamed" >/dev/null; g -C "$pid" cherry-pick "$single" >/dev/null
 printf 'caf\350\n' > "$pid/l.txt"; g -C "$pid" commit -q -am "another byte that is not UTF-8"
 printf 'a\nb\n' > "$pid/e.txt"; g -C "$pid" commit -q -am "the same line, ending in a newline alone"
 echo bigger-work >> "$pid/big.txt"; echo more > "$pid/other.txt"; g -C "$pid" add -A; g -C "$pid" commit -q -m "the same change, and one to another file"
@@ -165,6 +168,11 @@ has "a commit that differs from a landed one only in a carriage return: keep" "$
 has "a commit with a message and no change has no patch to find: keep" "$o" "^keep	empty	1 commit"
 has "a landed commit that also changed another file is another patch: keep" "$o" "^keep	bigger	1 commit"
 has "a landed commit to a file whose name holds a newline: removable" "$o" "^removable	newline	all commits on origin/main"
+o="$(python3 "$C" branches "$pid/inner" origin/main one-file)"; has "the repository given as one of its subfolders: a landed commit is still removable" "$o" "^removable	one-file	"
+git -C "$pid" config log.follow true; o="$(python3 "$C" branches "$pid" origin/main one-file 2>&1)"; git -C "$pid" config --unset log.follow
+has "log.follow set in the user's git configuration: a landed commit to one file is still removable" "$o" "^removable	one-file	"
+git -C "$pid" config diff.renames false; o="$(python3 "$C" branches "$pid" origin/main renamed)"; git -C "$pid" config --unset diff.renames
+has "rename detection turned off in the user's git configuration: a landed rename is still removable" "$o" "^removable	renamed	"
 git -C "$pid" config color.ui always; o="$(python3 "$C" branches "$pid" origin/main colour newline)"; git -C "$pid" config --unset color.ui
 has "colour forced on in the user's git configuration: a commit nowhere else is still keep" "$o" "^keep	colour	1 commit"
 has "colour forced on in the user's git configuration: a landed commit is still removable" "$o" "^removable	newline	"

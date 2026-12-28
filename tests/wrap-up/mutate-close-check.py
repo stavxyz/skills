@@ -55,21 +55,21 @@ MUTATIONS = [
     ("unpushed: a submodule's main worktree is taken to be its git folder", "                if first and present:", "                if False:"),
     ("unpushed: a tag's line does not say what it cannot tell", 'lines.append(f"unpushed\\t{top}\\t{ref}\\t{counted[commit]} commit(s) on no remote branch{note}; "', 'lines.append(f"unpushed\\t{top}\\t{ref}\\t{counted[commit]} commit(s) on no remote{note}"'),
     ("unpushed: a detached HEAD is compared with remotes only", '"HEAD", "--not", "--remotes", "--branches", "--"', '"HEAD", "--not", "--remotes", "--"'),
-    ("unpushed: the repository's untracked-files setting is obeyed", '"--porcelain", "--untracked-files=normal", *more', '"--porcelain", *more'),
+    ("unpushed: the repository's untracked-files setting is obeyed", "\"--porcelain\", \"--untracked-files=normal\", ", "\"--porcelain\", "),
     ("unpushed: stashes are ignored", "    if stashes:\n        lines.append", "    if False:\n        lines.append"),
     ("unpushed: a worktree whose folder is gone is read anyway", "        if not present:\n            lines.append", "        if False:\n            lines.append"),
     ("unpushed: nested repositories are not read", "        subs += nested_repositories(path)\n", ""),
-    ("unpushed: git may take locks and rewrite the index", 'GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}', "GIT_ENV = {}"),
+    ("unpushed: git may take locks and rewrite the index", "\"GIT_OPTIONAL_LOCKS\": \"0\", \"GIT_NO_LAZY_FETCH\": \"1\", ", ""),
     ("unpushed: the exit code is always 0", "    return 1 if lines else 0", "    return 0"),
     ("branches: paths are read from the folder that was given, not from the top of the checkout", "top = out.strip() if code == 0 and out.strip() else repo", "top = repo"),
-    ("branches: a path that holds a newline is sent as two paths", 'return [] if any(b"\\n" in path or path.endswith(b"\\r") for path in paths) else paths', "return paths"),
+    ("branches: a path that holds a newline is sent as two paths", "    if any(b\"\\n\" in path or path.endswith(b\"\\r\") for path in paths):\n        paths = []\n", ""),
     ("unpushed: a repository whose git folder is kept elsewhere stops the run", "if code != 0 and in_main_worktree(repo):", "if False:"),
     ("secrets: a marker that lies across two chunks is missed", "tail = text[-READ_OVERLAP:]", 'tail = ""'),
     ("branches: nested repositories in the worktree are not read", "                for sub in nested_repositories(path):", "                for sub in []:"),
     ("branches: merge commits are not looked at", "        if not on_remote and merges:", "        if False:"),
     ("branches: every head counts as on a remote", '        on_remote = bool(git(repo, "branch", "-r", "--contains", ref).strip())', "        on_remote = True"),
     ("branches: no head counts as on a remote", '        on_remote = bool(git(repo, "branch", "-r", "--contains", ref).strip())', "        on_remote = False"),
-    ("branches: a dirty tree is not a reason to keep", "                if changed:\n                    reasons.append", "                if False:\n                    reasons.append"),
+    ("branches: a dirty tree is not a reason to keep", "                    if changed:\n                        reasons.append", "                    if False:\n                        reasons.append"),
     ("branches: a base on no remote is accepted", '    if not git(repo, "branch", "-r", "--contains", base).strip():', "    if False:"),
     ("branches: the main worktree's branch can be removable", "            if is_main:", "            if False:"),
     ("branches: ignored files are not counted", "                ignored = len(lines) - len(changed)", "                ignored = 0"),
@@ -134,16 +134,16 @@ MUTATIONS = [
     ("branches: the scan tries one commit past its limit", "        for commit, its_tree in tried[:scan]:", "        for commit, its_tree in tried[:scan + 1]:"),
     ("branches: a scan that stopped at its limit does not say so", "    if len(tried) > scan:", "    if False:"),
     ("branches: a scan that tried every commit says it stopped early", "    if len(tried) > scan:", "    if len(tried) >= scan:"),
-    ("branches: base's commits are tried whatever they change", "tried = mainline(top, f\"{fork}..{base}\", changed_paths(top, fork, ref))", "tried = mainline(top, f\"{fork}..{base}\", [])"),
-    ("branches: base's side branches are walked too", "\"rev-list\", \"--first-parent\", \"--reverse\"", "\"rev-list\", \"--reverse\""),
-    ("branches: base's commits are tried newest first", "\"--first-parent\", \"--reverse\", ", "\"--first-parent\", "),
+    ("branches: base's commits are tried whatever they change", " in mainline(top, f\"{fork}..{base}\", ends_with) if ", " in mainline(top, f\"{fork}..{base}\", []) if "),
+    ("branches: base's side branches are walked too", "\"rev-list\", \"--first-parent\", \"--ancestry-path\", ", "\"rev-list\", \"--ancestry-path\", "),
+    ("branches: base's commits are tried newest first", "\"--ancestry-path\", \"--reverse\", ", "\"--ancestry-path\", "),
     ("branches: a path is read as a pattern", "[\"git\", \"--literal-pathspecs\", \"-C\", repo, *args]", "[\"git\", \"-C\", repo, *args]"),
     ("branches: past 200 paths, the wrong part of each path is asked about", "paths = sorted({path.split(b\"/\", 1)[0] for path in paths})", "paths = sorted({path.split(b\"/\", 1)[-1] for path in paths})"),
     ("branches: every path is asked about, however many", "    if len(paths) > PATHS_ASKED:", "    if False:"),
     ("branches: a commit with a message and no change is not looked for", "    if empty:\n", "    if False:\n"),
     ("branches: commits that add up to no change are compared", "    if tree[fork] == tree[ref]:", "    if False:"),
-    ("branches: a history the base does not share is compared", "    if code != 0 or not out.strip():\n        return None, f\"{ahead} commit(s) on a history", "    if False:\n        return None, f\"{ahead} commit(s) on a history"),
-    ("branches: --scan takes a word for its number", "if at + 1 == len(args) or not re.fullmatch(r\"[0-9]+\", args[at + 1]):", "if at + 1 == len(args):"),
+    ("branches: a history the base does not share is a crash", "    if code != 0 or not out.strip():\n        return None, f\"{ahead} commit(s) on a history", "    if False:\n        return None, f\"{ahead} commit(s) on a history"),
+    ("branches: --scan with a word for its number is a crash", "if at + 1 == len(args) or not re.fullmatch(r\"[0-9]+\", args[at + 1]):", "if at + 1 == len(args):"),
     ("unpushed and branches: a git folder listed as the main worktree fails with git's words alone", "    if code != 0 and git_try(path, \"rev-parse\", \"--is-inside-work-tree\")[1].strip() == \"false\":", "    if False:"),
     ("boxes: a comment marker four or more spaces in is taken for code", "COMMENT_OPEN = re.compile(r\"^[ \\t]*<!--\")", "COMMENT_OPEN = re.compile(r\"^ {0,3}<!--\")"),
     ("boxes: a comment marker a tab in is not seen", "COMMENT_OPEN = re.compile(r\"^[ \\t]*<!--\")", "COMMENT_OPEN = re.compile(r\"^ *<!--\")"),
@@ -152,10 +152,32 @@ MUTATIONS = [
     ("processes: a .. before the folder is not followed", "os.path.normpath(\"/\" + (glued + spelling).lstrip(\"/\")) == spelling", "\"/\" + (glued + spelling).lstrip(\"/\") == spelling"),
     ("processes: a URL's host is taken for a folder", "        if glued.startswith(\"//\") and before[:len(before) - len(glued)].endswith(\":\"):", "        if False:"),
     ("processes: a URL's path before the folder is dropped", "            glued = glued[2:].partition(\"/\")[1] + glued[2:].partition(\"/\")[2]\n", "            glued = \"\"\n"),
-    ("processes: a path glued to an option is taken for a longer path", "PATH_BEFORE = re.compile(r\"[\\w./-]*\\Z\")", "PATH_BEFORE = re.compile(r\"\\S*\\Z\")"),
+    ("processes: what a path is glued to is read back through a colon, so a URL with a longer path names the folder", "PATH_BEFORE = re.compile(r\"[\\w./-]*\\Z\")", "PATH_BEFORE = re.compile(r\"\\S*\\Z\")"),
     ("processes: descendants of a pid that is not running are looked for", "    if ancestor is not None and not running(table.get(ancestor)):", "    if False:"),
     ("boxes: a form feed ends a line", "for line in (raw[:-1] if raw.endswith(\"\\r\") else raw for raw in body.split(\"\\n\")):", "for line in body.splitlines():"),
     ("boxes: a carriage return before the newline is kept", "(raw[:-1] if raw.endswith(\"\\r\") else raw for raw in body.split(\"\\n\"))", "(raw for raw in body.split(\"\\n\"))"),
+    ("branches: a commit of the base that is older than the branch's fork is tried", "\"--first-parent\", \"--ancestry-path\", \"--reverse\"", "\"--first-parent\", \"--reverse\""),
+    ("branches: a path changed and put back within the branch is not looked for", "    if put_back:\n", "    if put_back and not ends_with:\n"),
+    ("branches: this checkout's replace refs are obeyed", "\"GIT_NO_REPLACE_OBJECTS\": \"1\", ", ""),
+    ("branches: this checkout's grafts file is obeyed", ", \"GIT_GRAFT_FILE\": os.devnull", ""),
+    ("branches: a worktree that cannot be read stops the run", "                except Failed as e:\n                    reasons.append(f\"its worktree cannot be read ({e})\")\n", "                except Failed as e:\n                    raise\n"),
+    ("branches: no temporary folder for the merges is a crash", "    except OSError as e:\n        return None, f\"{ahead} commit(s) that could not be compared with {base} (no temporary folder: {e.strerror})\"\n", "    except OSError as e:\n        raise\n"),
+    ("branches: the commits tried are miscounted in the reason", "found in none of the {len(tried) + 1} commit(s)", "found in none of the {len(tried)} commit(s)"),
+    ("processes: a word of a command is compared as it is written", "under(os.path.normpath(\"/\" + path.lstrip(\"/\")), spellings)", "under(path, spellings)"),
+    ("processes: a full stop that ends a word is read as part of the path", "for path in {word, word.rstrip(\".\")}:", "for path in {word}:"),
+    ("unpushed and branches: the caller's GIT_DIR decides which repository is read", "for name, value in os.environ.items() if name not in ELSEWHERE}", "for name, value in os.environ.items()}"),
+    ("branches: only what the branch ends up changing is merged, not each commit's step", "    for nth, start in enumerate(starts):\n", "    for nth, start in enumerate(starts[:1]):\n"),
+    ("branches: git looks for the common commit of a merge itself", "\"--no-messages\", f\"--merge-base={start}\", commit, ref]", "\"--no-messages\", commit, ref]"),
+    ("branches: a submodule's path that the user's setting hides is no path the branch changed", "\"--name-only\", \"-z\", \"--ignore-submodules=none\", old, new, \"--\")", "\"--name-only\", \"-z\", old, new, \"--\")"),
+    ("branches: a submodule's path that the user's setting hides is no path a commit touched", "\"--name-only\", \"-z\",\n                    \"--ignore-submodules=none\", stdin=commits)", "\"--name-only\", \"-z\",\n                    stdin=commits)"),
+    ("unpushed: a submodule that the user's setting hides is no uncommitted path", "\"--untracked-files=normal\", \"--ignore-submodules=none\", *more)", "\"--untracked-files=normal\", *more)"),
+    ("branches: the temporary repository is made from git's template", "\"--bare\", \"--template=\", ", "\"--bare\", "),
+    ("branches: a merge that could not be made while scanning is not said", "                complaints.append(complaint)\n", "                pass\n"),
+    ("branches: the base's newest commit is tried and counted twice", " in mainline(top, f\"{fork}..{base}\", ends_with) if commit != at[base]]", " in mainline(top, f\"{fork}..{base}\", ends_with)]"),
+    ("branches: a place put back is not told from work that is nowhere", "            return (\"partly\" if nth else \"no\"), \"\"\n", "            return \"no\", \"\"\n"),
+    ("branches: a put-back place found in the base's newest commit is forgotten", "        partly = at[base] if answer == \"partly\" else None\n", "        partly = None\n"),
+    ("branches: a put-back place found while scanning is forgotten", "                partly = partly or commit\n", "                pass\n"),
+    ("branches: a merge git cannot make at the newest commit is scanned past", "        if answer == \"failed\":   # the newest commit is tried first, and a git too old for the merge fails here\n", "        if False:\n"),
     ("main: a failure prints no verdict line", '        print(f"VERDICT: error ({e})")\n', ""),
 ]
 
@@ -193,8 +215,16 @@ def unlock(folder):
     for at, dirs, files in os.walk(folder):   # top-down, so a folder is opened before it is walked into
         for name in dirs + files:
             path = os.path.join(at, name)
-            if not os.path.islink(path) and not os.access(path, os.R_OK):
-                os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
+            try:
+                if os.path.islink(path):
+                    continue   # what it points at may be outside the folder, and is not this run's
+                if os.path.isdir(path):
+                    if not os.access(path, os.R_OK | os.X_OK):
+                        os.chmod(path, 0o700)
+                elif os.stat(path).st_nlink == 1 and not os.access(path, os.R_OK):
+                    os.chmod(path, 0o600)   # a file with a second name may have it outside the folder
+            except OSError:
+                pass   # it went away while a test was stopping, or is not this user's to change
 
 
 def stop_all():

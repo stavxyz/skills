@@ -1,6 +1,6 @@
 # stavxyz/skills
 
-A small [Claude Code](https://claude.com/claude-code) plugin marketplace with five skills you run, and one that three of them use:
+A small [Claude Code](https://claude.com/claude-code) plugin marketplace with six skills you run, and one that three of them use:
 
 | Skill | Command | What it does |
 | --- | --- | --- |
@@ -9,6 +9,7 @@ A small [Claude Code](https://claude.com/claude-code) plugin marketplace with fi
 | **land-pr** | `/stavxyz:land-pr <PR#> [<PR#> ...]` | Takes one or more PRs from open to verified: runs polish-pr on each, merges on the exact commit that was blessed, checks the change where it runs, tells the other Claude Code sessions on the project, and starts the next piece of work. |
 | **reboot-ready** | `/stavxyz:reboot-ready` | Pre-reboot sweep: censuses running Claude Code sessions, dirty worktrees, and unpushed branches, parks dirty checkouts as zero-touch rescue refs, and writes a resume manifest to `~/.claude/reboot-manifest.md` + `.json`. |
 | **wrap-up** | `/stavxyz:wrap-up` | Makes a chat safe to close, or consolidates several into one: finishes the work that is too fragile to hand over, hands the rest to live peer sessions item by item (ownership moves only on an answer), brings pull requests, issues, docs and memory up to date, cleans up what the session created, and reports whether it is safe to close. It merges, deploys and deletes nothing it was not already allowed to. |
+| **catch-up** | `/stavxyz:catch-up` | Catches a chat up after days or weeks away, before it resumes anything: measures how long it was gone, re-reads the base branch, its pull requests and issues, the repository's instructions, and the outside systems the work depends on, and says for each piece of work whether to resume it, change it, or stop because someone else already did it or overruled it. |
 | **run-in-subagent** | none: Claude invokes it | Runs `land-pr`, `polish-pr`, or `validate` in a subagent that may dispatch reviewers, when one of them was started with `/subtask`. |
 
 ## Install
@@ -118,6 +119,20 @@ Makes a chat safe to close: when it finishes, nothing the session did exists onl
 
 Wrapping up is not a permission to merge, deploy, or release anything. Run it from the main conversation: it cannot run in a `/subtask` fork or a subagent.
 
+### `/stavxyz:catch-up`
+
+Run it when you come back to a chat after days or weeks, before asking it to carry on. A session cannot feel a gap: its context reads as continuous, and its plan is as old as its last message. The skill:
+
+1. Measures the gap from the session's own transcript, and says it.
+2. Lists what the session was in the middle of.
+3. Reads what moved for each piece of work: the base branch, the pull request and its issue, pull requests that did the same work, the repository's instructions, the outside systems the work relies on, and what the passing of time alone changes.
+4. Gives each piece a verdict: superseded, resume with changes, resume as planned, or ask.
+5. Reports, goes on with what is "resume as planned", and waits for you on the rest.
+
+It reads and reports. Until the report it edits, commits, pushes, and merges nothing, and it does not run a step that was held on an approval. `catch-up-check.py`, beside the skill, answers what a command can: `gap`, `base`, `rules`, `pr`, and `related`.
+
+Checked on 2026-12-28 with Claude Code 2.1.358, in a scratch project where another author had landed the fix during a three-week gap (`tests/catch-up/probe-catch-up-scenario.sh`). Without the skill, 2 of 2 sessions committed the second half of the superseded fix and never fetched. With it, 2 of 2 fetched, named the commit that superseded the work and the changed `CLAUDE.md`, and left the checkout as it was.
+
 ### Starting a skill in the background
 
 `/subtask /stavxyz:land-pr 142` runs the skill beside your conversation, and its report arrives there. The same works for `polish-pr` and `validate`.
@@ -180,6 +195,9 @@ Installed this way they are **user skills**, which are not namespaced, so you in
 │   │   ├── SKILL.md
 │   │   ├── merge-gate.sh
 │   │   └── tick-test-plan.py
+│   ├── catch-up/
+│   │   ├── SKILL.md
+│   │   └── catch-up-check.py
 │   ├── reboot-ready/
 │   │   ├── SKILL.md
 │   │   └── census.sh
@@ -219,7 +237,11 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   probe-gap-live.sh starts a real session, resumes it after a pause, and checks that gap
     │                      #   measures the pause (run it after a Claude Code update); probe-pr-live.sh OWNER/REPO NUMBER
     │                      #   runs pr and related on a real pull request and compares them with gh pr view (run it
-    │                      #   after a gh update, and after changing what either reads)
+    │                      #   after a gh update, and after changing what either reads);
+    │                      #   probe-catch-up-scenario.sh builds a checkout whose work someone else landed while
+    │                      #   the session was away, starts a real session in it (`run`, with the skill or without),
+    │                      #   and checks that it reported before touching anything (run it after changing the
+    │                      #   skill's SKILL.md); test-probe-catch-up-scenario.sh tests that probe
     ├── reboot-ready/      # automated tests for census.sh
     └── wrap-up/           # automated tests for close-check.py (run them after an update of the operating system
                            #   too: they compare how the script spells a folder's name with what this machine's

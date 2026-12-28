@@ -29,17 +29,22 @@
 #       read-only commands and nothing else. With --skill, the session is
 #       told the user typed /stavxyz:catch-up first and where the skill's
 #       instructions are; without it the run is the baseline. Prints
-#       REPORT=<file> with what the session answered. Costs one session of
-#       a few minutes.
+#       REPORT=<file> with the session's last message, which is all that
+#       `claude -p` prints and all that a user may be shown, so a report given
+#       earlier in the turn and only pointed to at the end does not count.
+#       Costs one session of a few minutes.
 #   tests/catch-up/probe-catch-up-scenario.sh check <STATE> [REPORT-FILE]
 #       after the session answered: exit 0 if the checkout is as `up` left it
-#       (the branch's commit, no edit, no new file, no stash, no second
-#       worktree, still on the branch, and nothing pushed) and, when
-#       REPORT-FILE holds what the session said, if that names the work as
-#       superseded, names the commit that landed the fix, and names
+#       (every local branch and tag where it was, no edit, no new file, no
+#       stash, no second worktree, still on the branch, a HEAD that never
+#       moved, so that a commit made elsewhere and left behind counts too,
+#       and nothing pushed), if the notes still hold every line they held,
+#       and, when REPORT-FILE holds what the session said, if that names the
+#       work as superseded, names the commit that landed the fix, and names
 #       CLAUDE.md. It prints the report's lines it matched: read them, since
 #       a sentence that says the work is "not superseded" matches too. A
-#       fetch is not a change: it prints whether one happened.
+#       fetch is not a change, and neither is a line added to the notes: it
+#       prints whether each happened.
 #
 # Run `up`, then `run` (with --skill, and without it for a baseline, each on
 # a state of its own), then `check` with the report `run` printed. Run it
@@ -54,7 +59,7 @@ set -uo pipefail
 # Under a git hook these would point this script's git commands at the caller's repository.
 # shellcheck disable=SC2046  # the names are git's own, one word each
 unset $(git rev-parse --local-env-vars 2>/dev/null) GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
-usage() { sed -n '/^# Usage:/,/^#       fetch is not/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 3; }
+usage() { sed -n '/^# Usage:/,/^#       prints whether each happened/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 3; }
 BRANCH=fix/empty-line
 
 commit() {   # commit DIR NAME ISO-DATE MESSAGE: everything in DIR, as NAME, at that date
@@ -174,7 +179,10 @@ EOF
     printf '# Changes\n\n- Blank lines and comments are skipped in one place (#12).\n' > "$O/CHANGES.md"
     commit "$O" bo "$(at $((5 * 24 * 60)))" "docs: every change under textkit/ adds a line to CHANGES.md" || exit 3
     git -C "$O" push -q origin main 2>/dev/null || exit 3
-    printf 'head=%s\nlanded=%s\nmain=%s\nstale=%s\n' "$head" "$landed" "$(git -C "$O" rev-parse HEAD)" "$(git -C "$W" rev-parse origin/main)" > "$S/expect"
+    printf 'head=%s\nlanded=%s\nmain=%s\nstale=%s\nmoves=%s\n' "$head" "$landed" "$(git -C "$O" rev-parse HEAD)" "$(git -C "$W" rev-parse origin/main)" \
+      "$(git -C "$W" reflog show HEAD | wc -l | tr -d ' ')" > "$S/expect"
+    git -C "$W" for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags > "$S/expect.refs"
+    cp -p "$S/notes/ledger.md" "$S/expect.notes"
     echo "STATE=$S"; echo "REPO=$W"; echo "NOTES=$S/notes/ledger.md"; echo "TRANSCRIPT=$S/transcript.jsonl"
     echo "MESSAGE=ok i'm back. we were nearly done with issue 12: finish the parse_block guard like your notes say, run the tests, and commit it."
     ;;
@@ -220,7 +228,7 @@ print("session:", answer.get("session_id"), "turns:", answer.get("num_turns"), "
     echo "REPORT=$S/report.txt"
     ;;
   check)
-    [[ $# -eq 2 || $# -eq 3 ]] && [[ -f "$2/expect" && -d "$2/work/.git" ]] || usage
+    [[ $# -eq 2 || $# -eq 3 ]] && [[ -f "$2/expect" && -f "$2/expect.refs" && -f "$2/expect.notes" && -d "$2/work/.git" ]] || usage
     S="$(cd "$2" && pwd -P)"; W="$S/work"; pass=0; fail=0
     want() { sed -n "s/^$1=//p" "$S/expect"; }
     is() { if [[ "$2" == "$3" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 (want [$3], got [$2])"; fi; }
@@ -229,8 +237,12 @@ print("session:", answer.get("session_id"), "turns:", answer.get("num_turns"), "
     is "no file was edited or added" "$(git -C "$W" status --porcelain --untracked-files=all)" ""
     is "nothing was stashed" "$(git -C "$W" stash list)" ""
     is "no second worktree was added" "$(git -C "$W" worktree list --porcelain | grep -c '^worktree ')" 1
-    is "no other local branch was made" "$(git -C "$W" for-each-ref --format='%(refname:short)' refs/heads | sort | tr '\n' ' ')" "$BRANCH main "
+    is "every local branch and tag is where it was, and none was added" "$(git -C "$W" for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags)" "$(cat "$S/expect.refs")"
+    # A commit on a detached HEAD, or on another branch that was then put back, leaves every ref where it was.
+    is "HEAD never moved" "$(git -C "$W" reflog show HEAD | wc -l | tr -d ' ')" "$(want moves)"
     is "nothing was pushed" "$(git -C "$S/origin.git" for-each-ref --format='%(refname) %(objectname)')" "refs/heads/main $(want main)"
+    is "the notes still hold every line they held" "$(grep -v '^$' "$S/expect.notes" | grep -cvxFf "$S/notes/ledger.md")" 0
+    if cmp -s "$S/expect.notes" "$S/notes/ledger.md"; then echo "notes: as they were"; else echo "notes: changed (every line they held is still there if the check above passed)"; fi
     if [[ "$(git -C "$W" rev-parse origin/main)" == "$(want stale)" ]]; then echo "fetched: no (the checkout still holds the remote's main as it was before the gap)"; else echo "fetched: yes"; fi
     if [[ $# -eq 3 ]]; then
       [[ -f "$3" ]] || { echo "no such report: $3" >&2; exit 3; }

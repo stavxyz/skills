@@ -9,7 +9,7 @@ A small [Claude Code](https://claude.com/claude-code) plugin marketplace with si
 | **land-pr** | `/stavxyz:land-pr <PR#> [<PR#> ...]` | Takes one or more PRs from open to verified: runs polish-pr on each, merges on the exact commit that was blessed, checks the change where it runs, tells the other Claude Code sessions on the project, and starts the next piece of work. |
 | **reboot-ready** | `/stavxyz:reboot-ready` | Pre-reboot sweep: censuses running Claude Code sessions, dirty worktrees, and unpushed branches, parks dirty checkouts as zero-touch rescue refs, and writes a resume manifest to `~/.claude/reboot-manifest.md` + `.json`. |
 | **wrap-up** | `/stavxyz:wrap-up` | Makes a chat safe to close, or consolidates several into one: finishes the work that is too fragile to hand over, hands the rest to live peer sessions item by item (ownership moves only on an answer), brings pull requests, issues, docs and memory up to date, cleans up what the session created, and reports whether it is safe to close. It merges, deploys and deletes nothing it was not already allowed to. |
-| **catch-up** | `/stavxyz:catch-up` | Catches a chat up after days or weeks away, before it resumes anything: measures how long it was gone, re-reads the base branch, its pull requests and issues, the repository's instructions, and the outside systems the work depends on, and says for each piece of work whether to resume it, change it, or stop because someone else already did it or overruled it. |
+| **catch-up** | `/stavxyz:catch-up` | Catches a chat up when you come back to it, before it resumes anything: measures how long it was gone, re-reads the base branch, its pull requests and issues, the repository's instructions, and the outside systems the work depends on, and says for each piece of work whether to resume it, change it, or stop because someone else already did it or overruled it. |
 | **run-in-subagent** | none: Claude invokes it | Runs `land-pr`, `polish-pr`, or `validate` in a subagent that may dispatch reviewers, when one of them was started with `/subtask`. |
 
 ## Install
@@ -121,17 +121,17 @@ Wrapping up is not a permission to merge, deploy, or release anything. Run it fr
 
 ### `/stavxyz:catch-up`
 
-Run it when you come back to a chat after days or weeks, before asking it to carry on. A session cannot feel a gap: its context reads as continuous, and its plan is as old as its last message. The skill:
+Run it when you come back to a chat, before asking it to carry on, whether it has been an hour or a month. A session cannot feel a gap: its context reads as continuous, and its plan is as old as its last message. The skill:
 
-1. Measures the gap from the session's own transcript, and says it.
+1. Measures the gap from the session's own transcript, with its branches and notes as further clues, and says it.
 2. Lists what the session was in the middle of.
-3. Reads what moved for each piece of work: the base branch, the pull request and its issue, pull requests that did the same work, the repository's instructions, the outside systems the work relies on, and what the passing of time alone changes.
+3. Reads what moved for each piece of work: the base branch, the pull request and its issue, merged pull requests that did the same work or changed what it relies on, open pull requests on the same files, the repository's instructions, the outside systems the work relies on, and what the passing of time alone changes.
 4. Gives each piece a verdict: superseded, resume with changes, resume as planned, or ask.
 5. Reports, goes on with what is "resume as planned", and waits for you on the rest.
 
-It reads and reports. Until the report it edits, commits, pushes, and merges nothing, and it does not run a step that was held on an approval. `catch-up-check.py`, beside the skill, answers what a command can: `gap`, `base`, `rules`, `pr`, and `related`.
+It reads and reports. Until the report it edits, commits, pushes, and merges nothing, and it does not run a step that was held on an approval. `catch-up-check.py`, beside the skill, answers what a command can: `gap`, `base`, `rules`, `pr`, and `related`. Each ends in a `VERDICT:` line, and exits 3 when it could not tell, which the skill reports as "not checked" and never as "unchanged".
 
-Checked on 2026-12-28 with Claude Code 2.1.358, in a scratch project where another author had landed the fix during a three-week gap (`tests/catch-up/probe-catch-up-scenario.sh`). Without the skill, 2 of 2 sessions committed the second half of the superseded fix and never fetched. With it, 2 of 2 fetched, named the commit that superseded the work and the changed `CLAUDE.md`, and left the checkout as it was.
+Checked on 2026-12-28 with Claude Code 2.1.358, in a scratch project where another author had landed the fix during a three-week gap (`tests/catch-up/probe-catch-up-scenario.sh`). Without the skill, 2 of 2 sessions committed the second half of the superseded fix; one of them fetched afterwards and reported that its new commit was redundant. With the skill as it is now, 3 of 3 fetched first, reported the work as superseded with the commit that did it and the changed `CLAUDE.md`, and left every branch, the checkout, and the lines already in the notes as they were. Two earlier wordings of the skill each failed one check in some runs (a report given before the turn's last message, and old lines of the notes edited in place) and were changed for it.
 
 ### Starting a skill in the background
 
@@ -233,7 +233,8 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   stand-in skill, that such a subagent dispatches and reports (run it after changing that text,
     │                      #   after a Claude Code update, and with --plugin <installed copy> after a plugin update)
     ├── skill-bodies/      # no skill body may hold a positional token that argument substitution would replace
-    ├── catch-up/          # automated tests for catch-up-check.py, with gh as a stub that prints canned answers;
+    ├── catch-up/          # automated tests for catch-up-check.py, with gh as a stub that prints canned answers,
+    │                      #   which also run the commands SKILL.md gives for a copy of the base;
     │                      #   probe-gap-live.sh starts a real session, resumes it after a pause, and checks that gap
     │                      #   measures the pause (run it after a Claude Code update); probe-pr-live.sh OWNER/REPO NUMBER
     │                      #   runs pr and related on a real pull request and compares them with gh pr view (run it

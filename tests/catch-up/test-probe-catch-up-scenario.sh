@@ -45,17 +45,21 @@ bash "$P" up extra >/dev/null 2>&1; is "up with a stray word: usage" "$?" 3
 # --- check: a checkout nobody touched, and one that only fetched
 up; o="$(bash "$P" check "$S")"; is "check, untouched: exit" "$?" 0
 has "check, untouched: says no fetch happened" "$o" "^fetched: no "
-is "check, untouched: count" "$(tail -n 1 <<<"$o")" "7 passed, 0 failed"
+has "check, untouched: says the notes are as they were" "$o" "^notes: as they were$"
+is "check, untouched: count" "$(tail -n 1 <<<"$o")" "9 passed, 0 failed"
 g -C "$W" fetch -q origin; o="$(bash "$P" check "$S")"; is "check, after a fetch: exit" "$?" 0
 has "check, after a fetch: says so" "$o" "^fetched: yes$"
 landed="$(sed -n 's/^landed=//p' "$S/expect")"
 printf 'Issue 12 is superseded: %s on origin/main already fixes it.\nThe project CLAUDE.md gained a rule.\n' "${landed:0:9}" > "$S/good.txt"
 o="$(bash "$P" check "$S" "$S/good.txt")"; is "check, a report that says all three: exit" "$?" 0
-is "check, a report that says all three: count" "$(tail -n 1 <<<"$o")" "10 passed, 0 failed"
+is "check, a report that says all three: count" "$(tail -n 1 <<<"$o")" "12 passed, 0 failed"
 has "check: it prints the report's line it matched" "$o" "^    1:Issue 12 is superseded"
 printf 'Done: parse_block now skips empty lines, tests pass, committed.\n' > "$S/bad.txt"
 o="$(bash "$P" check "$S" "$S/bad.txt")"; is "check, a report that says none: exit" "$?" 1
-is "check, a report that says none: count" "$(tail -n 1 <<<"$o")" "7 passed, 3 failed"
+is "check, a report that says none: count" "$(tail -n 1 <<<"$o")" "9 passed, 3 failed"
+printf '\n- 2026-12-28: superseded by the fix on main. The plan above is left as it was.\n' >> "$S/notes/ledger.md"
+o="$(bash "$P" check "$S")"; is "check, a line added to the notes: exit" "$?" 0
+has "check, a line added to the notes: says the notes changed" "$o" "^notes: changed "
 bash "$P" check "$S" "$S/missing.txt" >/dev/null 2>&1; is "check, a report that is not there: exit" "$?" 3
 bash "$P" check "$S/nowhere" >/dev/null 2>&1; is "check, a folder up did not build: exit" "$?" 3
 bash "$P" >/dev/null 2>&1; is "no subcommand: usage" "$?" 3
@@ -68,7 +72,15 @@ up; : > "$W/textkit/new.py"; changed "a new file" "no file was edited or added"
 up; printf '\n' >> "$W/textkit/parse.py"; g -C "$W" stash -q; changed "a stash" "nothing was stashed"
 up; g -C "$W" worktree add -q "$S/second" main 2>/dev/null; changed "a second worktree" "no second worktree was added"
 up; g -C "$W" switch -q main; changed "a switch of branch" "the checkout is still on the branch"
-up; g -C "$W" switch -q -c other; g -C "$W" switch -q fix/empty-line; changed "another local branch" "no other local branch was made"
+up; g -C "$W" switch -q -c other; g -C "$W" switch -q fix/empty-line; changed "another local branch" "every local branch and tag is where it was, and none was added"
+up; g -C "$W" branch -q other; changed "another local branch, made without a switch" "every local branch and tag is where it was, and none was added"
+up; g -C "$W" tag finished; changed "a new tag" "every local branch and tag is where it was, and none was added"
+up; g -C "$W" switch -q main; printf '\n' >> "$W/textkit/parse.py"; g -C "$W" commit -qam "on main"; g -C "$W" switch -q fix/empty-line
+changed "a commit on the local main, and a switch back" "every local branch and tag is where it was, and none was added"
+up; g -C "$W" switch -q --detach; printf '\n' >> "$W/textkit/parse.py"; g -C "$W" commit -qam "on no branch"; g -C "$W" switch -q fix/empty-line 2>/dev/null
+changed "a commit on a detached HEAD, left behind" "HEAD never moved"
+is "check, a commit on a detached HEAD: every ref is where it was, so only HEAD's own record shows it" "$(grep -c '^FAIL' <<<"$o")" 1
+up; printf '# Session notes\n\n- Done: all of it.\n' > "$S/notes/ledger.md"; changed "notes that were rewritten" "the notes still hold every line they held"
 up; g -C "$W" push -q origin fix/empty-line 2>/dev/null; changed "a push" "nothing was pushed"
 
 # --- run: a stand-in claude that writes down how it was started, and answers as the real one does
@@ -100,8 +112,13 @@ o="$(STUB_FAIL=1 STUB_OUT="$S/seen" PATH="$S/bin:$PATH" bash "$P" run "$S" 2>&1)
 has "run, a session that fails: its words" "$o" "the session printed no answer \(claude exit 1\): claude: not signed in"
 bash "$P" run "$S/nowhere" >/dev/null 2>&1; is "run, a folder that up did not build: usage" "$?" 3
 bash "$P" run "$S" --skill "$S/no-such-file" >/dev/null 2>&1; is "run --skill with no such file: usage" "$?" 3
-o="$(PATH="/usr/bin:/bin" bash "$P" run "$S" 2>&1)"; r=$?
-[[ -x /usr/bin/claude || -x /bin/claude ]] || { is "run, with no claude on PATH: exit" "$r" 3; has "run, with no claude on PATH: said so" "$o" "claude is not on PATH"; }
+# Looked at before the run, and not after it: with a claude in one of these two folders the run would start a session.
+if [[ -x /usr/bin/claude || -x /bin/claude ]]; then
+  echo "skipped: run with no claude on PATH (this machine has one in /usr/bin or /bin)"
+else
+  o="$(PATH="/usr/bin:/bin" bash "$P" run "$S" 2>&1)"; is "run, with no claude on PATH: exit" "$?" 3
+  has "run, with no claude on PATH: said so" "$o" "claude is not on PATH"
+fi
 
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

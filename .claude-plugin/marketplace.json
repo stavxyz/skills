@@ -13,7 +13,7 @@
     {
       "name": "stavxyz",
       "source": "./",
-      "description": "Multi-reviewer and ops skills: /stavxyz:validate (fact-check + SOLID review of specs and plans), /stavxyz:polish-pr (parallel review + fix sweep on a pull request, then lands it on a bless; --no-land to stop there), /stavxyz:land-pr (polish, merge on the blessed commit, post-merge verification, peer notification, next work), /stavxyz:reboot-ready (pre-reboot session census, rescue-ref parking, resume manifest), /stavxyz:wrap-up (makes a chat safe to close: finishes fragile work, hands the rest to peers item by item, updates the record, cleans up), and /stavxyz:catch-up (after days or weeks away, re-reads what changed before a chat resumes any work)"
+      "description": "Multi-reviewer and ops skills: /stavxyz:validate (fact-check + SOLID review of specs and plans), /stavxyz:polish-pr (parallel review + fix sweep on a pull request, then lands it on a bless; --no-land to stop there), /stavxyz:land-pr (polish, merge on the blessed commit, post-merge verification, peer notification, next work), /stavxyz:reboot-ready (pre-reboot session census, rescue-ref parking, resume manifest), /stavxyz:wrap-up (makes a chat safe to close: finishes fragile work, hands the rest to peers item by item, updates the record, cleans up), and /stavxyz:catch-up (when you come back to a chat, re-reads what changed before it resumes any work)"
     }
   ]
 }

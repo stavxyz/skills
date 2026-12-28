@@ -1,6 +1,6 @@
 ---
 name: catch-up
-description: Catch a chat up on what changed while it was away, before it resumes any work. Measures how long the session was gone, re-reads the base branch, its pull requests and issues, the repository's own rules, and the outside systems the work depends on, and says for each piece of work whether to resume it, change it, or stop because someone else already did it or overruled it. Use when the user comes back to a chat after days or weeks and says things like "I'm back", "where were we", "let's pick this back up", "catch up", or "keep going" after a long gap, and before running any step that was held on an approval or an event.
+description: Use when the user comes back to an existing chat or asks it to resume earlier work ("I'm back", "where were we", "let's pick this back up", "catch up", "carry on", "retry"), when a session is resumed or continued from a summary, and before running any step that was held on an approval or an event. A session cannot feel how long it was away, so use it whether or not time seems to have passed.
 ---
 
 Catch this session up before it resumes anything. $ARGUMENTS
@@ -25,7 +25,7 @@ It reads and reports. Until Step 5's report has been given:
 python3 "$CLAUDE_PLUGIN_ROOT/skills/catch-up/catch-up-check.py" <subcommand> ...
 ```
 
-If `$CLAUDE_PLUGIN_ROOT` is unset (a symlink install), use the copy in this file's own directory. Run with no subcommand, it prints what each one reads and what it cannot see. Every subcommand ends with a `VERDICT:` line and exits 0 when nothing moved, 1 when something did, and 3 when it could not tell. Exit 3 is never "nothing moved": it goes in the report as "not checked", with the reason.
+If `$CLAUDE_PLUGIN_ROOT` is unset (a symlink install), use the copy in this file's own directory. Run with no subcommand, it prints what each one reads and what it cannot see. Every subcommand ends with a `VERDICT:` line. Exit 0 means it found nothing (`gap`: away for less than the threshold), exit 1 means it found something (`gap`: away for the threshold or longer), and exit 3 means it could not tell. Exit 3 is never "nothing moved": it goes in the report as "not checked", with the reason. On any exit, read the `note` lines: they say what the command could not see, or read only in part.
 
 ## Step 1: measure the gap, and say it
 
@@ -35,10 +35,10 @@ python3 "$CLAUDE_PLUGIN_ROOT/skills/catch-up/catch-up-check.py" gap --repo <repo
 
 Give it every repository and branch this session worked on and every notes or ledger file it kept (`--repo`, `--branch`, and `--notes` repeat). It finds this session's own transcript; pass `--transcript <file>` when you were told where it is. Tell the user its `last active`, `now`, and `away` lines before anything else: "Last active 2026-12-06 21:14 UTC, now 2026-12-28 07:05 UTC, away 21 days 9 hours 51 minutes."
 
-- The `last active` time is the `<TIME>` for every `--since` below.
+- `<TIME>`, for every `--since` below, is the `last active` time. When `gap` also prints `pause` lines, it is the start of the earliest of them (the third field): those are earlier pauses of a day or more, and nothing says anyone looked after them. If this session's notes record a catch-up after one of them, with its time, pass that time as `--after` and the pauses before it are left out.
 - If it exits 3, or finds no transcript, use the other clues it printed and the dates in the conversation's own text (a tool result's date line, a CI run's time). If none gives a time, ask the user once how long it has been.
 - Never go by the conversation's sense of "just now".
-- **Away under 24 hours:** run Step 3's `base` for each branch. If every one exits 0, end here in one line that names what was not looked at: "Away 40 minutes, nothing reached origin/main. Not looked at: pull requests, outside systems." If one exits 1, go on.
+- **Away under 24 hours:** run Step 3's `base` for each branch. If every one exits 0, end here in one line that names what was not looked at: "Away 40 minutes, nothing reached origin/main. Not looked at: pull requests, outside systems." If one exits 1 or 3, go on.
 
 ## Step 2: list what this session was in the middle of
 
@@ -54,21 +54,29 @@ From the conversation or its summary, the session's notes and ledger, and its op
 ```bash
 C="$CLAUDE_PLUGIN_ROOT/skills/catch-up/catch-up-check.py"
 python3 "$C" base <repo> <remote>/<base> <branch> --since <TIME or the commit the session last knew of the base>
-python3 "$C" rules <repo> <remote>/<base> --since <TIME or that commit>
+python3 "$C" rules <repo> <remote>/<base> --since <the fork commit that base printed> <any other file or folder that holds this repository's rules>...
 python3 "$C" pr <owner>/<repo> <number> --since <TIME> --head <the head commit the session last knew>
-python3 "$C" related <owner>/<repo> <number> --since <TIME> <path the work relies on>...
+python3 "$C" related <owner>/<repo> <number> --since <TIME> <file or folder the work relies on>...
 ```
 
-`base` and `rules` fetch first. Run `pr` for every pull request and every issue of the piece, and `related` for each as well. A piece with no pull request and no issue gets "not checked: no pull request or issue" for those two.
+`base` and `rules` fetch first. `rules` takes the `fork` and not `<TIME>`: the session read the rules in its own checkout, and those are as old as the fork, whenever it was last active. Run `pr` for every pull request and every issue of the piece, and `related` for each as well. Give `pr` the `--head` whenever the session knows it: without one, an open pull request whose pushes cannot be read is exit 3. A piece with no pull request and no issue gets "not checked: no pull request or issue" for those two.
 
 Then read what no command answers:
 
-1. **Does the failing case still fail on the base?** Run the piece's reproduction or its tests against the fetched base without touching the checkout: `git -C <repo> archive --output=<scratch>/base.tar <remote>/<base>`, unpack it with `tar -xf <scratch>/base.tar -C <scratch>/base`, and run them there. A bug that no longer reproduces on the base is superseded, whatever the pull requests say.
+1. **Does the failing case still fail on the base?** Run the piece's reproduction or its tests against the fetched base without touching the checkout. Make a copy of the base in a scratch folder that does not exist yet, from the commit on the `base` line that `base` printed, and run them there:
+
+   ```bash
+   git clone --quiet --no-checkout <repo> <scratch>/base &&
+     git -C <scratch>/base checkout --quiet --detach <base commit>
+   ```
+
+   Give `<repo>` as a path, as written: a `file://` address does not bring the commits that only the fetch knows. A bug that no longer reproduces on the base is superseded, whatever the pull requests say.
 2. **What do the changed rules say?** Read each file `rules` printed as `reread`, from the base (`git -C <repo> show <remote>/<base>:<path>`), and follow it from here on.
 3. **Was a decision reversed?** Read the comments and reviews `pr` listed, and anything added to the notes, the ledger, or memory since the gap began.
 4. **The world outside git.** For each outside system the piece relies on or changes (a deployed service, a database, a setting or flag, a registration, a credential, a third party's API, a tracker, a chat thread, a shared document), read its present state through whatever this session can reach. One line each: read and unchanged, read and changed (how), or not checked (why).
 5. **Time itself.** With the exact length of the gap, check what the passing of time alone changes: a deadline or an event the work was for; "tomorrow" and "next week" in the notes, turned into dates; a token, a certificate, a trial, or a preview that expires; a held approval that lapsed; a scheduled job that has since run; and any fact looked up before the gap (a price, a limit, a document's content), which is stale until read again.
-6. **Peers.** With `ListAgents`, if this session has it: is another session now working on the same branch or files?
+6. **Open pull requests on the same files.** `related` reads the merged ones only. `gh pr list --repo <owner>/<repo> --state open --limit 200 --json number,title,author,files` lists the open ones with their files: look for the piece's files among them.
+7. **Peers.** With `ListAgents`, if this session has it: is another session now working on the same branch or files?
 
 ## Step 4: give each piece a verdict
 
@@ -97,7 +105,9 @@ Then:
 
 - Go on, without asking, with a piece whose verdict is **resume as planned**.
 - For every other piece, stop and wait for the user. "Superseded" is a finding: do not delete the branch, close the pull request, or rebase.
-- The session's own notes may now record the verdicts, with today's date. Leave the old plan in them, marked with its verdict.
+- The session's own notes may now record the verdicts, in a new section at their end with today's date. Every line already in the notes stays as it was written: the new section names each piece of the old plan and gives its verdict.
+
+The user may be shown only the last message of a turn. If this turn does anything after the report (it records the verdicts in the notes, or goes on with a piece), its last message is the report again, every part of it, followed by one more part, **Since the report:**, with what was done.
 
 ## Common mistakes
 
@@ -105,6 +115,8 @@ Then:
 | --- | --- |
 | Going on as the notes say because the user said "finish it" | The second half of a fix is committed for a bug someone else closed last week. |
 | Reading `git status` and `git log` and calling the checkout current | Neither sees the remote. Only a fetch does, and `base` makes one. |
-| Switching the checkout to the base to run the tests | Uncommitted work is in the way, or gets carried along. Unpack the base into a scratch folder. |
+| Switching the checkout to the base to run the tests | Uncommitted work is in the way, or gets carried along. Copy the base into a scratch folder. |
+| Taking `last active` as the time when `pause` lines are listed | Two days are checked, and the eight weeks before them are skipped. |
 | Reporting a source that could not be read as unchanged | The one thing that moved is the one nobody looked at. |
 | Running the command that was waiting for approval, now that the user is back | It overwrites what changed in the meantime. A held step gets a verdict first. |
+| Ending the turn on a short note that says the report is above | The one message the user is shown has no verdict in it. The last message is the report. |

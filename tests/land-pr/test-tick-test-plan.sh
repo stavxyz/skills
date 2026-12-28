@@ -243,6 +243,12 @@ no_box "a box inside an HTML comment is not a box" \
 tick_one "a box after an HTML comment is still a box" \
   '## Test plan\n\n<!--\n- [ ] Hidden box\n-->\n- [ ] Shown box\n' \
   '## Test plan\n\n<!--\n- [ ] Hidden box\n-->\n- [x] Shown box\n  - ok\n' --box "Shown" --evidence ok
+tick_one "a comment marker inside a code span hides nothing" \
+  '## Test plan\n\nThe scanner reads `<!--` in a body.\n\n- [ ] Shown box\n' \
+  '## Test plan\n\nThe scanner reads `<!--` in a body.\n\n- [x] Shown box\n  - ok\n' --box "Shown" --evidence ok
+tick_one "a bare comment marker inside a sentence hides nothing" \
+  '## Test plan\n\nA stray <!-- in a sentence.\n\n- [ ] Shown box\n' \
+  '## Test plan\n\nA stray <!-- in a sentence.\n\n- [x] Shown box\n  - ok\n' --box "Shown" --evidence ok
 no_box "a heading inside an HTML comment does not open a section" \
   '## Pre\n\n<!--\n## Hidden\n-->\n- [ ] Check\n' --under "Hidden" --box "Check" --evidence ok
 no_box "a box inside an indented fence is not a box" \

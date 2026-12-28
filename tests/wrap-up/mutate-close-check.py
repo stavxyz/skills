@@ -6,18 +6,21 @@ Usage: tests/wrap-up/mutate-close-check.py [--jobs N] [--only TEXT]
 Each mutation below breaks one behaviour of skills/wrap-up/close-check.py. The
 script and the test are copied to a scratch folder, the one change is made
 there, and the test is run. A test that still passes has MISSED that
-mutation: the behaviour is untested. A mutation whose text is no longer in
-the script exactly once is STALE and has to be rewritten. Nothing in the
-repository is changed. Every test run gets its own process group, which is
-stopped when the run ends, and the scratch folders are left under the system
-temp folder.
+mutation: the behaviour is untested. A test that does not finish is HUNG,
+which proves nothing. A mutation whose text is no longer in the script
+exactly once is STALE and has to be rewritten. The unchanged script is run
+first: if its test fails, no mutation's result would mean anything, and the
+run stops. Nothing in the repository is changed. Every test run gets its own
+process group, which is stopped when the run ends or when this script is
+interrupted, and the scratch folders are left under the system temp folder.
 
 --jobs N     run N tests at a time (default 4; each takes about half a minute)
 --only TEXT  run only the mutations whose label contains TEXT
 
 Run it after changing close-check.py or its test. The last line of stdout is
-`VERDICT: all N mutations caught` (exit 0) or `VERDICT: M missed, S stale`
-(exit 1). Exit 3 is a usage error.
+`VERDICT: all N mutations caught` (exit 0) or `VERDICT: M missed, H hung,
+S stale` (exit 1). Exit 3 is a usage error, or a test that fails on the
+unchanged script.
 """
 import concurrent.futures
 import os
@@ -25,6 +28,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = "skills/wrap-up/close-check.py"
@@ -32,16 +36,23 @@ TEST = "tests/wrap-up/test-close-check.sh"
 TIMEOUT = 240
 
 MUTATIONS = [
-    ("unpushed: commits on a remote are counted too", '"rev-list", "--count", ref, "--not", "--remotes", "--"', '"rev-list", "--count", ref, "--"'),
-    ("unpushed: only branches are read, not tags or rescue refs", 'if ref.startswith("refs/remotes/") or ref == "refs/stash" or "commit" not in (kind, peeled):', 'if not ref.startswith("refs/heads/"):'),
+    ("unpushed: commits on a remote are counted too", '"rev-list", "--count", commit, "--not", "--remotes", "--"', '"rev-list", "--count", commit, "--"'),
+    ("unpushed: every tip counts as ahead of the remotes", "        ahead = set(out.split())", "        ahead = {c for _, c in refs}"),
+    ("unpushed: only branches are read, not tags or rescue refs", 'if ref.startswith(("refs/remotes/", "refs/prefetch/")) or ref == "refs/stash":', 'if not ref.startswith("refs/heads/"):'),
+    ("unpushed: git maintenance's prefetch refs are read as local work", '("refs/remotes/", "refs/prefetch/")', '("refs/remotes/",)'),
+    ("unpushed: a repository given twice is read twice", "    if key in seen:\n        return []", "    if False:\n        return []"),
+    ("unpushed: a submodule's main worktree is taken to be its git folder", "                if first and present:", "                if False:"),
+    ("unpushed: a tag's line does not say what it cannot tell", 'lines.append(f"unpushed\\t{top}\\t{ref}\\t{counted[commit]} commit(s) on no remote branch{note}; "', 'lines.append(f"unpushed\\t{top}\\t{ref}\\t{counted[commit]} commit(s) on no remote{note}"'),
     ("unpushed: a detached HEAD is compared with remotes only", '"HEAD", "--not", "--remotes", "--branches", "--"', '"HEAD", "--not", "--remotes", "--"'),
     ("unpushed: the repository's untracked-files setting is obeyed", '"--porcelain", "--untracked-files=normal", *more', '"--porcelain", *more'),
-    ("unpushed: stashes are ignored", "    if stashes:\n        items += 1", "    if False:\n        items += 1"),
-    ("unpushed: a worktree whose folder is gone is read anyway", "        if not present:\n            items += 1", "        if False:\n            items += 1"),
+    ("unpushed: stashes are ignored", "    if stashes:\n        lines.append", "    if False:\n        lines.append"),
+    ("unpushed: a worktree whose folder is gone is read anyway", "        if not present:\n            lines.append", "        if False:\n            lines.append"),
     ("unpushed: nested repositories are not read", "        subs += nested_repositories(path)\n", ""),
     ("unpushed: git may take locks and rewrite the index", 'GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}', "GIT_ENV = {}"),
-    ("unpushed: the exit code is always 0", "    return 1 if items else 0", "    return 0"),
-    ("branches: the bare name is compared, so a tag can win", 'git(repo, "cherry", base, ref)', 'git(repo, "cherry", base, name)'),
+    ("unpushed: the exit code is always 0", "    return 1 if lines else 0", "    return 0"),
+    ("branches: the bare name is compared, so a tag can win", "        left, exact = unlanded(repo, base, ref)", "        left, exact = unlanded(repo, base, name)"),
+    ("branches: whitespace is not compared", '"patch-id", "--verbatim"', '"patch-id", "--stable"'),
+    ("branches: nested repositories in the worktree are not read", "                for sub in nested_repositories(path):", "                for sub in []:"),
     ("branches: merge commits are not looked at", "        if not on_remote and merges:", "        if False:"),
     ("branches: every head counts as on a remote", '        on_remote = bool(git(repo, "branch", "-r", "--contains", ref).strip())', "        on_remote = True"),
     ("branches: no head counts as on a remote", '        on_remote = bool(git(repo, "branch", "-r", "--contains", ref).strip())', "        on_remote = False"),
@@ -50,7 +61,8 @@ MUTATIONS = [
     ("branches: the main worktree's branch can be removable", "            if is_main:", "            if False:"),
     ("branches: ignored files are not counted", "                ignored = len(lines) - len(changed)", "                ignored = 0"),
     ("boxes: any fence line closes a fence", "            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):", "            if m:"),
-    ("boxes: HTML comments are not skipped", '        if opened != -1 and "-->" not in line[opened:]:\n            comment = True', '        if opened != -1 and "-->" not in line[opened:]:\n            comment = False'),
+    ("boxes: HTML comments are not skipped", '        if m and "-->" not in line[m.end():]:\n            comment = True', '        if m and "-->" not in line[m.end():]:\n            comment = False'),
+    ("boxes: a comment marker anywhere in a line opens a comment", 'COMMENT_OPEN = re.compile(r"^ {0,3}<!--")', 'COMMENT_OPEN = re.compile(r"^.*<!--")'),
     ("boxes: numbered boxes are missed", 'MARKER = r"(?:[-*+]|\\d{1,9}[.)])"', 'MARKER = r"(?:[-*+])"'),
     ("boxes: indented boxes are missed", 'UNTICKED = re.compile(rf"^[ \\t]*{MARKER} \\[ \\] (.*)$")', 'UNTICKED = re.compile(rf"^{MARKER} \\[ \\] (.*)$")'),
     ("boxes: a code span at the start of a line opens a fence", '(`{3,}(?=[^`]*$)|~{3,})")', '(`{3,}|~{3,})")'),
@@ -61,11 +73,22 @@ MUTATIONS = [
     ("ledger: marks are case sensitive", '|unverified)\\b", re.IGNORECASE)', '|unverified)\\b")'),
     ("ledger: later is not a mark", "|open|later|deferred|", "|open|deferred|"),
     ("ledger: blocked is not a mark", "|tbd|blocked|pending|", "|tbd|pending|"),
-    ("secrets: tracked files are listed", "if path in tracked or os.path.islink(path)", "if os.path.islink(path)"),
+    ("secrets: tracked files are listed", "if path in tracked_in[here] or os.path.islink(path)", "if os.path.islink(path)"),
+    ("secrets: a subfolder of a repository forgets what is tracked", "tracked_in[here] = tracked_in.get(os.path.dirname(here), set())", "tracked_in[here] = set()"),
+    ("secrets: only the first chunk of a file is read", 'for chunk in iter(lambda: f.read(READ_CHUNK), b""):', "for chunk in [f.read(READ_CHUNK)]:"),
+    ("secrets: a folder that cannot be listed is skipped silently", "os.walk(root, onerror=unreadable)", "os.walk(root)"),
+    ("secrets: symbolic links are followed", " or os.path.islink(path) or not", " or not"),
+    ("secrets: a file that cannot be read is not said", 'why.append("it could not be read")', "pass"),
+    ("branches: a branch stopped in a rebase reads as checked out nowhere", "        if name in rebasing:", "        if False:"),
+    ("secrets: names are matched with their case", "why, lowered = [], name.lower()", "why, lowered = [], name"),
     ("secrets: example files and public keys are listed", 'NOT_SECRET_NAMES = [".env.example", ".env.sample", ".env.template", "*.pub"]', "NOT_SECRET_NAMES = []"),
-    ("secrets: file contents are not read", "        why += [label for label, pattern in SECRET_MARKERS if pattern.search(text)]", "        pass"),
+    ("secrets: file contents are not read", "                why += [label for label, _ in SECRET_MARKERS if label in seen]", "                pass"),
     ("processes: a folder whose name starts the same counts as inside", "return any(path == r or path.startswith(r + os.sep) for r in roots)", "return any(path.startswith(r) for r in roots)"),
-    ("processes: a longer folder name in a command counts as a match", 're.compile(re.escape(spelling) + r"(?=$|[/\\s\\"\':])")', "re.compile(re.escape(spelling))"),
+    ("processes: a longer folder name in a command counts as a match", ' + r"(?![\\w.-])"))', "))"),
+    ("processes: a longer path that ends with the folder counts as a match", 'r"(?<![\\w./-])" + ', ""),
+    ("processes: a folder is named only before a slash, a space, or the end", ' + r"(?![\\w.-])"))', ' + r"(?=$|[/\\s])"))'),
+    ("processes: an lsof that fails reads as no working directories", "    if os.getpid() not in dirs:", "    if False:"),
+    ("processes: this process's ancestors are listed", "if p not in mine and row[0] != os.getpid()", "if p != os.getpid() and row[0] != os.getpid()"),
     ("processes: only the resolved path is looked for in commands", "for spelling in {os.path.abspath(d), os.path.realpath(d)}:", "for spelling in {os.path.realpath(d)}:"),
     ("processes: the folder is not resolved", "roots.append(os.path.realpath(d))", "roots.append(os.path.abspath(d))"),
     ("processes: only direct children are descendants", "            seen.add(up)\n            up = table[up][0]\n", "            break\n"),
@@ -86,32 +109,58 @@ MUTATIONS = [
 ]
 
 
-def try_one(label, old, new, script, test, scratch):
-    if script.count(old) != 1:
-        return "STALE", label, f"its text occurs {script.count(old)} time(s) in {SCRIPT}"
+LIVE = set()   # the process groups of the tests that are running now
+LIVE_LOCK = threading.Lock()
+
+
+def stop_group(pgid):
+    try:
+        os.killpg(pgid, signal.SIGKILL)   # whatever the test left behind, and nothing else
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def interrupted(signum, _frame):
+    with LIVE_LOCK:
+        for pgid in LIVE:
+            stop_group(pgid)
+    print("VERDICT: error (interrupted)", flush=True)
+    os._exit(3)
+
+
+def run_test(script, test, scratch):
+    """(exit code or None if it hung, FAIL lines, the folder it ran in) for one copy of the script."""
     d = tempfile.mkdtemp(prefix="mut.", dir=scratch)
-    for rel, text in ((SCRIPT, script.replace(old, new)), (TEST, test)):
+    for rel, text in ((SCRIPT, script), (TEST, test)):
         os.makedirs(os.path.dirname(os.path.join(d, rel)))
         with open(os.path.join(d, rel), "w") as f:
             f.write(text)
-    proc = subprocess.Popen(["bash", os.path.join(d, TEST)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+    with LIVE_LOCK:
+        proc = subprocess.Popen(["bash", os.path.join(d, TEST)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+        LIVE.add(proc.pid)
     try:
         out, _ = proc.communicate(timeout=TIMEOUT)
-        hung = False
+        code = proc.returncode
     except subprocess.TimeoutExpired:
-        out, hung = "", True
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)   # whatever the test left behind, and nothing else
-    except (ProcessLookupError, PermissionError):
-        pass
-    if hung:
+        out, code = "", None
+    stop_group(proc.pid)
+    if code is None:
         proc.communicate()
-        return "CAUGHT", label, f"the test did not finish in {TIMEOUT}s"
-    fails = [l for l in out.splitlines() if l.startswith("FAIL")]
-    if proc.returncode == 0:
+    with LIVE_LOCK:
+        LIVE.discard(proc.pid)
+    return code, [l for l in out.splitlines() if l.startswith("FAIL")], d
+
+
+def try_one(label, old, new, script, test, scratch):
+    if script.count(old) != 1:
+        return "STALE", label, f"its text occurs {script.count(old)} time(s) in {SCRIPT}"
+    code, fails, d = run_test(script.replace(old, new), test, scratch)
+    if code is None:
+        return "HUNG", label, f"the test did not finish in {TIMEOUT}s"
+    if code == 0:
         return "MISSED", label, d
-    return "CAUGHT", label, fails[0][:120] if fails else f"the test exited {proc.returncode}"
+    return "CAUGHT", label, fails[0][:120] if fails else f"the test exited {code}"
 
 
 def main(argv):
@@ -132,13 +181,20 @@ def main(argv):
     script = open(os.path.join(ROOT, SCRIPT)).read()
     test = open(os.path.join(ROOT, TEST)).read()
     scratch = tempfile.mkdtemp(prefix="mutate-close-check.")
-    counts = {"CAUGHT": 0, "MISSED": 0, "STALE": 0}
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGINT, interrupted)
+    code, fails, d = run_test(script, test, scratch)
+    if code != 0:
+        why = "did not finish" if code is None else f"exited {code}" + (f": {fails[0][:120]}" if fails else "")
+        print(f"VERDICT: error (the test fails on the unchanged script, in {d}: it {why})")
+        return 3
+    counts = {"CAUGHT": 0, "MISSED": 0, "HUNG": 0, "STALE": 0}
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         for state, label, detail in pool.map(lambda m: try_one(*m, script, test, scratch), chosen):
             counts[state] += 1
             print(f"{state}\t{label}\t{detail}", flush=True)
-    if counts["MISSED"] or counts["STALE"]:
-        print(f"VERDICT: {counts['MISSED']} missed, {counts['STALE']} stale")
+    if counts["MISSED"] or counts["HUNG"] or counts["STALE"]:
+        print(f"VERDICT: {counts['MISSED']} missed, {counts['HUNG']} hung, {counts['STALE']} stale")
         return 1
     print(f"VERDICT: all {counts['CAUGHT']} mutations caught")
     return 0

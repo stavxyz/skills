@@ -74,6 +74,9 @@ BOX_RE = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)]) \[([ xX])\] (.*)$")
 HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 FENCE_CLOSE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
+# A comment hides the lines after it only as a block, which opens at the start
+# of a line. One mentioned inside a sentence, or in a code span, hides nothing.
+COMMENT_OPEN_RE = re.compile(r"^ {0,3}<!--")
 
 
 class Refused(Exception):
@@ -143,8 +146,8 @@ def scan(lines):
             headings.append((i, len(h.group(1)), h.group(2) or ""))
         elif b:
             boxes.append({"index": i, "indent": b.group(1), "marker": b.group(2), "mark": b.group(3), "text": b.group(4)})
-        opened = content.rfind("<!--")
-        if opened != -1 and "-->" not in content[opened:]:
+        m = COMMENT_OPEN_RE.match(content)
+        if m and "-->" not in content[m.end():]:
             comment = i
     return boxes, headings, region
 

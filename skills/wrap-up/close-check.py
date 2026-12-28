@@ -5,14 +5,18 @@ Usage:
   close-check.py unpushed REPO...
       Per repository, per worktree of it, and per repository nested in it
       (a submodule, or a clone committed as a gitlink):
-      commits on no remote (under any local ref: a branch, a tag, a rescue
-      ref, and a detached HEAD), uncommitted paths, stashes, and a worktree
-      whose folder is gone.
+      commits on no remote branch (under any local ref: a branch, a tag, a
+      rescue ref, and a detached HEAD), uncommitted paths, stashes, and a
+      worktree whose folder is gone. A tag that was pushed by itself, with
+      no remote branch holding its commit, is listed too: the remote's
+      branches are all that is compared.
       Exit 0 when there are none, 1 when something is only on this disk.
   close-check.py branches REPO BASE BRANCH...
       Per local branch: `removable` when its tree is clean (or it is checked
       out nowhere) and either its head is on a remote, or every commit of it
-      is on BASE by patch and it holds no merge commit that BASE lacks;
+      is on BASE by patch (compared byte for byte, so a rebase counts and a
+      change of indentation does not), it holds no merge commit that BASE
+      lacks, and no repository nested in its worktree holds work of its own;
       otherwise `keep`, with the reason. The branch checked out in the
       repository's main worktree is always `keep`. BASE must itself be on a
       remote (origin/main, not main). It removes nothing. Exit 0.
@@ -24,10 +28,13 @@ Usage:
       deferred, todo, tbd, blocked, pending, waiting, or unverified, with
       file and line, for reading. Ticked boxes are skipped. Exit 0.
   close-check.py secrets DIR...
-      Files under each DIR that are named like a secret (.env, *.pem, *.key,
-      id_rsa, credentials*.json) or hold a private-key header or a common
-      token prefix, for reading. Files git tracks are skipped. It prints the
-      path and what matched, never the value. Exit 0.
+      Files under each DIR that are named like a secret (.env, *.key,
+      id_rsa, credentials) or hold a private-key header or a common token
+      prefix, and folders that could not be listed, for reading. Files git
+      tracks are skipped, and symbolic links are not followed. It prints the path and what matched, never the
+      value. It is a list, not a search that can come back empty-handed with
+      authority: a secret in an ordinary file in an unusual format is not on
+      it. Exit 0.
   close-check.py processes [--descendants-of PID] DIR...
       Processes whose working directory or command line is under a DIR, or
       that descend from PID: pid, start time, memory, parent, directory, and
@@ -65,20 +72,24 @@ TICKED = re.compile(rf"^[ \t]*{MARKER} \[[xX]\] ")
 # A backtick fence's opening line holds no further backtick: "```a``` text" is a code span.
 FENCE_OPEN = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})")
 FENCE_CLOSE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
+COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
 
-SECRET_NAMES = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", ".netrc",
-                "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials*.json"]
+# Compared with the file's name in lower case.
+SECRET_NAMES = [".env", ".env.*", ".envrc", "*.key", "*.p12", "*.pfx", ".netrc", ".npmrc", ".pypirc",
+                "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "credentials.*", "credentials*.json"]
 NOT_SECRET_NAMES = [".env.example", ".env.sample", ".env.template", "*.pub"]
 SECRET_MARKERS = [
     ("a private-key header", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("a GitHub token prefix", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})")),
     ("an Anthropic key prefix", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}")),
-    ("an AWS access key id", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("an OpenAI key prefix", re.compile(r"\bsk-proj-[A-Za-z0-9_-]{20,}")),
+    ("an AWS access key id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("a Slack token prefix", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}")),
     ("a Stripe live key prefix", re.compile(r"\b[sr]k_live_[A-Za-z0-9]{16,}")),
     ("a Google API key prefix", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
 ]
-READ_LIMIT = 1024 * 1024
+READ_CHUNK = 1024 * 1024
+READ_OVERLAP = 256   # longer than any marker, so one that straddles two chunks is still seen
 
 # No lock is taken and no object is fetched: this script promises to change nothing,
 # and another session may be in the middle of something in the same repository.
@@ -89,16 +100,16 @@ class Failed(Exception):
     pass
 
 
-def run(cmd, env=None):
+def run(cmd, env=None, stdin=None):
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env)
+        p = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env, input=stdin)
     except FileNotFoundError:
         raise Failed(f"{cmd[0]} is not installed")
     return p.returncode, p.stdout, p.stderr.strip()
 
 
-def git_try(repo, *args):
-    return run(["git", "-C", repo, *args], env={**os.environ, **GIT_ENV})
+def git_try(repo, *args, stdin=None):
+    return run(["git", "-C", repo, *args], env={**os.environ, **GIT_ENV}, stdin=stdin)
 
 
 def git(repo, *args):
@@ -120,7 +131,12 @@ def worktrees(repo):
             entry["bare"] = True
         elif not line and entry is not None:
             if not entry["bare"]:
-                found.append((entry["path"], entry["branch"], os.path.isdir(entry["path"]), first))
+                path, present = entry["path"], os.path.isdir(entry["path"])
+                if first and present:
+                    # For a submodule git lists its git folder (.git/modules/x), not its checkout.
+                    code, out, _ = git_try(path, "rev-parse", "--show-toplevel")
+                    path = out.strip() if code == 0 and out.strip() else path
+                found.append((path, entry["branch"], present, first))
             entry, first = None, False   # git lists the main worktree first
     return found
 
@@ -142,59 +158,96 @@ def nested_repositories(path):
 
 
 def unpushed_in(repo, seen):
-    """Print what is only on this disk in one repository; return the number of items."""
+    """What is only on this disk in one repository, as lines to print. A repository already in seen gives none."""
     bare = git(repo, "rev-parse", "--is-bare-repository").strip() == "true"
     top = os.path.abspath(repo) if bare else git(repo, "rev-parse", "--show-toplevel").strip()
-    if top in seen:
-        return 0
-    seen.add(top)
-    items = 0
+    key = os.path.realpath(os.path.join(repo, git(repo, "rev-parse", "--git-common-dir").strip()))
+    if key in seen:
+        return []
+    seen.add(key)
+    lines = []
     note = "" if git(top, "remote").split() else " (this repository has no remote)"
-    counted = {}
-    refs = git(top, "for-each-ref", "--format=%(refname)%09%(objectname)%09%(objecttype)%09%(*objecttype)").splitlines()
-    for line in refs:
-        ref, sha, kind, peeled = (line.split("\t") + ["", "", ""])[:4]
-        if ref.startswith("refs/remotes/") or ref == "refs/stash" or "commit" not in (kind, peeled):
+    refs = []
+    fields = "%(refname)%09%(objectname)%09%(objecttype)%09%(*objectname)%09%(*objecttype)"
+    for line in git(top, "for-each-ref", f"--format={fields}").splitlines():
+        ref, sha, kind, peeled_sha, peeled_kind = (line.split("\t") + [""] * 4)[:5]
+        # refs/prefetch is git maintenance's own copy of the remotes, not local work.
+        if ref.startswith(("refs/remotes/", "refs/prefetch/")) or ref == "refs/stash":
             continue
-        if sha not in counted:
-            counted[sha] = int(git(top, "rev-list", "--count", ref, "--not", "--remotes", "--").strip())
-        if counted[sha]:
-            items += 1
-            name = f"branch {ref[len('refs/heads/'):]}" if ref.startswith("refs/heads/") else ref
-            print(f"unpushed\t{top}\t{name}\t{counted[sha]} commit(s) on no remote{note}")
+        commit = sha if kind == "commit" else peeled_sha if peeled_kind == "commit" else None
+        if commit:
+            refs.append((ref, commit))
+    # One walk says which tips are on no remote branch; only those are counted, one by one.
+    ahead = set()
+    if refs:
+        tips = "".join(f"{c}\n" for c in sorted({c for _, c in refs}))
+        code, out, err = git_try(top, "rev-list", "--stdin", "--not", "--remotes", stdin=tips)
+        if code != 0:
+            raise Failed(f"git rev-list failed in {top}: {err}")
+        ahead = set(out.split())
+    counted = {}
+    for ref, commit in refs:
+        if commit not in ahead:
+            continue
+        if commit not in counted:
+            counted[commit] = int(git(top, "rev-list", "--count", commit, "--not", "--remotes", "--").strip())
+        if ref.startswith("refs/heads/"):
+            lines.append(f"unpushed\t{top}\tbranch {ref[len('refs/heads/'):]}\t{counted[commit]} commit(s) on no remote{note}")
+        elif ref.startswith("refs/tags/"):
+            lines.append(f"unpushed\t{top}\t{ref}\t{counted[commit]} commit(s) on no remote branch{note}; "
+                         "a tag pushed by itself is not seen here, and `git ls-remote --tags` says whether it was")
+        else:
+            lines.append(f"unpushed\t{top}\t{ref}\t{counted[commit]} commit(s) on no remote{note}")
     subs = []
     for path, branch, present, _ in worktrees(top):
         if not present:
-            items += 1
-            print(f"missing worktree\t{path}\t{branch or 'detached HEAD'}\tits folder is gone; `git worktree prune` forgets it")
+            lines.append(f"missing worktree\t{path}\t{branch or 'detached HEAD'}\tits folder is gone; `git worktree prune` forgets it")
             continue
         if branch is None:
             code, out, _ = git_try(path, "rev-list", "--count", "HEAD", "--not", "--remotes", "--branches", "--")
             if code == 0 and int(out.strip()):
-                items += 1
-                print(f"unpushed\t{path}\tdetached HEAD\t{int(out.strip())} commit(s) on no remote or branch{note}")
+                lines.append(f"unpushed\t{path}\tdetached HEAD\t{int(out.strip())} commit(s) on no remote or branch{note}")
         changed = status(path)
         if changed:
-            items += 1
-            print(f"uncommitted\t{path}\t{branch or 'detached HEAD'}\t{len(changed)} path(s)")
+            lines.append(f"uncommitted\t{path}\t{branch or 'detached HEAD'}\t{len(changed)} path(s)")
         subs += nested_repositories(path)
     stashes = [] if bare else [l for l in git(top, "stash", "list").splitlines() if l]   # a bare repository has no stash
     if stashes:
-        items += 1
-        print(f"stash\t{top}\t-\t{len(stashes)} stash(es)")
+        lines.append(f"stash\t{top}\t-\t{len(stashes)} stash(es)")
     for sub in subs:
-        items += unpushed_in(sub, seen)
-    return items
+        lines += unpushed_in(sub, seen)
+    return lines
 
 
 def cmd_unpushed(repos):
     if not repos:
         raise Failed("unpushed needs at least one repository")
-    seen, items = set(), 0
+    seen, lines = set(), []
     for repo in repos:
-        items += unpushed_in(repo, seen)
-    print(f"VERDICT: {'clean' if not items else f'{items} item(s) only on this disk'}")
-    return 1 if items else 0
+        lines += unpushed_in(repo, seen)
+    for line in lines:
+        print(line)
+    print(f"VERDICT: {'clean' if not lines else f'{len(lines)} item(s) only on this disk'}")
+    return 1 if lines else 0
+
+
+def unlanded(repo, base, ref):
+    """(commits of ref whose change base lacks, whether whitespace was compared).
+
+    `git cherry` would do, but it ignores whitespace, and a change of indentation is a change.
+    """
+    def ids(span):
+        text = git(repo, "log", "-p", "--no-merges", "--no-ext-diff", "--no-textconv", "--format=commit %H", span, "--")
+        code, out, _ = git_try(repo, "patch-id", "--verbatim", stdin=text)
+        if code != 0:
+            return None   # a git older than 2.39 has no --verbatim
+        return {words[1]: words[0] for words in (l.split() for l in out.splitlines()) if len(words) == 2}
+    mine = ids(f"{base}..{ref}")
+    theirs = ids(f"{ref}..{base}") if mine else {}
+    if mine is None or theirs is None:
+        return [l[2:] for l in git(repo, "cherry", base, ref).splitlines() if l.startswith("+")], False
+    landed = set(theirs.values())
+    return [commit for commit, patch in mine.items() if patch not in landed], True
 
 
 def cmd_branches(args):
@@ -204,7 +257,17 @@ def cmd_branches(args):
     git(repo, "rev-parse", "--verify", "--quiet", base + "^{commit}")
     if not git(repo, "branch", "-r", "--contains", base).strip():
         raise Failed(f"{base} is on no remote, so landing on it proves nothing; give a remote branch such as origin/main")
-    where = {branch: (path, present, is_main) for path, branch, present, is_main in worktrees(repo) if branch}
+    trees = worktrees(repo)
+    where = {branch: (path, present, is_main) for path, branch, present, is_main in trees if branch}
+    rebasing = {}   # a worktree stopped in a rebase reads as detached, and its branch as checked out nowhere
+    for path, branch, present, _ in trees:
+        for kind in ("rebase-merge", "rebase-apply") if branch is None and present else ():
+            code, out, _ = git_try(path, "rev-parse", "--git-path", f"{kind}/head-name")
+            marker = os.path.join(path, out.strip()) if code == 0 and out.strip() else ""
+            if os.path.isfile(marker):
+                head = open(marker).read().strip()
+                if head.startswith("refs/heads/"):
+                    rebasing[head[len("refs/heads/"):]] = path
     removable = 0
     for name in names:
         ref = f"refs/heads/{name}"   # the full ref: a tag of the same name would win a bare one
@@ -213,6 +276,8 @@ def cmd_branches(args):
             print(f"keep\t{name}\tno such local branch")
             continue
         reasons, ignored = [], 0
+        if name in rebasing:
+            reasons.append(f"it is in the middle of a rebase in {rebasing[name]}")
         if name in where:
             path, present, is_main = where[name]
             if is_main:
@@ -225,9 +290,13 @@ def cmd_branches(args):
                 ignored = len(lines) - len(changed)
                 if changed:
                     reasons.append(f"{len(changed)} uncommitted path(s) in {path}")
-        # `git cherry` compares patches, so commits that landed by a rebase count as landed.
-        # It leaves merge commits out, and a merge can hold changes of its own.
-        left = [l for l in git(repo, "cherry", base, ref).splitlines() if l.startswith("+")]
+                for sub in nested_repositories(path):
+                    held = unpushed_in(sub, set())
+                    if held:
+                        reasons.append(f"{len(held)} item(s) only on this disk in the nested repository {sub}")
+        # Patches are compared, so commits that landed by a rebase count as landed.
+        # Merge commits have no patch to compare, and a merge can hold changes of its own.
+        left, exact = unlanded(repo, base, ref)
         merges = int(git(repo, "rev-list", "--count", "--merges", f"{base}..{ref}", "--").strip())
         on_remote = bool(git(repo, "branch", "-r", "--contains", ref).strip())
         if not on_remote and left:
@@ -241,6 +310,7 @@ def cmd_branches(args):
             how = "head is on a remote" if on_remote and (left or merges) else f"all commits on {base}"
             at = f"; checked out, clean, in {where[name][0]}" if name in where else ""
             extra = f"; {ignored} ignored path(s) there would go with it" if ignored else ""
+            extra += "" if exact else "; whitespace was not compared, since this git has no `patch-id --verbatim`"
             print(f"removable\t{name}\t{how}{at}{extra}")
     print(f"VERDICT: {removable} removable, {len(names) - removable} to keep")
     return 0
@@ -265,8 +335,10 @@ def unticked_boxes(body):
         m = UNTICKED.match(line)
         if m:
             found.append(m.group(1))
-        opened = line.rfind("<!--")
-        if opened != -1 and "-->" not in line[opened:]:
+        # A comment hides the lines after it only as a block, which opens at the start of a line.
+        # One mentioned inside a sentence, or inside a code span, hides nothing.
+        m = COMMENT_OPEN.match(line)
+        if m and "-->" not in line[m.end():]:
             comment = True
     return found
 
@@ -322,31 +394,44 @@ def tracked_files(directory, cache):
 def cmd_secrets(dirs):
     if not dirs:
         raise Failed("secrets needs at least one directory")
-    found, cache = 0, {}
+    found, cache = [], {}
+
+    def unreadable(error):
+        found.append(f"unreadable\t{error.filename}\tthis folder could not be listed, so nothing in it was looked at")
+
     for d in dirs:
         if not os.path.isdir(d):
             raise Failed(f"{d} is not a directory")
-        for here, subdirs, files in os.walk(os.path.realpath(d)):
+        root, tracked_in = os.path.realpath(d), {}
+        for here, subdirs, files in os.walk(root, onerror=unreadable):
+            # Which files git tracks is asked once per repository, not once per folder.
+            if here == root or ".git" in subdirs or ".git" in files:
+                tracked_in[here] = tracked_files(here, cache)
+            else:
+                tracked_in[here] = tracked_in.get(os.path.dirname(here), set())
             subdirs[:] = sorted(s for s in subdirs if s != ".git")
-            tracked = tracked_files(here, cache)
             for name in sorted(files):
                 path = os.path.join(here, name)
-                if path in tracked or os.path.islink(path) or not os.path.isfile(path):
+                if path in tracked_in[here] or os.path.islink(path) or not os.path.isfile(path):
                     continue
-                why = []
-                if any(fnmatch.fnmatch(name, p) for p in SECRET_NAMES) and not any(fnmatch.fnmatch(name, p) for p in NOT_SECRET_NAMES):
+                why, lowered = [], name.lower()
+                if any(fnmatch.fnmatchcase(lowered, p) for p in SECRET_NAMES) and not any(fnmatch.fnmatchcase(lowered, p) for p in NOT_SECRET_NAMES):
                     why.append("its name")
+                seen, tail = set(), ""
                 try:
                     with open(path, "rb") as f:
-                        text = f.read(READ_LIMIT).decode("latin-1")
+                        for chunk in iter(lambda: f.read(READ_CHUNK), b""):
+                            text = tail + chunk.decode("latin-1")
+                            seen.update(label for label, pattern in SECRET_MARKERS if pattern.search(text))
+                            tail = text[-READ_OVERLAP:]
                 except OSError:
-                    text = ""
                     why.append("it could not be read")
-                why += [label for label, pattern in SECRET_MARKERS if pattern.search(text)]
+                why += [label for label, _ in SECRET_MARKERS if label in seen]
                 if why:
-                    found += 1
-                    print(f"secret-shaped\t{path}\t{', '.join(why)}")
-    print(f"VERDICT: {found} file(s) to read")
+                    found.append(f"secret-shaped\t{path}\t{', '.join(why)}")
+    for line in found:
+        print(line)
+    print(f"VERDICT: {len(found)} file(s) or folder(s) to read")
     return 0
 
 
@@ -379,14 +464,18 @@ def working_dirs(pids):
             except OSError:
                 pass
         return dirs
-    # lsof exits 1 when any pid on the list has gone, and still prints the rest.
-    _, out, _ = run(["lsof", "-a", "-d", "cwd", "-Fpn", "-p", ",".join(map(str, pids))])
+    # lsof exits 1 when any pid on the list has gone, and still prints the rest. So its exit code
+    # says nothing, and this process is put on the list: if its own directory does not come back,
+    # lsof did not work.
+    _, out, err = run(["lsof", "-a", "-d", "cwd", "-Fpn", "-p", ",".join(map(str, [os.getpid(), *pids]))])
     pid = None
     for line in out.splitlines():
         if line.startswith("p"):
             pid = int(line[1:])
         elif line.startswith("n") and pid is not None:
             dirs[pid] = line[1:]
+    if os.getpid() not in dirs:
+        raise Failed(f"lsof could not read working directories: {(err or out).splitlines()[0] if (err or out) else 'it printed nothing'}")
     return dirs
 
 
@@ -417,10 +506,10 @@ def cmd_processes(args):
             raise Failed(f"{d} is not a directory")
         roots.append(os.path.realpath(d))
         # A command line names the folder as it was typed, which may be through a symlink
-        # (/tmp on macOS), so both spellings are looked for. The folder's name must end
-        # there: "work" is not named by "work2".
+        # (/tmp on macOS), so both spellings are looked for. The path must start and end
+        # there: /tmp/work is not named by /tmp/work2, nor by /srv/tmp/work.
         for spelling in {os.path.abspath(d), os.path.realpath(d)}:
-            named.append(re.compile(re.escape(spelling) + r"(?=$|[/\s\"':])"))
+            named.append(re.compile(r"(?<![\w./-])" + re.escape(spelling) + r"(?![\w.-])"))
     table = process_table()
     mine = own_line(table)
     candidates = [p for p, row in table.items() if p not in mine and row[0] != os.getpid() and running(row)]

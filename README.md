@@ -101,7 +101,7 @@ For each PR, one at a time, because every merge moves the base under the PRs tha
 
 Then, once for the run: leftovers are fixed in a follow-up PR or folded into an existing issue, and a new issue is filed only for something that needs your decision, waits on something that has not happened, or needs its own spec. The other Claude Code sessions working on the same project get one message each with the merge commit, what is verified, and what touches their files (this uses `ListAgents` and `SendMessage`; without `ListAgents` the peers come from the handover described below or from `claude agents --json`, and with no peer session the step is skipped and reported). The run then picks the next piece of work that collides with nobody's files and starts it, and the closing report gives issues opened and closed as two counts.
 
-`land-pr` requires `polish-pr`, and so inherits its two prerequisites.
+`land-pr` requires `polish-pr`, and so inherits its two prerequisites. `--no-next` ends a run once the peers are told, without starting the next piece of work; `wrap-up` uses it.
 
 ### `/stavxyz:wrap-up`
 
@@ -114,7 +114,7 @@ Makes a chat safe to close: when it finishes, nothing the session did exists onl
 5. **Cleans up what the session created**, and nothing it cannot show to be its own.
 6. **Reports** whether it is safe to close, who has what, and what needs you.
 
-`close-check.py` answers the parts a command can answer, each with a `VERDICT:` line: work that is only on this disk, branches that are safe to remove, unticked test-plan boxes, open lines in a ledger, untracked files shaped like secrets, and leftover processes. It deletes, pushes, and fetches nothing; its `stop` subcommand ends one process, and only if the pid still has the start time that was listed.
+`close-check.py` answers the parts a command can answer, each with a `VERDICT:` line: work that is only on this disk, branches that are safe to remove, unticked test-plan boxes, open lines in a ledger, untracked files shaped like secrets (a list to read, never a clean bill), and leftover processes. It deletes, pushes, and fetches nothing; its `stop` subcommand ends one process, and only if the pid still has the start time that was listed.
 
 Wrapping up is not a permission to merge, deploy, or release anything. Run it from the main conversation: it cannot run in a `/subtask` fork or a subagent.
 
@@ -217,7 +217,7 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     ├── skill-bodies/      # no skill body may hold a positional token that argument substitution would replace
     ├── reboot-ready/      # automated tests for census.sh
     └── wrap-up/           # automated tests for close-check.py, and mutate-close-check.py, which breaks the
-                           #   script one behaviour at a time and checks that the tests notice (run both after
+                           #   script one behaviour at a time and checks that the tests notice, in about five minutes (run both after
                            #   any change to the script or its tests)
 ```
 

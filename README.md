@@ -118,6 +118,16 @@ Makes a chat safe to close: when it finishes, nothing the session did exists onl
 
 Wrapping up is not a permission to merge, deploy, or release anything. Run it from the main conversation: it cannot run in a `/subtask` fork or a subagent.
 
+### `/stavxyz:reboot-ready`
+
+```text
+/stavxyz:reboot-ready
+```
+
+Run it before a reboot, a shutdown, or an operating system update. A reboot ends every running process, so a tool call in flight dies mid-step. The sessions themselves are kept on disk and come back in the agents list. What does not come back by itself is a record of where each one stopped, and uncommitted work that a later cleanup could lose.
+
+The skill runs `census.sh --park`, which lists the running sessions and, under `~/src` or the roots you name, every repository and worktree with what in it is uncommitted or unpushed. It parks each dirty checkout as a rescue ref built through a temporary index, so the working tree, the index, and the branches are not touched. It then writes what each running session was doing to `~/.claude/reboot-manifest.md`, beside the script's own `~/.claude/reboot-manifest.json`.
+
 ### Starting a skill in the background
 
 `/subtask /stavxyz:land-pr 142` runs the skill beside your conversation, and its report arrives there. The same works for `polish-pr` and `validate`.
@@ -125,6 +135,25 @@ Wrapping up is not a permission to merge, deploy, or release anything. Run it fr
 `/subtask` starts a worker fork, which Claude Code tells not to dispatch subagents, and these three skills are built on reviewer subagents. So when one of them finds itself in a worker fork, it hands the request, whether you typed it, and any constraint you gave in the conversation to `run-in-subagent`. A run that you did not type yourself, or whose origin the fork cannot tell, stops before the merge (for `validate`, before it continues into planning or building). Type the slash command itself after `/subtask`: the same request in plain words, with no message of yours in the conversation asking for the run, leaves the fork unable to tell who asked, so it stops there too. So does a run that a peer session asked for, unless a message of yours takes the request up. The `/subtask` line itself does not count as that message, because the fork cannot see that you typed it: say so in an ordinary message first, or run the command without `/subtask`. `run-in-subagent` declares `context: fork` and `agent: general-purpose`, which Claude Code runs as an ordinary subagent, and an ordinary subagent may dispatch its own, [three layers deep by default](https://code.claude.com/docs/en/sub-agents.md#let-subagents-spawn-their-own-subagents): the fork is the first layer, `run-in-subagent` the second, and the reviewers the third. If you have set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` below 3, run the skill from the main conversation.
 
 A run started this way cannot ask you anything. A question that needs you comes back at the end of its report.
+
+## Developing a skill in this repository
+
+`.claude/skills/develop-skill` is a project skill: Claude Code loads it in a session started in this repository, and it is not installed with the plugin. Type `/develop-skill` before asking for a new skill or a change to one. It has the session:
+
+1. Read what the existing skills and their scripts offer, and call a script that already does the job in place of writing it again.
+2. Give a source for each claim about how Claude Code, `gh`, git, or GitHub behaves, or write `UNVERIFIED` wherever the claim is stated, the README included. A run that settled a claim is kept as a probe under `tests/`.
+3. Run the new instructions on a session that has never seen them, without the skill and then with it.
+4. Pass the conventions check.
+5. Report what it reused, what it sourced, what the two runs did, and what it did not run.
+
+`check-skills.py`, beside the skill, answers what a command can:
+
+```bash
+python3 .claude/skills/develop-skill/check-skills.py inventory                   # every skill, and each bundled script's purpose, usage, and verdicts
+python3 .claude/skills/develop-skill/check-skills.py check --base origin/main    # frontmatter, scripts, tests, README, manifests, and version
+```
+
+`check` exits 1 on a broken convention, and the pre-push hook runs it and refuses the push. Its `note` lines are things a command cannot judge, and they do not block.
 
 ## Compatibility
 
@@ -146,11 +175,12 @@ git clone https://github.com/stavxyz/skills.git
 ln -s "$PWD/skills/skills/validate"  ~/.claude/skills/validate
 ln -s "$PWD/skills/skills/polish-pr" ~/.claude/skills/polish-pr
 ln -s "$PWD/skills/skills/land-pr"   ~/.claude/skills/land-pr
+ln -s "$PWD/skills/skills/reboot-ready" ~/.claude/skills/reboot-ready
 ln -s "$PWD/skills/skills/run-in-subagent" ~/.claude/skills/run-in-subagent
 ln -s "$PWD/skills/skills/wrap-up" ~/.claude/skills/wrap-up
 ```
 
-Installed this way they are **user skills**, which are not namespaced, so you invoke them by bare name (`/validate`, `/polish-pr`, `/land-pr`, `/wrap-up`) rather than the `/stavxyz:` prefix used for the plugin install. `validate` resolves its reviewer templates relative to the installed skill directory, so it works under either install method.
+Installed this way they are **user skills**, which are not namespaced, so you invoke them by bare name (`/validate`, `/polish-pr`, `/land-pr`, `/reboot-ready`, `/wrap-up`) rather than the `/stavxyz:` prefix used for the plugin install. `validate` resolves its reviewer templates relative to the installed skill directory, so it works under either install method.
 
 > **Recommended for development.** The symlinks point at your live working tree, so editing a skill and running `/reload-plugins` (or starting a new session) picks the change up instantly — no version bump, no `/plugin marketplace update`. Reserve the versioned plugin/marketplace flow (see [RELEASING.md](RELEASING.md)) for distributing to others.
 
@@ -161,8 +191,14 @@ Installed this way they are **user skills**, which are not namespaced, so you in
 ├── .claude-plugin/
 │   ├── marketplace.json   # registers this repo as the "skills" marketplace
 │   └── plugin.json        # defines the "stavxyz" plugin
+├── .claude/
+│   └── skills/            # project skills: loaded in sessions started in this repository, not installed with the plugin
+│       └── develop-skill/
+│           ├── SKILL.md
+│           └── check-skills.py
 ├── .githooks/
-│   └── pre-push           # blocks pushes that change skills/ without a version bump
+│   └── pre-push           # blocks pushes that change skills/ without a version bump, or that break a convention
+│                          #   check-skills.py can check
 ├── RELEASING.md           # versioning rule + contributor release checklist
 ├── skills/                # distributed to installers
 │   ├── validate/
@@ -215,6 +251,14 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   stand-in skill, that such a subagent dispatches and reports (run it after changing that text,
     │                      #   after a Claude Code update, and with --plugin <installed copy> after a plugin update)
     ├── skill-bodies/      # no skill body may hold a positional token that argument substitution would replace
+    ├── develop-skill/     # automated tests for check-skills.py; probe-develop-skill-scenario.sh copies this checkout,
+    │                      #   asks a real session for a new skill that is built to tempt three mistakes (`run`, on a
+    │                      #   copy with the develop-skill skill or without), and checks what it built and reported
+    │                      #   (run it after changing that skill's SKILL.md; a run is one session of 21 to 27
+    │                      #   minutes; on 2026-12-28, 2 of 2 sessions without the skill wrote an unchecked claim
+    │                      #   about Claude Code into the README as fact, and 2 of 2 with it marked the claim
+    │                      #   UNVERIFIED everywhere and passed every check); test-probe-develop-skill-scenario.sh
+    │                      #   tests that probe
     ├── reboot-ready/      # automated tests for census.sh
     └── wrap-up/           # automated tests for close-check.py (run them after an update of the operating system
                            #   too: they compare how the script spells a folder's name with what this machine's

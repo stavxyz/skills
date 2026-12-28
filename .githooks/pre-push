@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 #
 # pre-push hook: require a plugin version bump whenever shipped skill content
-# (skills/) changes, and keep the plugin + marketplace versions in lockstep.
+# (skills/) changes, keep the plugin + marketplace versions in lockstep, and
+# refuse a push that breaks a convention check-skills.py can check (see
+# .claude/skills/develop-skill/).
 #
 # Why: Claude Code caches installed plugins under a version-stamped path
 # (~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/). If skills/ content
@@ -11,8 +13,9 @@
 # and forces a clean fetch. See RELEASING.md.
 #
 # Scope & limits (by design):
-#   - Gates on `skills/` only — the shipped/cached content. Docs-only changes
-#     (README, RELEASING, this hook) are exempt and need no bump.
+#   - The version bump gates on `skills/` only, the shipped and cached content.
+#     Docs-only changes (README, RELEASING, this hook) are exempt and need no
+#     bump. The convention check reads the whole checkout on every push.
 #   - Compares the locally checked-out HEAD against origin/main (falling back to
 #     local main). It does NOT parse the refs git passes on stdin, so it assumes
 #     you are pushing the branch you have checked out — the workflow here. On a
@@ -38,8 +41,29 @@ if git rev-parse --verify --quiet origin/main >/dev/null; then
 elif git rev-parse --verify --quiet main >/dev/null; then
   base="$(git merge-base main HEAD)"
 else
-  exit 0 # no base to compare against (e.g. a fresh clone) — don't block
+  base="" # no base to compare against (e.g. a fresh clone)
 fi
+
+# The conventions a command can check. The checker's exit 3 means it could not
+# tell, which blocks like a finding: an unread repository is not a passing one.
+CHECKER="$REPO_ROOT/.claude/skills/develop-skill/check-skills.py"
+if [ -f "$CHECKER" ]; then
+  command -v python3 >/dev/null || fail "python3 is needed to run .claude/skills/develop-skill/check-skills.py."
+  if found="$(python3 "$CHECKER" check ${base:+--base "$base"} "$REPO_ROOT" 2>&1)"; then
+    # Notes are for reading: lines added with a dash, a body that says UNVERIFIED.
+    printf '%s\n' "$found" | grep '^note' >&2 || true
+  else
+    fail "a convention of this repository's skills is broken.
+
+$found
+
+  Fix each FAIL line, or see .claude/skills/develop-skill/SKILL.md.
+
+  To bypass intentionally: git push --no-verify"
+  fi
+fi
+
+[ -n "$base" ] || exit 0 # nothing to compare the version against, so nothing to block
 
 # Nothing to enforce unless shipped skill content changed.
 if git diff --quiet "$base" HEAD -- skills/; then

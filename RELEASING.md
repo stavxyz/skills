@@ -63,6 +63,15 @@ unless **both** of these hold:
 1. the plugin version was bumped (differs from the base commit's), and
 2. `plugin.json` `version` and `marketplace.json` `metadata.version` agree.
 
+On every push, whatever changed, it also runs
+`python3 .claude/skills/develop-skill/check-skills.py check` and blocks the push
+when that prints a `FAIL` line or cannot read the repository: a skill's
+frontmatter, its bundled scripts and their tests, and the places the README and
+the two manifests have to name it. Its `note` lines are printed and do not
+block. `README.md` ("Developing a skill in this repository") says what the
+checker covers, and `/develop-skill` is the skill that walks a session through
+the rest.
+
 Enable it once per clone:
 
 ```bash

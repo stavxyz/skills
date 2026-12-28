@@ -29,6 +29,8 @@ S="$(mktemp -d "${TMPDIR:-/tmp}/close-check-test.XXXXXX")" && S="$(cd "$S" && pw
 started=""
 # shellcheck disable=SC2154  # p is the trap's own loop variable
 trap 'for p in $started; do kill -KILL "$p" 2>/dev/null; done; chmod 700 "$S/sec/locked" 2>/dev/null; chmod 600 "$S/sec/sealed.txt" 2>/dev/null' EXIT
+# A pid this test has waited for is free for the system to give to another process, so it leaves the list of what to kill at the end.
+forget() { started=" $started "; started="${started// $1 / }"; }
 g() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c protocol.file.allow=always "$@"; }
 commit() { echo "$2" >> "$1/$3"; g -C "$1" add -A; g -C "$1" commit -q -m "$2"; }
 
@@ -173,7 +175,8 @@ is "git status calls the three worktrees clean" "$(git -C "$S/assumed" status --
 recipe="$(awk '/^   ```bash$/ {on = 1; next} /^   ```$/ {on = 0} on' "$ROOT/skills/wrap-up/SKILL.md")"
 has "SKILL.md gives commands for a marked file, in a fenced block, that name the worktree and the file once, in single quotes, and work on a copy of the index" "$(tr '\n' ' ' <<<"$recipe")" "^ *\( W='<worktree>'; P='<path>'; .*--git-path index.*GIT_INDEX_FILE=.* -C \"\\\$W\" .* -- \"\\\$P\""
 is "SKILL.md's commands name the worktree and the file nowhere else" "$(grep -o '<worktree>\|<path>' <<<"$recipe" | tr '\n' ' ')" "<worktree> <path> "
-asked_of_git() { local text="${recipe//<worktree>/$1}"; bash -c "${text//<path>/$2}"; }
+# RECIPE_SHELL names another shell to run them in: a session's commands do not always run in bash.
+asked_of_git() { local text="${recipe//<worktree>/$1}"; ${RECIPE_SHELL:-bash} -c "${text//<path>/$2}"; }
 # What the commands print before the word that says git was asked. Without that word as the last line there is no answer, and it says so.
 edits_of() { local o; o="$(asked_of_git "$@")"; if [[ "$(tail -n 1 <<<"$o")" == asked ]]; then sed '$d' <<<"$o"; else echo "NOT ASKED: $o"; fi; }
 index_of() { cksum < "$(git -C "$1" rev-parse --path-format=absolute --git-path index)"; }
@@ -218,6 +221,14 @@ for mark in assume-unchanged skip-worktree; do git -C "$S/racy-$mark" update-ind
 is "SKILL.md's commands: an edit of the same size that keeps the recorded time shows, under either mark" "$(for mark in assume-unchanged skip-worktree; do edits_of "$S/racy-$mark" k 2>&1; done | tr '\n' '|')" " M k| M k|"
 for mark in assume-unchanged skip-worktree; do echo mode=true1 > "$S/racy-$mark/k"; touch -t 202601010000 "$S/racy-$mark/k"; done
 is "SKILL.md's commands: nothing once the content is as committed again" "$(for mark in assume-unchanged skip-worktree; do edits_of "$S/racy-$mark" k 2>&1; done)" ""
+# A file the index recorded at the second 1970 began, as some archive and build tools date theirs: the commands give git no size and
+# no time to go by, so no date is too early for an edit to show.
+git init -q "$S/epoch"; git -C "$S/epoch" config core.trustctime false
+echo mode=true1 > "$S/epoch/k"; TZ=UTC touch -t 197001010000.00 "$S/epoch/k"; g -C "$S/epoch" add k; g -C "$S/epoch" commit -q -m base
+echo mode=fals1 > "$S/epoch/k"; TZ=UTC touch -t 197001010000.00 "$S/epoch/k"
+is "git, going by size and time, reads the edited file recorded at the second 1970 began as unedited" "$(git -C "$S/epoch" status --porcelain)" ""
+git -C "$S/epoch" update-index --skip-worktree k
+is "SKILL.md's commands: an edit that keeps the size and the time of a file recorded at the second 1970 began shows" "$(edits_of "$S/epoch" k 2>&1)" " M k"
 # A marked submodule whose commit moved, in a checkout set to ignore that.
 git init -q "$S/subsrc"; echo s > "$S/subsrc/f"; g -C "$S/subsrc" add f; g -C "$S/subsrc" commit -q -m s
 git init -q "$S/super"; g -C "$S/super" submodule add -q "$S/subsrc" sub >/dev/null 2>&1; g -C "$S/super" commit -q -m "a submodule"
@@ -230,6 +241,22 @@ is "SKILL.md's commands: an edit to a marked file whose name starts with a colon
 is "SKILL.md's commands: a name with a star is that one file, and not the edited file the star would match" "$(edits_of "$S/names" 'st*r' 2>&1)" ""
 is "SKILL.md's commands: for a marked file nobody edited, the one line is the word that says git was asked" "$(asked_of_git "$S/names" 'st*r' 2>&1)" "asked"
 is "SKILL.md's commands: an edit is a line before that word" "$(asked_of_git "$S/names" ':colon.txt' 2>&1 | tr '\n' '|')" " M :colon.txt|asked|"
+# Names that git's way of writing a revision, an option parser, or a shell could take for something else are each one file.
+git init -q "$S/odd"; odd=('k~1' 'a^{tree}' '@{u}' '-dash' 'back\slash' 'dollar$HOME' 'tick`x`' '[x]' '#hash' '~tilde' 'trail ' 'two
+lines' 'semi;colon' '!bang')
+for f in "${odd[@]}"; do echo one > "$S/odd/$f"; done; g -C "$S/odd" add -A; g -C "$S/odd" commit -q -m base
+git -C "$S/odd" update-index --skip-worktree -- "${odd[@]}"; for f in "${odd[@]}"; do echo two > "$S/odd/$f"; done
+is "SKILL.md's commands: an edit shows for each of ${#odd[@]} marked files whose names read as something else to git or to a shell" "$(for f in "${odd[@]}"; do edits_of "$S/odd" "$f" 2>&1 | grep -c '^ M '; done | tr -d '\n')" "11111111111111"
+# A folder is not a file. Git's status of a folder says nothing of a marked file in it, and that silence must not read as an answer.
+# The commands write again the one entry the index holds under the name they are given, which git refuses for a name that is no entry.
+git init -q "$S/folder"; mkdir "$S/folder/src"; echo one > "$S/folder/src/k"; echo one > "$S/folder/top"; g -C "$S/folder" add -A; g -C "$S/folder" commit -q -m base
+git -C "$S/folder" update-index --skip-worktree src/k; echo two > "$S/folder/src/k"
+for sh in bash "zsh -f" dash sh; do
+  command -v "${sh%% *}" >/dev/null 2>&1 || continue
+  is "SKILL.md's commands in ${sh%% *}: a folder that holds an edited marked file, named with a slash, without one, as the top of the checkout with a slash and without, and as that file with a slash after it, is no clear" "$(for p in src/ src . ./ src/k/; do RECIPE_SHELL="$sh" asked_of_git "$S/folder" "$p" 2>/dev/null; done | tr '\n' '|')" "could not tell|could not tell|could not tell|could not tell|could not tell|"
+  is "SKILL.md's commands in ${sh%% *}: the marked file named from ./ and from the root of the disk, and a file of the git folder, none of which is a name git lists, are no clear" "$(for p in ./src/k "$S/folder/src/k" .git/config; do RECIPE_SHELL="$sh" asked_of_git "$S/folder" "$p" 2>/dev/null; done | tr '\n' '|')" "could not tell|could not tell|could not tell|"
+  is "SKILL.md's commands in ${sh%% *}: the marked file in that folder shows its edit, and a file nobody edited is asked about" "$(for p in src/k top; do RECIPE_SHELL="$sh" asked_of_git "$S/folder" "$p" 2>/dev/null; done | tr '\n' '|')" " M src/k|asked|asked|"
+done
 # Names with a space, in a checkout whose own path has one, where each word of a name is a tracked file too; a quote; and a letter the unwatched line masks.
 mkdir "$S/with space"; git init -q "$S/with space/wt"; for f in 'my file.txt' my file.txt 'an old file.txt' "it's.txt" 'café.txt'; do echo one > "$S/with space/wt/$f"; done
 g -C "$S/with space/wt" add -A; g -C "$S/with space/wt" commit -q -m base
@@ -240,21 +267,29 @@ is "SKILL.md's commands: and so does an edit to one marked assume-unchanged" "$(
 is "SKILL.md's commands: a single quote in a name, written as the skill says" "$(edits_of "$S/with space/wt" "it'\\''s.txt" 2>&1)" " M it's.txt"
 has "unpushed masks a letter it cannot print, so the name on its line is not the file's" "$(python3 "$C" unpushed "$S/with space/wt")" "^unwatched	.*[( ]caf\?\.txt[,)]"
 is "SKILL.md's commands: the name as that line masks it is no file, and that is said" "$(asked_of_git "$S/with space/wt" 'caf?.txt' 2>/dev/null)" "could not tell"
-is "the listing SKILL.md names prints the name itself" "$(git -C "$S/with space/wt" -c core.quotePath=false ls-files -v -- 'café.txt')" "S café.txt"
+is "the listing SKILL.md names prints the name itself" "$(git -C "$S/with space/wt" ls-files -v -z -- 'café.txt' | tr '\0' '\n')" "S café.txt"
+# A tab in a name: git's listing of names writes it with a backslash, inside quotes, even when told to quote nothing it need not.
+git init -q "$S/tabbed"; echo one > "$S/tabbed/odd	name"; g -C "$S/tabbed" add -A; g -C "$S/tabbed" commit -q -m base
+git -C "$S/tabbed" update-index --skip-worktree -- "odd	name"; echo two > "$S/tabbed/odd	name"
+is "git's listing of names writes a tab in a name with a backslash, which is not the file's name" "$(git -C "$S/tabbed" -c core.quotePath=false ls-files -v)" 'S "odd\tname"'
+is "the listing SKILL.md names prints that name as it is" "$(git -C "$S/tabbed" ls-files -v -z | tr '\0' '\n')" "S odd	name"
+is "SKILL.md names that listing, once" "$(grep -cF "\`git -C <worktree> ls-files -v -z | tr '\\0' '\\n'\`" "$ROOT/skills/wrap-up/SKILL.md")" "1"
+is "SKILL.md's commands: an edit to a marked file with a tab in its name shows, given the name as that listing prints it" "$(edits_of "$S/tabbed" "odd	name" 2>&1)" ' M "odd\tname"'
 # A question they cannot answer is a line of output, and not the silence that reads as "unedited".
 is "SKILL.md's commands: a path the index does not hold is said on standard output" "$(asked_of_git "$S/names" no-such-file 2>/dev/null)" "could not tell"
 is "SKILL.md's commands: a folder that is no checkout is said on standard output" "$(asked_of_git "$S/no-such-checkout" starr 2>/dev/null)" "could not tell"
 # They ask no file monitor (with core.fsmonitor=true each command that reads the index would start a daemon), and remove the copy they made.
 real_mktemp="$(command -v mktemp)"; mkdir "$S/recipe-bin"
-# The stand-in git also notes a status that writes the index it was given, which then carries today's date and not the old one the
-# commands gave it. Git needs no such write here, and for one it checks every file the index holds that is dated after the index.
+# The stand-in git also notes a status that writes the index it was given. Git needs no such write here: it would record a size
+# and a time in a copy that is about to be removed. A status writes them for a file it found unedited, so one such file is asked about too.
 printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$*\" >> \"$S/recipe-bin/git.log\"" 'case " $* " in *" status "*) ;; *) exec '"\"$(command -v git)\""' "$@";; esac' \
-  "\"$(command -v git)\""' "$@"; rc=$?' "[ -z \"\$(find \"\$GIT_INDEX_FILE\" -newer \"$S/recipe-bin\")\" ] || echo written >> \"$S/recipe-bin/written\"" 'exit "$rc"' > "$S/recipe-bin/git"
+  'was="$(cksum < "$GIT_INDEX_FILE")"' "\"$(command -v git)\""' "$@"; rc=$?' "[ \"\$was\" = \"\$(cksum < \"\$GIT_INDEX_FILE\")\" ] || echo written >> \"$S/recipe-bin/written\"" 'exit "$rc"' > "$S/recipe-bin/git"
 printf '%s\n' '#!/bin/sh' "f=\"\$(\"$real_mktemp\" \"\$@\")\" || exit 1" "echo \"\$f\" >> \"$S/recipe-bin/made\"" 'echo "$f"' > "$S/recipe-bin/mktemp"; chmod +x "$S/recipe-bin/git" "$S/recipe-bin/mktemp"
 is "SKILL.md's commands, under a git that logs its arguments: the answer is the same" "$(PATH="$S/recipe-bin:$PATH" edits_of "$S/names" ':colon.txt' 2>&1)" " M :colon.txt"
-is "SKILL.md's commands: four git commands, and each one that reads the index has the file monitor off" "$(grep -c . "$S/recipe-bin/git.log") $(grep -v ' rev-parse ' "$S/recipe-bin/git.log" | grep -vc -- '-c core\.fsmonitor=false ')" "4 0"
+is "SKILL.md's commands: five git commands, and each of the three that read the index has the file monitor off" "$(grep -c . "$S/recipe-bin/git.log") $(grep -c -- '-c core\.fsmonitor=false ' "$S/recipe-bin/git.log") $(grep -v -- '-c core\.fsmonitor=false ' "$S/recipe-bin/git.log" | grep -vc -e '^rev-parse --local-env-vars$' -e ' rev-parse --path-format=absolute --git-path index$')" "5 3 0"
+is "SKILL.md's commands, under that git: a marked file nobody edited is asked about" "$(PATH="$S/recipe-bin:$PATH" asked_of_git "$S/names" 'st*r' 2>&1)" "asked"
 is "SKILL.md's commands: the status they ask for does not write the copy of the index" "$(cat "$S/recipe-bin/written" 2>/dev/null)" ""
-is "SKILL.md's commands: the one copy of the index they made is gone afterwards" "$(grep -c . "$S/recipe-bin/made") $(while read -r f; do [[ -e "$f" ]] && echo left; done < "$S/recipe-bin/made")" "1 "
+is "SKILL.md's commands: each of the two copies of the index they made is gone afterwards" "$(grep -c . "$S/recipe-bin/made") $(while read -r f; do [[ -e "$f" ]] && echo left; done < "$S/recipe-bin/made")" "2 "
 # A file monitor that reports no change, in a checkout whose index holds what the monitor said: the edit shows, and the monitor is not asked.
 git init -q "$S/lied"; echo one > "$S/lied/k"; g -C "$S/lied" add k; g -C "$S/lied" commit -q -m base
 printf '%s\n' '#!/bin/sh' "echo asked >> \"$S/lied-monitor.log\"" 'printf "token\0"' > "$S/lies.sh"; chmod +x "$S/lies.sh"
@@ -267,19 +302,38 @@ has "the monitor was asked while the checkout was set up" "$(grep -c . "$S/lied-
 : > "$S/lied-monitor.log"
 is "SKILL.md's commands: an edit to a marked file shows in a checkout whose file monitor reports no change" "$(edits_of "$S/lied" k 2>&1)" " M k"
 is "SKILL.md's commands: none of them asked the file monitor" "$(grep -c . "$S/lied-monitor.log")" "0"
+# A checkout set to trust every file it records (core.ignoreStat): git marks an entry it writes there as one not to look at, unless told not to.
+git init -q "$S/trusting"; echo one > "$S/trusting/k"; echo one > "$S/trusting/u"; g -C "$S/trusting" add -A; g -C "$S/trusting" commit -q -m base
+git -C "$S/trusting" config core.ignoreStat true; git -C "$S/trusting" update-index --skip-worktree k; echo two > "$S/trusting/k"
+is "SKILL.md's commands: an edit to a marked file shows in a checkout set to trust every file it records, and a file nobody edited there is asked about" "$(asked_of_git "$S/trusting" k 2>&1 | tr '\n' '|')$(asked_of_git "$S/trusting" u 2>&1 | tr '\n' '|')" " M k|asked|asked|"
+# The shell they run in may hold git variables that name another repository, as a hook's shell does: the answer is about the worktree named.
+git init -q "$S/elsewhere-repo"; echo two > "$S/elsewhere-repo/k"; g -C "$S/elsewhere-repo" add -A; g -C "$S/elsewhere-repo" commit -q -m "the edited text, committed"
+for sh in bash "zsh -f" dash sh; do
+  command -v "${sh%% *}" >/dev/null 2>&1 || continue
+  is "SKILL.md's commands in ${sh%% *}, run where GIT_DIR, GIT_WORK_TREE, and GIT_INDEX_FILE name another repository, whose index holds the edited text: the edit shows" "$(GIT_DIR="$S/elsewhere-repo/.git" GIT_WORK_TREE="$S/elsewhere-repo" GIT_INDEX_FILE="$S/elsewhere-repo/.git/index" RECIPE_SHELL="$sh" asked_of_git "$S/trusting" k 2>&1 | tr '\n' '|')" " M k|asked|"
+done
 # Stopped while git works, with their whole process group: the copy they made is gone, and nothing they printed reads as an answer.
+# Bash runs its EXIT trap when a signal ends it. Zsh and dash do not: there the copy goes only because the commands turn the
+# signal into an exit. So the case runs in each of the three that is installed, and one of those two has to be.
 mkdir "$S/stop-bin"
-printf '%s\n' '#!/bin/sh' "f=\"\$(\"$real_mktemp\" \"\$@\")\" || exit 1" "echo \"\$f\" >> \"$S/stop-bin/made\"" 'echo "$f"' > "$S/stop-bin/mktemp"
-printf '%s\n' '#!/bin/sh' 'case " $* " in *" status "*) echo started > '"\"$S/stop-bin/started\""'; exec sleep 20;; esac' "exec \"$(command -v git)\" \"\$@\"" > "$S/stop-bin/git"; chmod +x "$S/stop-bin/git" "$S/stop-bin/mktemp"
+printf '%s\n' '#!/bin/sh' "f=\"\$(\"$real_mktemp\" \"\$@\")\" || exit 1" 'echo "$f" >> "$MADE"' 'echo "$f"' > "$S/stop-bin/mktemp"
+printf '%s\n' '#!/bin/sh' 'case " $* " in *" status "*) echo started > "$STARTED"; exec sleep 20;; esac' "exec \"$(command -v git)\" \"\$@\"" > "$S/stop-bin/git"; chmod +x "$S/stop-bin/git" "$S/stop-bin/mktemp"
 text="${recipe//<worktree>/$S/names}"; text="${text//<path>/starr}"
-PATH="$S/stop-bin:$PATH" "$PY" -c 'import os, sys; os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' bash -c "$text" > "$S/stop-bin/out" 2>/dev/null &
-stopped=$!; started="$started $stopped"
-for _ in $(seq 1 100); do [[ -e "$S/stop-bin/started" ]] && break; sleep 0.1; done
-is "SKILL.md's commands, under a git whose status does not return: it was reached, with one copy of the index made" "$(cat "$S/stop-bin/started" 2>/dev/null) $(grep -c . "$S/stop-bin/made" 2>/dev/null)" "started 1"
-kill -TERM -- "-$stopped" 2>/dev/null; wait "$stopped" 2>/dev/null
-for _ in $(seq 1 50); do [[ -e "$(cat "$S/stop-bin/made")" ]] || break; sleep 0.1; done
-is "SKILL.md's commands, stopped with their process group: the copy of the index is gone" "$([[ -e "$(cat "$S/stop-bin/made")" ]] && echo left)" ""
-is "SKILL.md's commands, stopped: they print no word that reads as an answer" "$(cat "$S/stop-bin/out")" ""
+stop_shells=""
+for sh in bash "zsh -f" dash; do
+  command -v "${sh%% *}" >/dev/null 2>&1 || continue
+  stop_shells="$stop_shells ${sh%% *}"; d="$S/stop-${sh%% *}"; mkdir "$d"
+  # shellcheck disable=SC2086  # zsh is given an option, so that it reads no startup file of the user's
+  MADE="$d/made" STARTED="$d/started" PATH="$S/stop-bin:$PATH" "$PY" -c 'import os, sys; os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' $sh -c "$text" > "$d/out" 2>/dev/null &
+  stopped=$!; started="$started $stopped"
+  for _ in $(seq 1 100); do [[ -e "$d/started" ]] && break; sleep 0.1; done
+  is "SKILL.md's commands in ${sh%% *}, under a git whose status does not return: it was reached, with one copy of the index made" "$(cat "$d/started" 2>/dev/null) $(grep -c . "$d/made" 2>/dev/null)" "started 1"
+  kill -TERM -- "-$stopped" 2>/dev/null; wait "$stopped" 2>/dev/null; forget "$stopped"
+  for _ in $(seq 1 50); do [[ -e "$(cat "$d/made")" ]] || break; sleep 0.1; done
+  is "SKILL.md's commands in ${sh%% *}, stopped with their process group: the copy of the index is gone" "$([[ -e "$(cat "$d/made")" ]] && echo left)" ""
+  is "SKILL.md's commands in ${sh%% *}, stopped: they print no word that reads as an answer" "$(cat "$d/out")" ""
+done
+has "the stop case ran in zsh or in dash, where a shell that a signal ends runs no EXIT trap" "$stop_shells " " (zsh|dash) "
 # A marked symlink whose target is gone is still in the checkout, and still a thing an edit can hide in.
 git -C "$S/repo" worktree add -q -b linked "$S/linked" main; ln -s a.txt "$S/linked/l"; g -C "$S/linked" add l; g -C "$S/linked" commit -q -m "a link"; git -C "$S/linked" push -q origin linked
 git -C "$S/linked" update-index --assume-unchanged l; rm "$S/linked/l"; ln -s no-such-file "$S/linked/l"
@@ -481,7 +535,7 @@ g -C "$hst" merge -q --no-ff -m "merge the side" side >/dev/null
 git -C "$hst" checkout -q -b undo side; swap f RISKY 10; save "take the side's line back out"
 git -C "$hst" checkout -q -b stacked side; put stacked.txt s; save "stacked on the side"
 git -C "$hst" checkout -q main
-for b in parked steps local under cut took-back took-back-2 last renamed reworked under-still beside long many reverted dropped moved-twice restored; do git -C "$hst" branch "$b" main; done
+for b in parked parked-only steps local under cut took-back took-back-2 last renamed reworked under-still beside long many reverted dropped moved-twice restored; do git -C "$hst" branch "$b" main; done
 put stacked.txt s; save "the stacked work, squashed"; stacked_at="$(git -C "$hst" rev-parse HEAD)"; echo more >> "$hst/stacked.txt"; save "and changed since"
 put deep.txt d; save "the work from further down the side, squashed"; deep_at="$(git -C "$hst" rev-parse HEAD)"; echo more >> "$hst/deep.txt"; save "and changed since, too"
 git -C "$hst" checkout -q deep; put deep.txt d; save "work cut from the side before its last commit"
@@ -491,6 +545,7 @@ git -C "$hst" checkout -q reworked; seq 1 20 > "$hst/old.py"; save "a helper"; g
 git -C "$hst" checkout -q moved-twice; seq 101 140 > "$hst/n"; save "a new file"; git -C "$hst" mv n mm; save "under another name"; seq 500 540 > "$hst/n"; save "other work under the first name"; git -C "$hst" rm -q n; save "park it"
 git -C "$hst" checkout -q restored; seq 1 20 | sed 's/^/unique work /' >> "$hst/q"; save "work in a file"; git -C "$hst" mv q q2; save "move it"; git -C "$hst" mv q2 q; seq 1 50 > "$hst/q"; put h2 x; save "move it back without the work, with other work"
 git -C "$hst" checkout -q parked; seq 1 500 > "$hst/experiment.py"; save "try something"; git -C "$hst" rm -q experiment.py; save "park it"; put a fixed; save "fix the typo"
+git -C "$hst" checkout -q parked-only; seq 1 500 > "$hst/experiment.py"; save "try something"; git -C "$hst" rm -q experiment.py; save "park it"; put never.txt work; save "work that never lands"
 git -C "$hst" checkout -q steps; put k kept-for-now; save "a first try"; put k kept; save "the final wording"
 git -C "$hst" checkout -q local; put w work; save "work that is nowhere else"
 git -C "$hst" checkout -q under; swap r1 5 five; save "edit a file the base is about to rename"
@@ -525,6 +580,10 @@ has "a file the fork had, changed, moved, and moved back without the change: kee
 has "a branch that takes out what its fork added, where a commit of the base older than the fork never had it: keep" "$o" "^keep	undo	1 commit\(s\) of work found in none of the 2 commit\(s\) of origin/main that were tried: its newest, and each older one that changes the same files, and its head is on no remote$"
 has "a branch forked from a commit that reached the base through a merge, squashed onto the base after it: removable" "$o" "^removable	stacked	origin/main has it as the branch left it, in ${stacked_at:0:12}$"
 has "a file added and removed again within the branch, whose other work landed: keep, naming the file" "$o" "^keep	parked	1 path\(s\) it changed and then put back, or used only in between as a file's name \(experiment.py\), and its own commits may be the only ones that hold what they were in between, and its head is on no remote$"
+o2="$(python3 "$C" branches "$hst" origin/main parked parked-only)"
+has "the same file added and removed again in a branch whose other work never landed: keep, for that reason" "$o2" "^keep	parked-only	1 path\(s\) it changed and then put back, or used only in between as a file's name \(experiment.py\)"
+is "and in the same words as the branch whose other work landed, so the line does not say whether the work landed" "$(sed -n 's/^keep	parked-only	//p' <<<"$o2")" "$(sed -n 's/^keep	parked	//p' <<<"$o2")"
+is "the work that never landed is in no commit of the base" "$(git -C "$hst" ls-tree -r --name-only origin/main | grep -c '^never\.txt$')" 0
 has "two steps in one file, the second of which landed: removable, since what a branch ends up changing is what is compared" "$o" "^removable	steps	origin/main has it as the branch left it, in [0-9a-f]{12}$"
 has "work on no commit of the base: keep, and one commit was tried" "$o" "^keep	local	1 commit\(s\) of work found in none of the 1 commit\(s\) of origin/main that were tried"
 has "work that landed under the name the base gave the file, and that the base then changed again: keep, since the commit that holds it changes none of the branch's paths" "$o" "^keep	under	1 commit\(s\) of work found in none of the 2 commit\(s\) of origin/main that were tried"
@@ -820,10 +879,14 @@ fi
 o="$(python3 "$C" stop "$in_dir" "Mon Jan  1 00:00:00 2001")"; is "stop with another start time: exit" "$?" 1
 has "stop with another start time: refused" "$o" "^VERDICT: refused .*reused"
 is "stop with another start time: still alive" "$(kill -0 "$in_dir" 2>/dev/null && echo yes || echo no)" yes
-o="$(python3 "$C" stop $$ "$(started_at $$)")"; is "stop this shell, with its true start time: exit" "$?" 1; has "stop this shell: refused" "$o" "^VERDICT: refused .*ancestors"
+# The ancestor asked about is a shell between this test and the script, and not this test: a script that stops it leaves the test to say so.
+# shellcheck disable=SC2016  # the inner shell expands these
+o="$(bash -c 'at="$(LC_ALL=C ps -o lstart= -p $$ | xargs)"; python3 "$1" stop $$ "$at"; echo "the shell lived, and the script exited $?"' _ "$C")"
+has "stop a shell that the script runs under, with its true start time: refused" "$o" "^VERDICT: refused .*ancestors"
+has "stop a shell that the script runs under: the shell lived, and the script exited 1" "$o" "^the shell lived, and the script exited 1$"
 o="$(python3 "$C" stop "$in_dir" "$start")"; is "stop with the printed start time: exit" "$?" 0
 is "stop with the printed start time: verdict" "$(verdict "$o")" "VERDICT: stopped (pid $in_dir)"
-kill -KILL "$in_dir" 2>/dev/null; wait "$in_dir" 2>/dev/null   # the kill is for a failed stop, which would otherwise hang this wait
+kill -KILL "$in_dir" 2>/dev/null; wait "$in_dir" 2>/dev/null; forget "$in_dir"   # the kill is for a failed stop, which would otherwise hang this wait
 is "the others were left alone" "$(kill -0 "$by_cmd" 2>/dev/null && kill -0 "$other" 2>/dev/null && echo yes || echo no)" yes
 o="$(python3 "$C" stop "$in_dir" "$start")"; is "stop a pid that has gone: exit" "$?" 0; has "stop a pid that has gone: said so" "$o" "^VERDICT: gone"
 bash -c 'trap "echo term > \"$0\"; exit 0" TERM; while :; do sleep 0.2; done' "$S/term.flag" & polite=$!; started="$started $polite"

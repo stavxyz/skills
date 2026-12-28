@@ -2,16 +2,20 @@
 # test-mutate-interrupt.sh: does mutate-close-check.py stop its tests when it is interrupted?
 #
 # Usage: tests/wrap-up/test-mutate-interrupt.sh
-# Five checks of the harness, the first two on a run of two mutations:
+# Seven checks of the harness, the first two on a run of two mutations:
 #   1. SIGTERM while the unchanged script's test is running. The main thread
 #      is waiting on that test, and stops it as it unwinds.
 #   2. SIGTERM after the mutation runs have started. Worker threads are
 #      waiting on those tests, and the harness stops them all at once.
 #   3. A signal that arrives while the main thread holds the lock on the list
 #      of running tests. The handler must unwind, and not wait for that lock.
-#   4. A test that a signal stopped is KILLED, and not a caught mutation: a
+#   4. What a stopped test had locked is opened again, and nothing outside
+#      its folder is changed.
+#   5. A test that ignores SIGTERM is stopped all the same.
+#   6. A test that a signal stopped is KILLED, and not a caught mutation: a
 #      stray signal on the machine would otherwise read as a tested behaviour.
-#   5. What the test reads beside the script is the text read at the start,
+#      A signal that stopped one command inside a test is not seen.
+#   7. What the test reads beside the script is the text read at the start,
 #      for every run.
 # In 1 and 2 the harness must exit 3 and end with
 # `VERDICT: error (interrupted)`, and the processes of its tests that were
@@ -148,11 +152,14 @@ case "$(cat "$here/skills/wrap-up/close-check.py")" in
   *fails-and-says-so*) echo "FAIL: it is broken"; exit 1;;
   *fails-with-a-high-code-and-says-so*) echo "FAIL: it is broken"; exit 143;;
   *fails-without-a-word*) exit 1;;
+  *exits-255-without-a-word*) exit 255;;
+  *loses-a-command-to-a-signal*) sh -c 'kill -TERM $$'; echo "FAIL: a case that needed that command"; exit 1;;
 esac
 [ "$(cat "$here/skills/wrap-up/SKILL.md")" = "as it was read" ] || { echo "FAIL: the file beside the script is not the text that was read"; exit 1; }
 """
 beside = ((harness.BESIDE[0], "as it was read\n"),)
-for new in ("stops-itself", "stops-its-last-command", "fails-and-says-so", "fails-with-a-high-code-and-says-so", "fails-without-a-word", "plain"):
+for new in ("stops-itself", "stops-its-last-command", "fails-and-says-so", "fails-with-a-high-code-and-says-so", "fails-without-a-word",
+            "exits-255-without-a-word", "loses-a-command-to-a-signal", "plain"):
     state, _, detail = harness.try_one(new, "plain", new, "plain\n", test, beside, scratch)
     print(new, state, "" if state == "MISSED" else detail.split(", in ")[0])
 
@@ -174,6 +181,8 @@ is "a test whose last command a signal stopped, and which printed no FAIL line, 
 is "a test that fails and says so is CAUGHT, with its first FAIL line" "$(grep '^fails-and-says-so ' <<<"$toy")" "fails-and-says-so CAUGHT FAIL: it is broken"
 is "a test that fails with a code above 128 and says so is CAUGHT: it was not stopped" "$(grep '^fails-with-a-high-code-and-says-so ' <<<"$toy")" "fails-with-a-high-code-and-says-so CAUGHT FAIL: it is broken"
 is "a test that fails without a word is CAUGHT, with its exit code" "$(grep '^fails-without-a-word ' <<<"$toy")" "fails-without-a-word CAUGHT the test exited 1"
+is "a test that exits 255 without a word is CAUGHT with that code: 127 is no signal's number" "$(grep '^exits-255-without-a-word ' <<<"$toy")" "exits-255-without-a-word CAUGHT the test exited 255"
+is "a test in which a signal stopped one command, and which then failed a case, reads as CAUGHT: the harness does not see that signal" "$(grep '^loses-a-command-to-a-signal ' <<<"$toy")" "loses-a-command-to-a-signal CAUGHT FAIL: a case that needed that command"
 is "a test that passes on a changed script has MISSED it, and each run was given the text beside the script that was read at the start" "$(grep '^plain ' <<<"$toy")" "plain MISSED "
 is "a run in which every mutation is caught: exit 0" "$(grep '^run fails-and-says-so+fails-without-a-word ' <<<"$toy")" "run fails-and-says-so+fails-without-a-word 0 VERDICT: all 2 mutations caught"
 is "a run in which a signal stopped one test: exit 1, and the verdict counts it" "$(grep '^run fails-and-says-so+stops-itself ' <<<"$toy")" "run fails-and-says-so+stops-itself 1 VERDICT: 0 missed, 0 hung, 0 stale, 1 stopped by a signal"

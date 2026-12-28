@@ -220,7 +220,8 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   one behaviour at a time and checks that the tests notice (one run of the tests
                            #   for each mutation, so start it in the background; run both after any change to
                            #   the script or its tests; a test that a signal stopped is KILLED, which is no
-                           #   result: run that mutation again), and with --skill breaks the commands SKILL.md
+                           #   result: run that mutation again, and a signal that stops only one command inside
+                           #   a test is not seen), and with --skill breaks the commands SKILL.md
                            #   gives for a marked file the same way (run it after changing them); a test that
                            #   the harness stops its test runs when it is interrupted and tells a stopped test
                            #   from a failed one; fuzz-branches.py, which builds random branches and bases and

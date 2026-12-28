@@ -15,8 +15,8 @@ Usage:
       Exit 0 when there are none, 1 when something is only on this disk
       or a marked path is there to look at. Whether a marked path was
       edited is not looked into: git says, when it is asked for the path's
-      status with the mark cleared in a copy of the index, and SKILL.md
-      gives the commands.
+      status from a copy of the index that holds the path's entry without
+      the mark, and SKILL.md gives the commands.
   close-check.py branches [--scan N] REPO BASE BRANCH...
       Per local branch, `removable`, or `keep` with the reason. A branch is
       kept when it is checked out in the repository's main worktree; when

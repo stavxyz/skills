@@ -9,7 +9,9 @@ a scratch folder, the one change is made there, and the test is run. A test
 that still passes has MISSED that mutation: the behaviour is untested. A
 test that does not finish is HUNG, which proves nothing. A test that a
 signal stopped is KILLED, which proves nothing either: something outside
-this script stopped it, and the mutation has to be run again. A mutation whose
+this script stopped it, and the mutation has to be run again. A signal that
+stops one command inside a test is not seen: the test goes on, a case fails
+for want of that command, and the mutation reads as CAUGHT. A mutation whose
 text is no longer in the script exactly once is STALE and has to be
 rewritten. The unchanged script is run first: if its test fails, no
 mutation's result would mean anything, and the run stops. Nothing in the
@@ -59,28 +61,34 @@ BESIDE = ("skills/wrap-up/SKILL.md",)   # what else the test reads, copied besid
 FUZZ = ("tests/wrap-up/fuzz-branches.py", "tests/wrap-up/test-fuzz-branches.sh", ("skills/wrap-up/close-check.py",))
 SKILL = ("skills/wrap-up/SKILL.md", "tests/wrap-up/test-close-check.sh", ("skills/wrap-up/close-check.py",))
 TIMEOUT = 240
+SIGNALS = {int(s) for s in signal.valid_signals()}
 
 SKILL_MUTATIONS = [
-    ('skill: the copy of the index keeps its own date, so git goes by size and time', '     touch -t 198001010000 "$I" &&\n', ''),
-    ('skill: the assume-unchanged mark is not cleared in the copy', '     GIT_INDEX_FILE="$I" git -c core.fsmonitor=false -C "$W" update-index --no-assume-unchanged -- "$P" &&\n', ''),
-    ('skill: the skip-worktree mark is not cleared in the copy', '     GIT_INDEX_FILE="$I" git -c core.fsmonitor=false -C "$W" update-index --no-skip-worktree -- "$P" &&\n', ''),
-    ('skill: a marked submodule is read as the checkout is set to ignore it', 'status --porcelain --ignore-submodules=none -- "$P"', 'status --porcelain -- "$P"'),
-    ('skill: the path is read as a pattern', 'git --no-optional-locks --literal-pathspecs -c', 'git --no-optional-locks -c'),
-    ('skill: status may rewrite the copy of the index', 'git --no-optional-locks --literal-pathspecs -c', 'git --literal-pathspecs -c'),
-    ('skill: clearing the assume-unchanged mark asks the file monitor', 'git -c core.fsmonitor=false -C "$W" update-index --no-assume-unchanged', 'git -C "$W" update-index --no-assume-unchanged'),
-    ('skill: clearing the skip-worktree mark asks the file monitor', 'git -c core.fsmonitor=false -C "$W" update-index --no-skip-worktree', 'git -C "$W" update-index --no-skip-worktree'),
+    ('skill: the entry is not written again, so git goes by its mark', '     GIT_INDEX_FILE="$I" git -c core.fsmonitor=false -c core.ignoreStat=false -C "$W" update-index --cacheinfo "$E,$P" &&\n', ''),
+    ('skill: the marks are cleared and the entry keeps its size and time, so git goes by those', 'update-index --cacheinfo "$E,$P"', 'update-index --no-skip-worktree -- "$P" && GIT_INDEX_FILE="$I" git -c core.fsmonitor=false -C "$W" update-index --no-assume-unchanged -- "$P"'),
+    ('skill: a name the index holds no one entry for is asked about all the same', 'update-index --cacheinfo "$E,$P" &&', 'update-index --cacheinfo "$E,$P";'),
+    ('skill: in a checkout set to trust every file it records, the entry written again is one git does not look at', ' -c core.ignoreStat=false', ''),
+    ('skill: the git variables of the calling shell are kept', ' unset $(git rev-parse --local-env-vars);', ''),
+    ('skill: reading the entry asks the file monitor', 'git --literal-pathspecs -c core.fsmonitor=false -C "$W" ls-files', 'git --literal-pathspecs -C "$W" ls-files'),
+    ('skill: writing the entry again asks the file monitor', 'git -c core.fsmonitor=false -c core.ignoreStat=false', 'git -c core.ignoreStat=false'),
     ('skill: status asks the file monitor', '--literal-pathspecs -c core.fsmonitor=false -C "$W" status', '--literal-pathspecs -C "$W" status'),
+    ('skill: the path is read as a pattern where the entry is read', 'git --literal-pathspecs -c core.fsmonitor=false -C "$W" ls-files', 'git -c core.fsmonitor=false -C "$W" ls-files'),
+    ('skill: the path is read as a pattern where the status is asked', 'git --no-optional-locks --literal-pathspecs -c', 'git --no-optional-locks -c'),
+    ('skill: status may rewrite the copy of the index', 'git --no-optional-locks --literal-pathspecs -c', 'git --literal-pathspecs -c'),
+    ('skill: a name that starts with a dash is read as an option where the entry is read', '%(objectname)\' -- "$P")', '%(objectname)\' "$P")'),
+    ('skill: a name that starts with a dash is read as an option where the status is asked', '--ignore-submodules=none -- "$P"', '--ignore-submodules=none "$P"'),
+    ('skill: a marked submodule is read as the checkout is set to ignore it', 'status --porcelain --ignore-submodules=none -- "$P"', 'status --porcelain -- "$P"'),
     ('skill: a question that cannot be answered prints nothing', ' &&\n     echo "asked" || echo "could not tell" )', ' &&\n     echo "asked" )'),
     ('skill: an answer does not say that git was asked', ' &&\n     echo "asked" || echo "could not tell" )', ' || echo "could not tell" )'),
-    ('skill: the copy of the index is left behind', """ && trap 'rm -f "$I"' EXIT""", ''),
-    ('skill: the copy of the index is left behind when the commands are stopped', """ && trap 'exit 1' HUP INT TERM""", ''),
+    ('skill: the copy of the index is left behind', ' && trap \'rm -f "$I"\' EXIT', ''),
+    ('skill: the copy of the index is left behind when the commands are stopped', " && trap 'exit 1' HUP INT TERM", ''),
     ('skill: the worktree and the file are named without quotes', "W='<worktree>'; P='<path>';", 'W=<worktree>; P=<path>;'),
     ('skill: the name of the checkout is split at a space where its index is found', 'cp "$(git -C "$W" rev-parse', 'cp "$(git -C $W rev-parse'),
-    ('skill: the name of the checkout is split at a space where the assume-unchanged mark is cleared', '-C "$W" update-index --no-assume-unchanged', '-C $W update-index --no-assume-unchanged'),
-    ('skill: the name of the checkout is split at a space where the skip-worktree mark is cleared', '-C "$W" update-index --no-skip-worktree', '-C $W update-index --no-skip-worktree'),
+    ('skill: the name of the checkout is split at a space where the entry is read', '-C "$W" ls-files', '-C $W ls-files'),
+    ('skill: the name of the checkout is split at a space where the entry is written again', '-C "$W" update-index', '-C $W update-index'),
     ('skill: the name of the checkout is split at a space where the status is asked', '-C "$W" status --porcelain', '-C $W status --porcelain'),
-    ('skill: the name of the file is split at a space where the assume-unchanged mark is cleared', 'update-index --no-assume-unchanged -- "$P"', 'update-index --no-assume-unchanged -- $P'),
-    ('skill: the name of the file is split at a space where the skip-worktree mark is cleared', 'update-index --no-skip-worktree -- "$P"', 'update-index --no-skip-worktree -- $P'),
+    ('skill: the name of the file is split at a space where the entry is read', '%(objectname)\' -- "$P")', "%(objectname)' -- $P)"),
+    ('skill: the entry and the name of the file are split at a space where the entry is written again', 'update-index --cacheinfo "$E,$P"', 'update-index --cacheinfo $E,$P'),
     ('skill: the name of the file is split at a space where the status is asked', 'status --porcelain --ignore-submodules=none -- "$P"', 'status --porcelain --ignore-submodules=none -- $P'),
 ]
 
@@ -92,9 +100,10 @@ FUZZ_MUTATIONS = [
     ('fuzz: one moved line excuses everything else that is wrong', '    if all(t not in final.get(f, []) and moved(f, t) for f, t in wrong) and merges():', '    if any(t not in final.get(f, []) and moved(f, t) for f, t in wrong) and merges():'),
     ('fuzz: a removed line the named commit has is excused wherever it is', '    if all(t not in final.get(f, []) and moved(f, t) for f, t in wrong) and merges():', '    if all(t not in final.get(f, []) for f, t in wrong) and merges():'),
     ('fuzz: a moved line is excused where a merge of the branch conflicts', 'and moved(f, t) for f, t in wrong) and merges():', 'and moved(f, t) for f, t in wrong):'),
-    ('fuzz: a merge that goes through and changes the named commit counts as changing nothing', 'and merged.stdout.split() == tree.stdout.split() != []', 'and tree.stdout.split() != []'),
-    ('fuzz: a merge that conflicts counts as changing nothing', 'return merged.returncode == 0 and tree.returncode == 0 and', 'return tree.returncode == 0 and'),
-    ("fuzz: the merge is asked from another commit than the fork", 'f"--merge-base={fork}", commit, "refs/heads/topic"]', 'f"--merge-base={commit}", commit, "refs/heads/topic"]'),
+    ('fuzz: a merge that goes through and changes the named commit counts as changing nothing', 'if merged.returncode != 0 or merged.stdout.split()[:1] != tree:', 'if merged.returncode != 0:'),
+    ("fuzz: a merge that conflicts and builds the named commit's own tree counts as changing nothing", 'if merged.returncode != 0 or merged.stdout.split()[:1] != tree:', 'if merged.stdout.split()[:1] != tree:'),
+    ("fuzz: the merges are asked from the named commit, and not from where the branch left the base", 'f"--merge-base={start}", commit, "refs/heads/topic"]', 'f"--merge-base={commit}", commit, "refs/heads/topic"]'),
+    ("fuzz: the merge is asked from the fork alone, and not from the parent of each later commit of the branch", 'for start in [fork, *(f"refs/heads/topic~{back}" for back in range(own - 1, 0, -1))]:', 'for start in [fork]:'),
     ('fuzz: a line the base took out for good counts as one it moved', 'and f"-{tok}".encode() in lines and f"+{tok}".encode() in lines', 'and f"-{tok}".encode() in lines'),
     ("fuzz: whether the base moved a line is asked of another diff than git's merges use", '"diff", "--histogram", "--no-ext-diff"', '"diff", "--no-ext-diff"'),
     ('fuzz: an answer at the stated limit is counted as a violation', '        if kind == "limit":\n            tally["limits"] += 1', '        if kind == "limit":\n            tally["violations"] += 1'),
@@ -113,8 +122,13 @@ FUZZ_MUTATIONS = [
     ('fuzz: every branch is one commit', '    for _ in range(rng.randint(1, 4)):\n        ops = []', '    for _ in range(1):\n        ops = []'),
     ('fuzz: the base never squashes', '["land", "squash", "partial", "own", "revert"], [35, 15, 10, 30, 10]', '["land", "squash", "partial", "own", "revert"], [50, 0, 10, 30, 10]'),
     ('fuzz: the base never reverts', '["land", "squash", "partial", "own", "revert"], [35, 15, 10, 30, 10]', '["land", "squash", "partial", "own", "revert"], [35, 15, 10, 40, 0]'),
+    ('fuzz: the base never lands part of a commit', '["land", "squash", "partial", "own", "revert"], [35, 15, 10, 30, 10]', '["land", "squash", "partial", "own", "revert"], [35, 15, 0, 40, 10]'),
     ('fuzz: branches kept for one reason on different paths are separate rows', 're.sub(r" \\([^)]*\\)", "", answer.split("\\t", 2)[2])', 'answer.split("\\t", 2)[2]'),
     ('fuzz: the rows of kept branches are sorted least frequent first', 'sorted(why_kept.items(), key=lambda kv: -kv[1])', 'sorted(why_kept.items(), key=lambda kv: kv[1])'),
+    ('fuzz: a squash joins one commit only', 'upto = rng.randint(landed + 1, len(commits))', 'upto = landed + 1'),
+    ("fuzz: the base's own changes are placed anywhere, and not at the lines the branch changed", 'w.random_op(main, near=touched)', 'w.random_op(main)'),
+    ('fuzz: a run whose only wrong answers are at the stated limit is no pass', 'return (1 if tally["violations"] else 0), f"VERDICT: {tallied}"', 'return (1 if tally["violations"] or tally["limits"] else 0), f"VERDICT: {tallied}"'),
+    ('fuzz: a line the base has for a reason of its own counts as one it moved', 'and f"-{tok}".encode() in lines and f"+{tok}".encode() in lines', 'and f"+{tok}".encode() in lines'),
 ]
 
 MUTATIONS = [
@@ -199,6 +213,7 @@ MUTATIONS = [
     ("branches: a merge that changes the tree counts as changing nothing", "        return built == tree, \"\"\n", "        return True, \"\"\n"),
     ("branches: a merge with conflicts counts as one git could not make", "    if code == 1 and OBJECT_ID.match(built):", "    if False:"),
     ("branches: a merge git could not make, with the exit code of a conflict, counts as a conflict", "    if code == 1 and OBJECT_ID.match(built):", "    if code == 1:"),
+    ("branches: a merge that conflicts and builds the commit's own tree counts as one that changes nothing", "    if code == 0 and OBJECT_ID.match(built):", "    if OBJECT_ID.match(built):"),
     ("branches: git's complaint about a merge it could not make is dropped", "    return False, (err.splitlines() or [f\"git merge-tree exited {code}\"])[0]\n", "    return False, \"\"\n"),
     ("branches: a temporary repository that cannot be made is an error for every branch", "        except Failed as e:\n            return None, f\"{ahead} commit(s) that could not be compared with {base} ({e})\"\n", "        except Failed:\n            raise\n"),
     ("branches: only base's newest commit is tried", "        for commit, its_tree in tried[:scan]:", "        for commit, its_tree in []:"),
@@ -377,11 +392,12 @@ def run_test(script, test, beside, scratch):
 
 def stopped_by(code, fails):
     """The signal that stopped a test, or None. A test that a signal stopped has a negative exit
-    code. One whose last command a signal stopped exits with 128 plus the signal, as a shell
-    reports it, and has printed no FAIL line for that."""
+    code. One whose last command a signal stopped exits with 128 plus the signal's number, as
+    a shell reports it, and has printed no FAIL line for that. A signal that stopped a command
+    in the middle of a test leaves no such trace, and is not seen."""
     if code is not None and code < 0:
         return -code
-    return code - 128 if code is not None and code > 128 and not fails else None
+    return code - 128 if code is not None and not fails and code - 128 in SIGNALS else None
 
 
 def try_one(label, old, new, script, test, beside, scratch):

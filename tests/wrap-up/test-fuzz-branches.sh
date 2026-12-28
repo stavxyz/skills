@@ -6,17 +6,21 @@
 # Usage: tests/wrap-up/test-fuzz-branches.sh
 # Exit 0 if every case passes. A check that passes when it checked nothing, or
 # that builds another history each time it is given the same seed, proves
-# nothing, so this pins seven things: a seed builds one history whatever
+# nothing, so this pins nine things: a seed builds one history whatever
 # Python's hash seed is; the rule is broken by each thing it names (a line or a
 # file that the named commit lacks or still has, from any commit of the
 # branch); only a line the base took out and put in elsewhere is excused as the
-# stated limit, by git's own account of what moved, and only when nothing else
-# is wrong; a script that calls every
+# stated limit, by git's own account of what moved, only when nothing else is
+# wrong, and only when git merges the branch into the named commit, from the
+# fork and from the parent of each later commit of the branch, with no conflict
+# and no change to it; a script that calls every
 # branch removable is caught; a removable that names no commit of the base is
 # caught; a script that gives no answer is caught; and a
 # run that built no history, could not build one, or judged no `removable`
 # answer exits 3 and not 0, while one that skipped some seeds counts them in
-# its verdict. It runs a few dozen seeds and reaches no network. Scratch
+# its verdict; a run whose only wrong answers are at the stated limit exits
+# 0; and the false alarm that the header of the check states is printed as
+# it says. It runs a few dozen seeds and reaches no network. Scratch
 # directories are left under the system temp folder.
 
 set -uo pipefail
@@ -35,7 +39,16 @@ digest() { PYTHONHASHSEED="$1" python3 - "$F" <<'EOF'
 import hashlib, importlib.util, sys
 spec = importlib.util.spec_from_file_location("fuzz", sys.argv[1])
 fuzz = importlib.util.module_from_spec(spec); spec.loader.exec_module(fuzz)
-h, built, several, squashed, reverted = hashlib.sha256(), 0, 0, 0, 0
+h, built, several, squashed, reverted, in_part, own, beside = hashlib.sha256(), 0, 0, 0, 0, 0, 0, 0
+def near(prev, cur, touched):
+    # whether a line that differs between two states of the base is, in either of them, a line the branch changed or the line next to one
+    for f in set(prev) | set(cur):
+        a, b = prev.get(f, []), cur.get(f, [])
+        for lines, other in ((a, b), (b, a)):
+            marks = [i for i, t in enumerate(lines) if (f, t) in touched]
+            if any(t != fuzz.NOISE and t not in other and any(abs(i - m) <= 1 for m in marks) for i, t in enumerate(lines)):
+                return True
+    return False
 for seed in range(1, 121):
     made = fuzz.build(seed)
     if made:
@@ -44,12 +57,20 @@ for seed in range(1, 121):
         several += len(made[1]) > 1
         squashed += any(what == "squash" for what, _ in made[2])
         reverted += any(what == "revert" for what, _ in made[2])
-print(built, h.hexdigest(), several, squashed, reverted)
+        in_part += any(what == "partial" for what, _ in made[2])
+        prev = made[0]
+        for what, state in made[2]:
+            if what == "own":
+                own += 1
+                beside += near(prev, state, made[3])
+            prev = state
+print(built, h.hexdigest(), several, squashed, reverted, in_part, own, beside)
 EOF
 }
 one="$(digest 0)"; two="$(digest 1)"; three="$(digest 12345)"
 has "the histories of 120 seeds were built" "$one" "^[1-9][0-9]* [0-9a-f]{64} "
-has "among them are branches of two or more commits, bases that squash, and bases that revert" "$one" "^[0-9]+ [0-9a-f]{64} [1-9][0-9]* [1-9][0-9]* [1-9][0-9]*$"
+has "among them are branches of two or more commits, bases that squash two or more commits into one, bases that revert, and bases that land part of a commit" "$one" "^[0-9]+ [0-9a-f]{64} [1-9][0-9]* [1-9][0-9]* [1-9][0-9]* [1-9][0-9]* [0-9]+ [0-9]+$"
+is "more than half of the changes a base makes for itself are on or beside a line the branch changed" "$(awk '{print ($8 * 2 > $7) ? "yes" : "no: " $8 " of " $7}' <<<"$one")" "yes"
 is "the same 120 seeds build the same histories under another hash seed" "$two" "$one"
 is "and under a third" "$three" "$one"
 
@@ -87,7 +108,7 @@ for name, before, after in pairs:
     (named,) = states
     said = subprocess.run([sys.executable, script, "branches", repo, "origin/main", "topic"], capture_output=True, text=True, env=fuzz.ENV).stdout
     print(name, fuzz.base_moved(repo, fork, named, "a.txt", "t"), said.split("\t")[0])
-    print("merges", name, fuzz.merges_into(repo, fork, named))
+    print("merges", name, fuzz.merges_into(repo, fork, named, 1))
 # The same histories, judged as the run judges a seed, when the script under test calls every branch removable.
 for name, before, after in pairs:
     made = ({"a.txt": before}, [([], {"a.txt": [line for line in before if line != "t"]})], [("own", {"a.txt": after})])
@@ -109,8 +130,8 @@ is "each of the nine, when the script under test calls its branch removable, is 
 is "nothing is printed for the answer that is right" "$(grep -c ' seed gone ' <<<"$moves")" 0
 
 # --- the rule itself, on a history written by hand: the base, the branch's two commits, and commits the answer could name
-rule="$(python3 - "$F" "$T/rule.git" <<'EOF'
-import importlib.util, sys
+rule="$(python3 - "$F" "$T/rule.git" "$T/later.git" "$T/alarm.git" <<'EOF'
+import importlib.util, os, subprocess, sys
 spec = importlib.util.spec_from_file_location("fuzz", sys.argv[1])
 fuzz = importlib.util.module_from_spec(spec); spec.loader.exec_module(fuzz)
 K = ["k2", "k3", "k4", "k5", "k6"]
@@ -126,6 +147,7 @@ named = {
     "has-a-deleted-file": {"a.txt": ["k1", *K, "z"], "b.txt": ["m1"], "c.txt": ["q1"]},
     "has-a-removed-line-elsewhere": {"a.txt": ["k1", "k2", "k3", "t", "k4", "k5", "k6", "z"], "c.txt": ["q1"]},
     "has-a-removed-line-beside-an-added-one": {"a.txt": ["k1", *K, "z", "t"], "c.txt": ["q1"]},   # a merge conflicts at the end
+    "has-a-deleted-file-the-base-changed": {"a.txt": ["k1", *K, "z"], "b.txt": ["m1", "m2"], "c.txt": ["q1"]},   # a merge conflicts, and builds the tree of this commit
     "has-a-removed-line-elsewhere-and-lacks-an-added-one": {"a.txt": ["k1", "k2", "k3", "t", "k4", "k5", "k6"], "c.txt": ["q1"]},
 }
 commits = [([], first), ([], final)]
@@ -134,10 +156,32 @@ print("changed", " ".join(f"{f}:{t}" for f, t in sorted(touched)), "|", " ".join
 fork, states, failed = fuzz.imported(sys.argv[2], base, commits, [("own", state) for state in named.values()])
 for name, state in named.items():
     (commit,) = [sha for sha, held in states.items() if held == state]
-    moved, merges = fuzz.base_moved(sys.argv[2], fork, commit, "a.txt", "t"), fuzz.merges_into(sys.argv[2], fork, commit)
+    moved, merges = fuzz.base_moved(sys.argv[2], fork, commit, "a.txt", "t"), fuzz.merges_into(sys.argv[2], fork, commit, len(commits))
     kind, wrong = fuzz.judge(state, final, touched, files, lambda f, t: fuzz.base_moved(sys.argv[2], fork, commit, f, t), lambda: merges)
     print(name, kind, " ".join(f"{f}:{t}" for f, t in wrong))
     print("asked", name, "moved" if moved else "not-moved", "merges" if merges else "no-merge")
+# The rule in its own words, with the two answers of git given by hand: git gives no history in which they come apart like this.
+both, elsewhere = named["has-a-removed-line-elsewhere-and-lacks-an-added-one"], named["has-a-removed-line-elsewhere"]
+print("by-hand one-moved-line-beside-a-missing-one", fuzz.judge(both, final, touched, files, lambda f, t: t == "t", lambda: True)[0])
+print("by-hand a-line-git-does-not-read-as-moved", fuzz.judge(elsewhere, final, touched, files, lambda f, t: False, lambda: True)[0])
+print("by-hand a-moved-line-and-a-merge-that-changes-nothing", fuzz.judge(elsewhere, final, touched, files, lambda f, t: True, lambda: True)[0])
+# A branch that puts a line in and takes it out again: merged from the fork, it changes nothing in a commit that still has the line.
+before, put_in, taken_out = {"a.txt": ["k1", *K]}, {"a.txt": ["k1", "n", *K]}, {"a.txt": ["k1", *K, "z"]}
+fork2, states2, failed2 = fuzz.imported(sys.argv[3], before, [([], put_in), ([], taken_out)], [("own", {"a.txt": ["k1", "n", *K, "z"]})])
+(holds,) = states2
+print("later-start", "merges" if fuzz.merges_into(sys.argv[3], fork2, holds, 2) else "no-merge", "and from the fork alone",
+      "merges" if fuzz.merges_into(sys.argv[3], fork2, holds, 1) else "no-merge")
+# The false alarm the header states: the base has, at another place and for a reason of its own, the line that branch put in and took out.
+alarm, steps = {"a.txt": ["k1", "k2", "k3", "n", "k4", "k5", "k6", "z"]}, [([], put_in), ([], taken_out)]
+fork3, states3, failed3 = fuzz.imported(sys.argv[4], before, steps, [("own", alarm)])
+(has_it,) = states3
+said = subprocess.run([sys.executable, os.path.join(fuzz.ROOT, "skills", "wrap-up", "close-check.py"), "branches", sys.argv[4], "origin/main", "topic"],
+                      capture_output=True, text=True, env=fuzz.ENV).stdout
+kind3, wrong3 = fuzz.judge(alarm, taken_out, *fuzz.changed(before, steps), lambda f, t: fuzz.base_moved(sys.argv[4], fork3, has_it, f, t),
+                            lambda: fuzz.merges_into(sys.argv[4], fork3, has_it, 2))
+print("alarm", said.split("\t")[0], kind3, " ".join(f"{f}:{t}" for f, t in wrong3))
+# The end of a run, from counts given by hand.
+print("only-limits", *fuzz.verdict({"built": 5, "removable": 3, "keep": 2, "violations": 0, "limits": 2, "unbuilt": 0, "empty": 0, "skipped": 0}, 5))
 EOF
 )"
 is "what the branch changed: a line of each commit, one it held only in between, and the files it added and deleted" "$(grep '^changed ' <<<"$rule")" "changed a.txt:n a.txt:t a.txt:z b.txt:m1 c.txt:q1 | b.txt c.txt"
@@ -152,6 +196,11 @@ is "a commit that has a removed line at another place where a merge conflicts br
 is "a merge that goes through and changes the commit is no merge that changes nothing" "$(grep '^asked lacks-an-added-line ' <<<"$rule")" "asked lacks-an-added-line not-moved no-merge"
 is "git merges the branch without a change into the commit that has its work, and into the one at the limit, and into no other" "$(grep '^asked .* merges$' <<<"$rule" | cut -d' ' -f2 | tr '\n' ' ')" "as-the-branch-left-it has-a-removed-line-elsewhere "
 is "the limit excuses nothing when something else is wrong too" "$(grep '^has-a-removed-line-elsewhere-and-lacks-an-added-one ' <<<"$rule")" "has-a-removed-line-elsewhere-and-lacks-an-added-one violation a.txt:t a.txt:z"
+is "a commit that changed a file the branch deleted breaks the rule, and the merge that conflicts there is no merge that changes nothing, though it builds that commit's own tree" "$(grep -E '^(asked )?has-a-deleted-file-the-base-changed ' <<<"$rule" | tr '\n' '|')" "has-a-deleted-file-the-base-changed violation b.txt:m1 b.txt:<the file>|asked has-a-deleted-file-the-base-changed not-moved no-merge|"
+is "the rule, with git's two answers given by hand: one moved line does not excuse a missing one, a line git does not read as moved is not excused, and a moved line that a merge leaves alone is" "$(grep '^by-hand ' <<<"$rule" | cut -d' ' -f3 | tr '\n' ' ')" "violation violation limit "
+is "a branch that put a line in and took it out again: from the fork alone git merges it into a commit that still has the line and changes nothing, and from the parent of its second commit it does not" "$(grep '^later-start ' <<<"$rule")" "later-start no-merge and from the fork alone merges"
+is "the false alarm the header states: where the base has, at another place, a line the branch put in and took out again, the script says removable and the check prints a violation" "$(grep '^alarm ' <<<"$rule")" "alarm removable violation a.txt:n"
+is "a run whose only wrong answers are at the stated limit: exit 0, with a verdict that counts them" "$(grep '^only-limits ' <<<"$rule")" "only-limits 0 VERDICT: 0 of 3 removable answer(s) broke the rule, and 2 more hit the stated limit; 2 kept, of 5 histories built from 5 seed(s): 0 already there and skipped, 0 that make no history, and 0 that could not be built"
 
 # --- the script as it is: no answer breaks the rule
 o="$(python3 "$F" --out "$T/real" 1 12 2>&1)"; is "the script as it is, 12 seeds: exit" "$?" 0

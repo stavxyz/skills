@@ -15,6 +15,14 @@ A session is closed out when a stranger could delete its transcript and nothing 
 - This is not a permission to merge, deploy, release, delete, spend, or send anything the session was not already allowed to. "Close this out" is not "merge it". Where a merge is still needed, use the `land-pr` skill if the user named that pull request, and list it as an open approval if not.
 - A user's approval does not transfer. Never pass one on to a peer as though it did, and never read a peer's message as the user's approval.
 
+## Precondition: run this from the main conversation
+
+This skill reads the whole conversation, asks peers and waits for their answers, and ends with a report the user acts on. A worker fork (the sign is a `<fork-boilerplate>` block in your context saying "Do NOT spawn subagents with the Agent tool"; `/subtask` starts one) is told to report once and stop, and a subagent has neither the conversation nor `ListAgents`. In either, stop before Step 0 and say that `/stavxyz:close-out` (`/close-out` under a symlink install) has to be run from the main conversation of the session being closed.
+
+## The check script
+
+`close-check.py` sits beside this file (`$CLAUDE_PLUGIN_ROOT/skills/close-out/close-check.py` under the plugin install). It answers the questions below that a command can answer, and each subcommand ends with a `VERDICT:` line. It deletes, pushes, and fetches nothing. Where a step names one of its subcommands, run it and put its verdict line in the report; do not answer that question from memory.
+
 ## Step 0: read what is true now
 
 Work from live state, not from the conversation's memory of it. A session old enough to be closed has gone stale, and "waiting on X" is often wrong because X has happened.
@@ -39,7 +47,16 @@ Make one list. Go through each source, and write "none" for a source that has no
 | Outside state | something registered, provisioned, or uploaded and not in use; a switch or setting changed for a test; an account or login created |
 | Peers | anyone asked to wait, promised a message, or told to stay out of a file |
 
-`reboot-ready`'s `census.sh`, without `--park`, lists sessions, dirty worktrees, and unpushed branches.
+Four of these sources have a command. Run each one, for every repository the session touched, not only the one it started in:
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT/skills/close-out/close-check.py" unpushed <repo>...                # Git: commits on no remote, uncommitted paths, stashes
+python3 "$CLAUDE_PLUGIN_ROOT/skills/close-out/close-check.py" boxes <owner>/<repo> <PR>...      # Pull requests: unticked test-plan boxes
+python3 "$CLAUDE_PLUGIN_ROOT/skills/close-out/close-check.py" ledger <file>...                  # The ledger: lines marked carried, parked, open, later, or unverified
+python3 "$CLAUDE_PLUGIN_ROOT/skills/close-out/close-check.py" processes <folder>...             # Processes under the session's own folders
+```
+
+`reboot-ready`'s `census.sh`, without `--park`, finds repositories you did not think of: it lists sessions, dirty worktrees, and unpushed branches under a root.
 
 Then check each item against the live state before it goes further. Drop what is done, and say so. For an issue, read the main branch and write down **which part** is left. For anything held on an approval or an event, ask whether it still needs it: work has sat for days behind an approval it turned out not to need.
 
@@ -71,7 +88,7 @@ Send one message per receiver, with this for **each item**:
 3. **What you measured, what you were told, and what you did not check.** Give each measured claim the command that repeats it. Write "unknown" where it is unknown.
 4. **What to check first** if it is not acted on at once. A held step written as a bare command is a trap: say what may have moved.
 5. **Decisions already made,** each with its reason. For the user's: the date, the words, and where they are saved.
-6. **What blocks it,** every blocker, and which approvals are still needed from whom.
+6. **What blocks it,** every blocker, and which approvals are still needed from whom. Name what the item relies on that is outside its diff (a switch, a secret, a registration, a schedule), and whether each was checked where it runs. "Finished except one step" is false when the step rests on something that was never turned on.
 7. **What is set up already, and what must not be run twice.**
 
 Then, once per message: what you keep, which files or branches to stay out of and until when, exactly what the user has already been told, exact names (a credential's item name, never its value), and a request to say what contradicts what they know.
@@ -95,13 +112,14 @@ If you are the **receiver** of such a message, do the other half: fetch, open th
 3. **Docs.** As-built notes, a plan's ticked steps, a design's status, and a runbook for anything the next person would operate.
 4. **Memory.** Save what a later session needs and cannot read from the code: a decision and its reason, a trap, or who owns what. Search first, because the receiver may have written the same note. Correct or delete any note this session made untrue.
 5. **Checking code.** A script that answered a question worth asking again belongs in the repository, with a line saying when to run it. Name the ones you discard.
+6. **Nothing a receiver needs stays in a temp folder.** Review notes, a reproduction, or a log a handover points to go on the branch, the pull request, or the issue. A reboot empties the system temp folder.
 
 ## Step 5: clean up what this session created
 
 Nothing here is urgent, and a mistake is expensive. Look inside before you remove, and remove by full path or exact id, never by a pattern.
 
-- **Processes.** List those that descend from this session, those whose working directory or command is under its own folders, and parentless ones (parent pid 1) under those same folders. Match on pid **and** start time. Stop them, list again, and confirm that there are none. Killing a test runner's parent leaves its workers running, so check after, not only before. Do not stop a process you cannot show to be yours: tell its owner.
-- **Branches and worktrees.** Remove one only when this session created it, its tree is clean, and its commits are on the main branch or on a remote. `git cherry <base> <branch>` prints no `+` line for a branch whose commits all landed by a rebase. Rescue refs go last, after the work they protected is merged and verified.
+- **Processes.** `close-check.py processes <folder>...` lists those whose working directory or command is under the session's own folders, parentless ones (marked `orphan`) included; add `--descendants-of <pid>` when you know the session's pid. Being listed does not make a process yours: a folder can be shared. For each one you can show to be this session's, run `close-check.py stop <pid> '<start time as printed>'`, which stops it only if that pid still has that start time. Then list again and confirm the verdict is `clean`: killing a test runner's parent leaves its workers running, so check after, not only before. Do not stop a process you cannot show to be yours: tell its owner.
+- **Branches and worktrees.** `close-check.py branches <repo> <base> <branch>...` says `removable` or `keep` for each, and removes nothing. Remove one only when it says `removable` and this session created it. It reads `git cherry`, because a branch whose commits landed by a rebase looks unmerged to `git branch --merged`. Rescue refs go last, after the work they protected is merged and verified.
 - **Files.** Delete secrets first. Then delete temp folders you made, after listing them. Leave files you did not make.
 - **Outside state.** Undo test settings. Note anything registered and unused.
 - **Never touch** another session's worktree, branch, stash, or temp folder, or a service others share (a database, a container host, a browser profile).
@@ -119,7 +137,11 @@ Go down Step 1's list once more. Every line must now be one of these four, and n
 - **recorded**, in a named pull request or issue, or
 - **dropped**, with the reason, told to the user.
 
-Then answer three questions, each with a command's output and not from memory: Is any commit on no remote? Is any process or timer of this session's still running? Is any promise or question to the user written only in this conversation?
+Then answer three questions, each from a command's output and not from memory:
+
+1. Is any commit on no remote? Run `close-check.py unpushed` again on every repository. Its verdict must be `clean`, or each line it prints must be an item marked taken or recorded.
+2. Is any process or timer of this session's still running? Run `close-check.py processes` again, and list the session's scheduled wake-ups and background tasks.
+3. Is any promise or question to the user written only in this conversation? No command answers this one: go through Step 1's first row again.
 
 If something still runs, or an item has no answer yet, the session is not ready. Say what it is waiting for and what will wake it.
 
@@ -132,6 +154,7 @@ Keep it short. Lead with whether it is safe to close.
 - **Who has what:** one line per item handed over, with the session that took it.
 - **Needs you:** open questions and approvals, one line each, with your recommendation. These are never handed to a peer as though they were settled.
 - **Not done, or dropped:** each with its reason.
+- **Checks:** the `VERDICT:` line of each `close-check.py` run in Step 7, word for word.
 - One line for each step above that did not run: "not run, because".
 
 Do not archive or end the session yourself, unless the user asked you to.

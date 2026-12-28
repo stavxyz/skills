@@ -1,6 +1,6 @@
 # stavxyz/skills
 
-A small [Claude Code](https://claude.com/claude-code) plugin marketplace with four skills you run, and one that three of them use:
+A small [Claude Code](https://claude.com/claude-code) plugin marketplace with five skills you run, and one that three of them use:
 
 | Skill | Command | What it does |
 | --- | --- | --- |
@@ -8,6 +8,7 @@ A small [Claude Code](https://claude.com/claude-code) plugin marketplace with fo
 | **polish-pr** | `/stavxyz:polish-pr <PR#>` | Rebases a feature PR (it never rewrites a shared branch such as `dev`), runs two independent code reviews in parallel, addresses **every** finding at every severity in-PR, updates docs, runs a test plan, pushes, and hands a blessed PR to `land-pr` to merge (`--no-land` stops before the merge). |
 | **land-pr** | `/stavxyz:land-pr <PR#> [<PR#> ...]` | Takes one or more PRs from open to verified: runs polish-pr on each, merges on the exact commit that was blessed, checks the change where it runs, tells the other Claude Code sessions on the project, and starts the next piece of work. |
 | **reboot-ready** | `/stavxyz:reboot-ready` | Pre-reboot sweep: censuses running Claude Code sessions, dirty worktrees, and unpushed branches, parks dirty checkouts as zero-touch rescue refs, and writes a resume manifest to `~/.claude/reboot-manifest.md` + `.json`. |
+| **close-out** | `/stavxyz:close-out` | Makes a chat safe to close, or consolidates several into one: finishes the work that is too fragile to hand over, hands the rest to live peer sessions item by item (ownership moves only on an answer), brings pull requests, issues, docs and memory up to date, cleans up what the session created, and reports whether it is safe to close. It merges, deploys and deletes nothing it was not already allowed to. |
 | **run-in-subagent** | none: Claude invokes it | Runs `land-pr`, `polish-pr`, or `validate` in a subagent that may dispatch reviewers, when one of them was started with `/subtask`. |
 
 ## Install
@@ -17,7 +18,7 @@ A small [Claude Code](https://claude.com/claude-code) plugin marketplace with fo
 /plugin install stavxyz@skills
 ```
 
-The first command registers this repo as a marketplace named `skills`; the second installs the `stavxyz` plugin from it. Plugin skills are namespaced by the plugin name, so after installing they're invoked as `/stavxyz:validate`, `/stavxyz:polish-pr`, `/stavxyz:land-pr`, and `/stavxyz:reboot-ready`.
+The first command registers this repo as a marketplace named `skills`; the second installs the `stavxyz` plugin from it. Plugin skills are namespaced by the plugin name, so after installing they're invoked as `/stavxyz:validate`, `/stavxyz:polish-pr`, `/stavxyz:land-pr`, `/stavxyz:reboot-ready`, and `/stavxyz:close-out`.
 
 To update later:
 
@@ -131,6 +132,7 @@ ln -s "$PWD/skills/skills/validate"  ~/.claude/skills/validate
 ln -s "$PWD/skills/skills/polish-pr" ~/.claude/skills/polish-pr
 ln -s "$PWD/skills/skills/land-pr"   ~/.claude/skills/land-pr
 ln -s "$PWD/skills/skills/run-in-subagent" ~/.claude/skills/run-in-subagent
+ln -s "$PWD/skills/skills/close-out" ~/.claude/skills/close-out
 ```
 
 Installed this way they are **user skills**, which are not namespaced — so you invoke them by bare name (`/validate`, `/polish-pr`, `/land-pr`) rather than the `/stavxyz:` prefix used for the plugin install. `validate` resolves its reviewer templates relative to the installed skill directory, so it works under either install method.
@@ -166,6 +168,9 @@ Installed this way they are **user skills**, which are not namespaced — so you
 │   ├── reboot-ready/
 │   │   ├── SKILL.md
 │   │   └── census.sh
+│   ├── close-out/
+│   │   ├── SKILL.md
+│   │   └── close-check.py
 │   └── run-in-subagent/
 │       └── SKILL.md
 └── tests/                 # dev-only, not part of the installed plugin
@@ -195,7 +200,8 @@ Installed this way they are **user skills**, which are not namespaced — so you
     │                      #   stand-in skill, that such a subagent dispatches and reports (run it after changing that text,
     │                      #   after a Claude Code update, and with --plugin <installed copy> after a plugin update)
     ├── skill-bodies/      # no skill body may hold a positional token that argument substitution would replace
-    └── reboot-ready/      # automated tests for census.sh
+    ├── reboot-ready/      # automated tests for census.sh
+    └── close-out/         # automated tests for close-check.py (run them after any change to it)
 ```
 
 Contributing: enable the release guard once per clone with

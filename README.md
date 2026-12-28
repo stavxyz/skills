@@ -217,10 +217,11 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     ├── skill-bodies/      # no skill body may hold a positional token that argument substitution would replace
     ├── reboot-ready/      # automated tests for census.sh
     └── wrap-up/           # automated tests for close-check.py; mutate-close-check.py, which breaks the script
-                           #   one behaviour at a time and checks that the tests notice (about ten minutes on an
-                           #   idle machine; run both after any change to the script or its tests); a test
-                           #   that the harness stops its test runs when it is interrupted; and
-                           #   time-branches.sh, which times `branches` against a base thousands of commits ahead
+                           #   one behaviour at a time and checks that the tests notice (one run of the tests
+                           #   for each mutation, so start it in the background; run both after any change to
+                           #   the script or its tests); a test that the harness stops its test runs when it is
+                           #   interrupted; and time-branches.sh, which times `branches` on the kind of branch
+                           #   that costs it most
 ```
 
 Contributing: enable the release guard once per clone with

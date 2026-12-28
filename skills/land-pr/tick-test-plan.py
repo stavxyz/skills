@@ -24,7 +24,9 @@ hashes followed by whitespace or the end of the line. Lines inside fenced
 code blocks (at any indentation, closed only by a line of fence characters)
 and inside HTML comments are neither boxes nor headings. A comment counts
 when it opens a line, indented or not: one that opens after a list marker,
-or inside a sentence or a code span, hides nothing.
+or inside a sentence or a code span, hides nothing. One that opens four or
+more spaces in counts too, where Markdown may read an indented code block
+and show the lines after it.
 
 Without --note-only the box must be unticked; it is ticked, and the evidence
 is added as a nested item aligned with the box's text (two spaces past a
@@ -78,10 +80,11 @@ HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})")
 FENCE_CLOSE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
 # A comment hides the lines after it only as a block, which opens a line,
-# indented or not. One mentioned inside a sentence or a code span, or opened
-# after a list marker on the same line, hides nothing: a box that can be
-# matched inside a comment costs less than every box hidden after a marker
-# that opened none.
+# indented or not: a comment nested in a list item is indented like an
+# indented code block, and the two are not told apart. One mentioned inside a
+# sentence or a code span, or opened after a list marker on the same line,
+# hides nothing: a box that can be matched inside a comment costs less than
+# every box hidden after a marker that opened none.
 COMMENT_OPEN_RE = re.compile(r"^[ \t]*<!--")
 
 

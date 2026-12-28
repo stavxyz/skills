@@ -11,23 +11,40 @@ Usage:
       no remote branch holding its commit, is listed too: the remote's
       branches are all that is compared.
       Exit 0 when there are none, 1 when something is only on this disk.
-  close-check.py branches REPO BASE BRANCH...
+  close-check.py branches [--scan N] REPO BASE BRANCH...
       Per local branch, `removable`, or `keep` with the reason. A branch is
       kept when it is checked out in the repository's main worktree; when
       its worktree holds uncommitted paths, or a nested repository with
       work of its own, or cannot be read; when it is stopped in the middle
       of a rebase or a bisect; and when its head is on no remote and either
-      a commit of it is not on BASE by patch, or it holds a merge commit
-      that BASE lacks. Patches are compared byte for byte, so a rebase
-      counts as landing and a change of indentation does not; a commit with
-      a message and no change has no patch, and counts as not on BASE. BASE
-      must itself be on a remote (origin/main, not main). It removes
-      nothing. Exit 0.
+      no commit of BASE holds all its work, or it holds a merge commit that
+      BASE lacks. A commit holds the work when git can merge the branch
+      into it cleanly and the merge changes nothing. BASE's newest commit
+      is tried, then the commits on BASE's first-parent line since the
+      branch forked that change a file the branch changed (for a branch
+      that changed more than 200 files, anything in the same top folders),
+      oldest first, up to 200 of them (--scan N sets another limit, and a
+      branch kept for that limit says so). So a branch that landed by a
+      rebase or as one squashed commit is removable, also when BASE has
+      changed the same lines since or has undone the work: the line names
+      the commit that holds it. One whose change sits at another place in
+      the file, or differs by its indentation or by one byte, is kept. What
+      a merge cannot show is kept too: a commit with a message and no
+      change, and commits that add up to no change. So is every such branch
+      when this git cannot make the merge (`git merge-tree --write-tree`),
+      with git's complaint as the reason. The merges are made in a
+      temporary repository that reads this one's objects and none of its
+      settings or the user's: a merge driver or a `merge` attribute can
+      answer a merge with one side's lines, and the trees a merge builds
+      would otherwise be written here. BASE must itself be on a remote
+      (origin/main, not main). It removes nothing. Exit 0.
   close-check.py boxes OWNER/REPO PR...
       Unticked test-plan boxes in each pull request's description (needs gh).
       A box inside a comment is skipped when the comment opens a line,
-      indented or not; a comment that opens after a list marker (`- <!--`)
-      is not taken for one, and a box inside it is listed.
+      indented or not, also four or more spaces in, where Markdown may read
+      an indented code block and show the lines after it. A comment that
+      opens after a list marker (`- <!--`) is not taken for one, and a box
+      inside it is listed.
       Exit 0 when there are none, 1 when some are owed.
   close-check.py ledger FILE...
       Unticked boxes, and lines marked carried, parked, open, later,
@@ -46,9 +63,10 @@ Usage:
   close-check.py processes [--descendants-of PID] DIR...
       Processes whose working directory or command line is under a DIR, or
       that descend from PID: pid, start time, memory, parent, directory, and
-      command. This process, its ancestors, and its own children are never
-      listed. Run it bare: the other commands of a pipeline it is part of
-      descend from the same PID and would be listed.
+      command. A PID that is not running is refused: what it started no
+      longer descends from it. This process, its ancestors, and its own
+      children are never listed. Run it bare: the other commands of a
+      pipeline it is part of descend from the same PID and would be listed.
       Exit 0 when there are none, 1 when some are running.
   close-check.py stop PID START
       Stop one process, only if PID's start time is still START as
@@ -86,7 +104,7 @@ FENCE_CLOSE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
 # listed: a hidden box that is listed costs a look, and a visible box that is hidden is a
 # check nobody ran.
 COMMENT_OPEN = re.compile(r"^[ \t]*<!--")
-PATH_TAIL = re.compile(r"/[\w.-]*\Z")
+PATH_BEFORE = re.compile(r"[\w./-]*\Z")   # the path, if any, that a path in a command line is glued to
 
 # Compared with the file's name in lower case.
 SECRET_NAMES = [".env", ".env.*", ".envrc", "*.key", "*.p12", "*.pfx", ".netrc", ".npmrc", ".pypirc",
@@ -160,7 +178,7 @@ def worktrees(repo):
                     code, out, _ = git_try(path, "rev-parse", "--show-toplevel")
                     if code != 0 and in_main_worktree(repo):
                         code, out, _ = git_try(repo, "rev-parse", "--show-toplevel")
-                    path = out.strip() if code == 0 and out.strip() else path
+                    path = out.strip() if code == 0 and out.strip() else path   # else its git folder: status() says so
                 found.append((path, entry["branch"], present, first))
             entry, first = None, False   # git lists the main worktree first
     return found
@@ -168,7 +186,15 @@ def worktrees(repo):
 
 def status(path, *more):
     # --untracked-files is explicit because status.showUntrackedFiles=no would hide new files.
-    return [l for l in git(path, "status", "--porcelain", "--untracked-files=normal", *more).splitlines() if l]
+    code, out, err = git_try(path, "status", "--porcelain", "--untracked-files=normal", *more)
+    if code != 0 and git_try(path, "rev-parse", "--is-inside-work-tree")[1].strip() == "false":
+        # Git lists the git folder of a repository made with --separate-git-dir as its main
+        # worktree, and from a linked worktree nothing says where the checkout is.
+        raise Failed(f"{path} is a git folder, not a checkout, so what is uncommitted in its checkout cannot be read;"
+                     " give the main checkout of the repository")
+    if code != 0:
+        raise Failed(f"git status failed in {path}: {err}")
+    return [l for l in out.splitlines() if l]
 
 
 def nested_repositories(path):
@@ -256,83 +282,150 @@ def cmd_unpushed(repos):
     return 1 if lines else 0
 
 
-# The options keep the user's git configuration out of the patch (colour, an external diff, how
-# a submodule's change or a rename is shown): a patch that `git patch-id` cannot read gets no
-# id, and the same change must read the same on every machine.
-PATCH_LOG = ["log", "-p", "--no-merges", "--no-color", "--find-renames", "--no-ext-diff", "--no-textconv",
-             "--ignore-submodules=none", "--submodule=short", "--full-diff", "--format=commit %H", "--stdin"]
+MERGE_SCAN = 200   # commits of BASE tried, oldest first, before a branch is kept for want of looking
+OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+PATHS_ASKED = 200  # a branch that changed more paths is asked about by their top folders: git's walk slows with every path it is given
 
 
-def patch_ids(repo, span, paths=()):
-    """{commit: patch id} for the non-merge commits of span that touch one of paths (every
-    commit when there are none), or None when this git has no `patch-id --verbatim`.
+def apart(repo, folder):
+    """(a bare repository made in folder, the environment to run git in it). It reads repo's
+    objects and none of its settings.
 
-    The patch goes from one git to the other as bytes. Read as text on the way, two different
-    bytes that are not UTF-8 would compare equal, and so would two line endings. The span and
-    the paths go in on standard input, where a long list of them has no limit.
+    A merge obeys what the repository and its user have configured. A `merge` attribute or a
+    merge driver can answer a merge with one side's lines, and then a merge that changes
+    nothing says nothing about where the other side's work is. A merge also stores the tree
+    it builds, which in the repository itself would be a change to it.
     """
-    env = {**os.environ, **GIT_ENV}
-    with tempfile.TemporaryFile() as asked, tempfile.TemporaryFile() as complaint:
-        asked.write(b"\n".join([os.fsencode(span), b"--", *paths, b""]))
-        asked.seek(0)
-        try:
-            # log.follow=true would turn a single path into --follow, which git refuses here.
-            log = subprocess.Popen(["git", "-c", "log.follow=false", "--literal-pathspecs", "-C", repo, *PATCH_LOG],
-                                   stdin=asked, stdout=subprocess.PIPE, stderr=complaint, env=env)
-            ids = subprocess.Popen(["git", "-C", repo, "patch-id", "--verbatim"],
-                                   stdin=log.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
-        except FileNotFoundError:
-            raise Failed("git is not installed")
-        log.stdout.close()
-        out = ids.communicate()[0]
-        log.wait()
-        if ids.returncode != 0:
-            return None   # a git older than 2.39 has no --verbatim
-        if log.returncode != 0:
-            complaint.seek(0)
-            raise Failed(f"git log -p {span} failed in {repo}: {complaint.read().decode('utf-8', 'replace').strip()}")
-    return {words[1]: words[0] for words in (l.split() for l in out.decode("ascii", "replace").splitlines()) if len(words) == 2}
+    objects = os.path.abspath(os.path.join(repo, git(repo, "rev-parse", "--git-path", "objects").strip()))
+    kind = git(repo, "rev-parse", "--show-object-format").strip()
+    # No setting of the caller's reaches it: not one given in the environment, and not the
+    # user's own files, which git looks for under HOME and XDG_CONFIG_HOME. The system's files
+    # are turned off by name; no test can stand in for those, so those two names are untested.
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_") or name == "GIT_EXEC_PATH"}
+    env.update(GIT_ENV, HOME=folder, XDG_CONFIG_HOME=folder, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1")
+    made = os.path.join(folder, "merges.git")
+    code, _, err = run(["git", "init", "--quiet", "--bare", f"--object-format={kind}", made], env=env)
+    if code != 0:
+        raise Failed(f"git init failed in {folder}: {err}")
+    with open(os.path.join(made, "objects", "info", "alternates"), "wb") as f:
+        f.write(os.fsencode(objects) + b"\n")
+    return made, env
 
 
-def touched(repo, span):
-    """The paths the non-merge commits of span change, as bytes, or [] when one of them cannot
-    be sent a line at a time (it holds a newline, or ends in a carriage return)."""
+def merge_changes_nothing(made, env, commit, tree, ref):
+    """(whether merging the commit ref into commit, whose tree is given, is clean and leaves
+    that tree as it is, git's complaint when the merge could not be made at all)."""
+    code, out, err = run(["git", "-C", made, "merge-tree", "--write-tree", "--no-messages", commit, ref], env=env)
+    built = out.split("\n", 1)[0].strip()
+    if code == 0 and OBJECT_ID.match(built):
+        return built == tree, ""
+    if code == 1 and OBJECT_ID.match(built):   # a merge with conflicts: git still prints the tree it built
+        return False, ""
+    # A merge git could not make: this git has no `merge-tree --write-tree`, an object is
+    # missing, or the two histories share nothing. Exit 1 is used for some of these too.
+    return False, (err.splitlines() or [f"git merge-tree exited {code}"])[0]
+
+
+def empty_commits(repo, span):
+    """How many non-merge commits of span leave their parent's tree as it was."""
+    rows = [line.split() for line in git(repo, "rev-list", "--no-merges", "--format=%T %P", span, "--").splitlines()
+            if not line.startswith("commit ")]
+    parents = sorted({row[1] for row in rows if len(row) == 2})
+    trees = {}
+    for at in range(0, len(parents), 500):   # a command line has a length limit
+        some = parents[at:at + 500]
+        trees.update(zip(some, git(repo, "rev-parse", *[f"{parent}^{{tree}}" for parent in some]).split()))
+    return sum(1 for row in rows if len(row) == 2 and row[0] == trees[row[1]])
+
+
+def git_bytes(repo, *args, stdin=None):
+    """A git command's output as bytes, with paths on its standard input read as they are
+    written: a path is bytes, need not be UTF-8, and may look like a pattern."""
     try:
-        p = subprocess.run(["git", "-C", repo, "log", "--no-merges", "--no-renames", "--ignore-submodules=none",
-                            "--format=", "--name-only", "-z", span, "--"], capture_output=True, env={**os.environ, **GIT_ENV})
+        p = subprocess.run(["git", "--literal-pathspecs", "-C", repo, *args], input=stdin, capture_output=True,
+                           env={**os.environ, **GIT_ENV})
     except FileNotFoundError:
         raise Failed("git is not installed")
     if p.returncode != 0:
-        raise Failed(f"git log --name-only {span} failed in {repo}: {p.stderr.decode('utf-8', 'replace').strip()}")
-    paths = sorted({path for path in p.stdout.split(b"\0") if path})
+        raise Failed(f"git {args[0]} failed in {repo}: {p.stderr.decode('utf-8', 'replace').strip()}")
+    return p.stdout
+
+
+def changed_paths(repo, old, new):
+    """The paths that differ between two commits, from the top of the checkout, or [] when one
+    of them cannot be sent a line at a time (it holds a newline, or ends in a carriage return)."""
+    paths = sorted({path for path in git_bytes(repo, "diff-tree", "-r", "--name-only", "-z", old, new, "--").split(b"\0") if path})
     return [] if any(b"\n" in path or path.endswith(b"\r") for path in paths) else paths
 
 
-def unlanded(repo, base, ref):
-    """(commits of ref whose change base lacks, whether whitespace was compared).
+def mainline(repo, span, paths):
+    """[(commit, its tree)] for the commits on span's first-parent line that change one of
+    paths (any path when there are none), oldest first. Between two of them the base holds
+    the same content at those paths, so they are the only states of it worth trying. Past
+    PATHS_ASKED paths their top folders are asked about: more commits are listed, and none
+    that the paths would have listed is left out."""
+    if len(paths) > PATHS_ASKED:
+        paths = sorted({path.split(b"/", 1)[0] for path in paths})
+    asked = b"\n".join([os.fsencode(span), b"--", *paths, b""])
+    out = git_bytes(repo, "rev-list", "--first-parent", "--reverse", "--format=%T", "--stdin", stdin=asked)
+    words = out.decode("ascii", "replace").split()   # commit <id> <tree>, over and over
+    return [(words[at + 1], words[at + 2]) for at in range(0, len(words) - 2, 3) if words[at] == "commit"]
 
-    `git cherry` would do, but it ignores whitespace, and a change of indentation is a change.
-    A commit that gets no patch id (one with a message and no change) is not known to have
-    landed, so it is counted.
+
+def holder(repo, base, ref, ahead, scan):
+    """(the commit of base that holds all of ref's work, "") or (None, why none was found),
+    for a ref with `ahead` commits that base lacks, trying at most `scan` commits after the
+    newest.
+
+    A commit holds the work when merging ref into it is clean and changes nothing: a question
+    about content, which a rebase and a squash both answer yes to. Patches were compared
+    before (`git cherry`, then `git patch-id --verbatim` over `git log -p`). A patch id leaves
+    out where in a file a change sits, stops reading a line at a NUL byte, and moves with the
+    user's diff settings, and each of the three called work that was nowhere else landed.
     """
-    commits = git(repo, "rev-list", "--no-merges", f"{base}..{ref}", "--").split()
-    if not commits:
-        return [], True
-    # Git prints paths from the top of the checkout and reads them from where it runs, so the
-    # two must be the same folder. A bare repository has no checkout, and is its own top.
+    code, out, _ = git_try(repo, "merge-base", base, ref)
+    if code != 0 or not out.strip():
+        return None, f"{ahead} commit(s) on a history that {base} does not share"
+    fork = out.split()[0]
+    empty = empty_commits(repo, f"{base}..{ref}")
+    if empty:
+        return None, f"{empty} commit(s) with a message and no change, which no merge can show to be on {base}"
+    at = {rev: git(repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").strip() for rev in (base, ref)}
+    tree = {rev: git(repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{tree}}").strip() for rev in (base, ref, fork)}
+    if tree[fork] == tree[ref]:
+        return None, f"{ahead} commit(s) that add up to no change, which no merge can show to be on {base}"
+    # Git reads a path from the folder it runs in and prints it from the top of the checkout,
+    # so the two must be the same folder. A bare repository has no checkout, and is its own top.
     code, out, _ = git_try(repo, "rev-parse", "--show-toplevel")
     top = out.strip() if code == 0 and out.strip() else repo
-    mine = patch_ids(top, f"{base}..{ref}")
-    # Of base's side, only the commits that touch what the branch touched are read: a landed
-    # patch touches the same paths, and reading every patch of a base far ahead takes minutes.
-    theirs = patch_ids(top, f"{ref}..{base}", touched(top, f"{base}..{ref}")) if mine else {}
-    if mine is None or theirs is None:
-        return [l[2:] for l in git(repo, "cherry", base, ref).splitlines() if l.startswith("+")], False
-    landed = set(theirs.values())
-    return [commit for commit in commits if mine.get(commit) not in landed], True
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            made, env = apart(repo, folder)
+        except Failed as e:
+            return None, f"{ahead} commit(s) that could not be compared with {base} ({e})"
+        same, failed = merge_changes_nothing(made, env, at[base], tree[base], at[ref])
+        if same:
+            return at[base], ""
+        if failed:
+            return None, f"{ahead} commit(s) that could not be compared with {base} ({failed})"
+        tried = mainline(top, f"{fork}..{base}", changed_paths(top, fork, ref))
+        for commit, its_tree in tried[:scan]:
+            if merge_changes_nothing(made, env, commit, its_tree, at[ref])[0]:
+                return commit, ""
+    if len(tried) > scan:
+        return None, (f"{ahead} commit(s) of work not found on {base}, where {len(tried)} commits change the same files"
+                      f" and only the first {scan} and the newest were tried (--scan N tries more)")
+    return None, f"{ahead} commit(s) of work that no commit on {base} holds"
 
 
 def cmd_branches(args):
+    args, scan = list(args), MERGE_SCAN
+    if "--scan" in args:
+        at = args.index("--scan")
+        if at + 1 == len(args) or not re.fullmatch(r"[0-9]+", args[at + 1]):
+            raise Failed("--scan takes a number of commits")
+        scan = int(args[at + 1])
+        del args[at:at + 2]
     if len(args) < 3:
         raise Failed("branches needs REPO BASE BRANCH...")
     repo, base, names = args[0], args[1], args[2:]
@@ -376,26 +469,27 @@ def cmd_branches(args):
                 if changed:
                     reasons.append(f"{len(changed)} uncommitted path(s) in {path}")
                 for sub in nested_repositories(path):
-                    held = unpushed_in(sub, set())
-                    if held:
-                        reasons.append(f"{len(held)} item(s) only on this disk in the nested repository {sub}")
-        # Patches are compared, so commits that landed by a rebase count as landed.
-        # Merge commits have no patch to compare, and a merge can hold changes of its own.
-        left, exact = unlanded(repo, base, ref)
+                    only_here = unpushed_in(sub, set())
+                    if only_here:
+                        reasons.append(f"{len(only_here)} item(s) only on this disk in the nested repository {sub}")
+        ahead = int(git(repo, "rev-list", "--count", "--no-merges", f"{base}..{ref}", "--").strip())
         merges = int(git(repo, "rev-list", "--count", "--merges", f"{base}..{ref}", "--").strip())
         on_remote = bool(git(repo, "branch", "-r", "--contains", ref).strip())
-        if not on_remote and left:
-            reasons.append(f"{len(left)} commit(s) not on {base} by patch, and its head is on no remote")
+        # Asked only of a head that is on no remote: there, the base is the one other place
+        # its work can be. A merge commit is not asked about: it can hold changes of its own.
+        holds, why = holder(repo, base, ref, ahead, scan) if ahead and not on_remote else (None, "")
+        if why:
+            reasons.append(f"{why}, and its head is on no remote")
         if not on_remote and merges:
             reasons.append(f"{merges} merge commit(s) that {base} lacks, which may hold changes of their own, and its head is on no remote")
         if reasons:
             print(f"keep\t{name}\t{'; '.join(reasons)}")
         else:
             removable += 1
-            how = "head is on a remote" if on_remote and (left or merges) else f"all commits on {base}"
+            how = ("head is on a remote" if on_remote and (ahead or merges)
+                   else f"all its work is on {base}, in {holds[:12]}" if holds else f"all commits on {base}")
             at = f"; checked out, clean, in {where[name][0]}" if name in where else ""
             extra = f"; {ignored} ignored path(s) there would go with it" if ignored else ""
-            extra += "" if exact else "; whitespace was not compared, since this git has no `patch-id --verbatim`"
             print(f"removable\t{name}\t{how}{at}{extra}")
     print(f"VERDICT: {removable} removable, {len(names) - removable} to keep")
     return 0
@@ -404,7 +498,9 @@ def cmd_branches(args):
 def unticked_boxes(body):
     """The text of each unticked box outside fenced code and HTML comments."""
     found, fence, comment = [], None, False
-    for line in body.splitlines():
+    # A line ends at a newline and nowhere else, as tick-test-plan.py reads it:
+    # str.splitlines() would also break one at a form feed, and make a box of what follows.
+    for line in (raw[:-1] if raw.endswith("\r") else raw for raw in body.split("\n")):
         if comment:
             comment = "-->" not in line
             continue
@@ -578,15 +674,28 @@ def under(path, roots):
 
 
 def names(command, spelling):
-    """Whether a command line names the folder at spelling. The path must end there (/tmp/work
-    is not named by /tmp/work2) and must not be the tail of a longer path (/srv/tmp/work).
-    Anything else may come before it: an option it is glued to (-C/tmp/work), or a URL's
-    scheme (file:///tmp/work). A relative path that ends the same (x/tmp/work) is taken for
-    it: a process listed that does not belong costs a look, and one missed is never stopped.
+    """Whether a command line names the folder at spelling, an absolute path with no `..` in it.
+
+    The path must end there: /tmp/work is not named by /tmp/work2. What it is glued to is read
+    back as far as a path can reach (letters, digits, `.`, `_`, `-`, and `/`), and decides:
+      - nothing, or something that is not a path: named (--dir=/tmp/work, "/tmp/work");
+      - a path from the root: named when the whole comes to the same folder (//tmp/work,
+        /x/../tmp/work), and not when it is a longer path (/srv/tmp/work);
+      - a URL's `//host`: named, since the host is no part of the path (file:///tmp/work,
+        file://localhost/tmp/work, vscode://file/tmp/work), and not under a longer path
+        (https://host/srv/tmp/work);
+      - anything else is taken for it: an option (-C/tmp/work), a relative path that ends the
+        same (x/tmp/work), and a longer path that holds a character no path is read through,
+        such as a space or an @ (/srv/my dir/tmp/work is read as dir/tmp/work).
+    A `..` is taken at its word, as if no folder before it were a symlink. A process listed
+    that does not belong costs a look, and one missed is never stopped.
     """
     for m in re.finditer(re.escape(spelling) + r"(?![\w.-])", command):
         before = command[:m.start()]
-        if before.endswith("://") or not PATH_TAIL.search(before):
+        glued = PATH_BEFORE.search(before).group()
+        if glued.startswith("//") and before[:len(before) - len(glued)].endswith(":"):
+            glued = glued[2:].partition("/")[1] + glued[2:].partition("/")[2]
+        if not glued.startswith("/") or os.path.normpath("/" + (glued + spelling).lstrip("/")) == spelling:
             return True
     return False
 
@@ -611,6 +720,9 @@ def cmd_processes(args):
         # (/tmp on macOS), so both spellings are looked for.
         spellings.update({os.path.abspath(d), os.path.realpath(d)})
     table = process_table()
+    if ancestor is not None and not running(table.get(ancestor)):
+        # What it started has been handed to another parent, and no longer descends from it.
+        raise Failed(f"--descendants-of {ancestor}: no such process is running, so what it started cannot be found through it")
     mine = own_line(table)
     candidates = [p for p, row in table.items() if p not in mine and row[0] != os.getpid() and running(row)]
     dirs = working_dirs(candidates) if roots and candidates else {}

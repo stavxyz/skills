@@ -4,8 +4,9 @@
 Usage: tests/wrap-up/mutate-close-check.py [--fuzz] [--jobs N] [--timeout SECONDS] [--only TEXT]...
 
 Each mutation below breaks one behaviour of skills/wrap-up/close-check.py. The
-script, the test, and SKILL.md, which the test reads, are copied to
-a scratch folder, the one change is made there, and the test is run. A test
+script, the test, and the two files the test reads or runs (SKILL.md and
+probe-processes-names.py) are copied to a scratch folder, the one change is
+made there, and the test is run. A test
 that still passes has MISSED that mutation: the behaviour is untested. A
 test that does not finish is HUNG, which proves nothing. A test that a
 signal stopped is KILLED, which proves nothing either: something outside
@@ -356,7 +357,7 @@ MUTATIONS = [
     ("processes: the delete character in a folder's name is spelled as itself, where lsof prints a backslash, an x, and two digits", 'return chr(byte) if byte < 0x7f else', 'return chr(byte) if byte < 0x80 else'),
     ('processes: a folder is looked for only under the name it was given, and not under the one the filesystem holds (seen on macOS only)', '        stored = as_stored(real)\n', '        stored = real\n'),
     ("processes: lsof is asked in the caller's locale, where what it prints for a letter with an accent is not what the folders are spelled with (seen only where lsof is asked)", '[os.getpid(), *pids]))], env={**os.environ, "LC_ALL": "C"})', '[os.getpid(), *pids]))], env=dict(os.environ))'),
-    ('processes: what lsof printed is compared only as lsof 4.91 prints a name, and under an lsof that prints another way no folder with an accent in its name is found (seen only where lsof is asked)', '    if under(printed if "^\\\\" in printed else cwd, roots):\n        return True\n', ''),
+    ('processes: what lsof printed is compared only as lsof 4.91 prints a name, and under an lsof that prints another way no folder with an accent in its name is found', '    if under(printed if "^\\\\" in printed else cwd, roots):\n        return True\n', ''),
     ("processes: a tab or a line break in a folder's name is spelled as a caret and a letter, where lsof prints a backslash and a letter", '        if byte in LSOF_FORMS:\n            return LSOF_FORMS[byte]\n', '        if byte == 0x5c:\n            return LSOF_FORMS[byte]\n'),
     ("processes: a backslash in a folder's name is spelled once, where lsof doubles it", 'for letter, byte in LSOF_LETTERS.items()}', 'for letter, byte in LSOF_LETTERS.items() if byte != b"\\\\"}'),
     ("processes: the byte 0xff in a folder's name is spelled as a caret and a question mark, where lsof prints a backslash, an x, and two digits", '        return chr(byte) if byte < 0x7f else f"\\\\x{byte:02x}"\n', '        if byte == 0xff:\n            return "^?"\n        return chr(byte) if byte < 0x7f else f"\\\\x{byte:02x}"\n'),
@@ -385,12 +386,15 @@ MUTATIONS = [
     ('ledger: a control character in a line is printed as it is', 'print(f"{plain(path)}:{number}\\t{printable(line.strip())}")', 'print(f"{plain(path)}:{number}\\t{line.strip()}")'),
     ("boxes: a control character in a box's text is printed as it is", '\\t{printable(text)}")', '\\t{text}")'),
     ("ledger and boxes: a tab in a line or in a box's text is printed as `?`", 'return "\\t".join(plain(part) for part in text.split("\\t"))', 'return plain(text)'),
-    ("ledger: a byte-order mark is read as part of a file's first line, and hides a box that starts it", 'encoding="utf-8-sig", errors="replace"', 'encoding="utf-8", errors="replace"'),
-    ('ledger: a file that holds NUL bytes is read, and one saved as UTF-16 passes as a file with nothing open', '        if any("\\x00" in line for line in lines):\n            raise Failed(f"cannot read {path} as text: it holds a NUL byte, as a file saved as UTF-16 does")\n', ''),
+    ('ledger: a byte-order mark at the start of a line is read as part of the line, and hides a box that starts it', 'whole.split("\\r"):\n                line = line.lstrip(BOM)\n', 'whole.split("\\r"):\n'),
+    ('ledger: a file that holds NUL bytes is read, and one saved as UTF-16 passes as a file with nothing open', '        if any("\\x00" in line for line in lines):\n            raise Failed(f"cannot read {path} as text: it holds a NUL byte, and may be saved as UTF-16")\n', ''),
     ('branches: a git that fails at a merge and says nothing leaves the reason empty', 'err.split("\\n")[0] or f"git merge-tree exited {code}"', 'err.split("\\n")[0]'),
     ('processes: an lsof that fails and says nothing leaves the error without a reason (seen only where lsof is asked)', '.split("\\n")[0] or "it printed nothing"', '.split("\\n")[0]'),
     ('marked and branches: a signal that waited while the temporary folder was made leaves the folder for Python to remove as it ends, with a warning where warnings are shown', '                if hasattr(self, "name"):\n                    self.cleanup()\n', ''),
     ("marked and branches: a signal that waited while a temporary folder could not be made ends in an error of Python's", '                if hasattr(self, "name"):\n                    self.cleanup()\n', '                self.cleanup()\n'),
+    ('boxes: a byte-order mark at the start of a line is read as part of the line, and hides a box that starts it', 'body):\n        line = line.lstrip(BOM)\n', 'body):\n'),
+    ('every command: the first git command, which asks git for the names of its own variables, is asked in the language the caller reads', ',\n                                  "LANGUAGE": GIT_ENV["LANGUAGE"]})', '})'),
+    ('processes: a control character in a command line is printed as it is', '\\t{printable(command[:200])}', '\\t{command[:200]}'),
 ]
 
 

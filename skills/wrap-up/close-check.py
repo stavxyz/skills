@@ -108,14 +108,18 @@ Usage:
       indented or not, also four or more spaces in, where Markdown may read
       an indented code block and show the lines after it. A comment that
       opens after a list marker (`- <!--`) is not taken for one, and a box
-      inside it is listed.
+      inside it is listed. A byte-order mark at the start of a line is
+      passed over.
       Exit 0 when there are none, 1 when some are owed.
   close-check.py ledger FILE...
       Unticked boxes, and lines marked carried, parked, open, later,
       deferred, todo, tbd, blocked, pending, waiting, or unverified, with
       file and line, for reading. Ticked boxes are skipped. A file is read
-      as UTF-8, and one that holds a NUL byte, as a file saved as UTF-16
-      does, is refused. Exit 0.
+      as UTF-8, and a byte-order mark at the start of a line is passed
+      over. A file that holds a NUL byte is refused: one saved as UTF-16
+      holds a NUL byte in each ASCII character, and would read as a file
+      with nothing open. Exit 0, or 3 when a file is refused or cannot be
+      read.
   close-check.py secrets DIR...
       Files under each DIR that are named like a secret (.env, *.key,
       id_rsa, credentials) or hold a private-key header or a common token
@@ -159,7 +163,8 @@ Usage:
       an accented letter composed another way, is also looked for under the
       name the filesystem holds, where the system can say it (macOS);
       elsewhere, and for a DIR that may be neither entered nor listed,
-      give DIR as it is stored. A PID that is not running is
+      give DIR as it is stored, which on macOS is also not a path through
+      /System/Volumes/Data. A PID that is not running is
       refused: what it started no longer descends from it. This process, its
       ancestors, and its own children are never listed. Run it bare: the
       other commands of a pipeline it is part of descend from the same PID
@@ -171,7 +176,8 @@ Usage:
       Exit 0 when it has gone, 1 when it was refused or is still running.
 
 Every subcommand ends its stdout with one `VERDICT:` line. Exit 3 is a usage
-error or a command (git, gh, ps, lsof) that could not be run. Nothing here
+error, a command (git, gh, ps, lsof) that could not be run, or a file that
+`ledger` could not read as text. Nothing here
 deletes, pushes, fetches, or edits; `stop` sends SIGTERM to the one process
 named. Git itself may still write in three cases. A merge that `branches` asks
 for may set the modification time of an object the repository already holds
@@ -190,14 +196,14 @@ with no `VERDICT:` line, at 128 plus the signal's number, and a further one
 of the three does nothing while it ends. `kill -9` leaves the folder under
 the system temp folder. In a path or a name that is printed, a `?` stands
 for a tab, a line break, or another control character, or for a byte that is
-not text. In a line of a file that `ledger` prints, and in a box's text
-that `boxes` prints, a `?` stands for a control character other than a tab.
-An error message is put on one line first: a run of spaces, tabs, and line
-breaks in it is one space, in a path as anywhere else. A worktree whose path
-holds a line break is read by a git whose `worktree list` takes -z; an older
-git cuts the path at the break. Git is asked for its own words in English,
-whatever language the caller reads: its advice is told from its complaint
-by the word `hint:`.
+not text. In a line of a file that `ledger` prints, in a box's text that
+`boxes` prints, and in a command line that `processes` prints, a `?` stands
+for a control character other than a tab. An error message is put on one
+line first: a run of spaces, tabs, and line breaks in it is one space, in a
+path as anywhere else. A worktree whose path holds a line break is read by a
+git whose `worktree list` takes -z; an older git cuts the path at the break.
+Git is asked for its own words in English, whatever language the caller
+reads: its advice is told from its complaint by the word `hint:`.
 `unpushed` and `branches` read the remote refs as they are, so run
 `git fetch --prune` on every remote first: without --prune, a branch deleted
 on the remote still reads as pushed. `processes` and `stop` need a ps that
@@ -220,6 +226,10 @@ MARKER = r"(?:[-*+]|\d{1,9}[.)])"   # the list markers tick-test-plan.py counts 
 MARKS = re.compile(r"\b(carried|parked|open|later|deferred|todo|tbd|blocked|pending|waiting|unverified)\b", re.IGNORECASE)
 UNTICKED = re.compile(rf"^[ \t]*{MARKER} \[ \] (.*)$")
 TICKED = re.compile(rf"^[ \t]*{MARKER} \[[xX]\] ")
+# A byte-order mark is no part of a line. One at the start of a line, as at the start of a
+# file or where two files were joined, would hide the box that starts the line. (Whether
+# GitHub keeps one in a description was not looked up: a box listed for nothing costs a look.)
+BOM = "\ufeff"
 # A backtick fence's opening line holds no further backtick: "```a``` text" is a code span.
 FENCE_OPEN = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})")
 FENCE_CLOSE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
@@ -277,7 +287,13 @@ class Scratch(tempfile.TemporaryDirectory):
     between the making of the folder and Python's note of it would end the script with the
     folder left behind. One that waited is handled once Python has the note, and the
     folder is removed there. `stopped` raises inside a removal, which leaves the rest of
-    the folder, so the rest is removed here. A further signal does nothing by then."""
+    the folder, so the rest is removed here. A further signal does nothing by then.
+
+    Two moments are left to Python, which removes the folder as it ends and, where its
+    warnings are shown, prints a ResourceWarning: a signal handled after the folder is made
+    and before the block that uses it is entered, and one handled as the removal starts,
+    before Python has dropped its note of the folder (Python 3.9.6 and 3.14.6, as run on
+    2026-12-29)."""
 
     def __init__(self):
         held = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
@@ -312,9 +328,10 @@ def plain(text):
 
 
 def printable(text):
-    """A line of a file, or a box's text, for printing: as `plain`, with its tabs as they
-    are. A terminal obeys an escape sequence in what is printed, and one in a line could
-    wipe out the file's name and the line's number before it."""
+    """A line of a file, a box's text, or a command line, for printing: as `plain`, with
+    its tabs as they are. A terminal obeys an escape sequence in what is printed, and one
+    in a line could wipe out what comes before it on that line: a file's name and a line's
+    number, or a pid and its start time."""
     return "\t".join(plain(part) for part in text.split("\t"))
 
 
@@ -362,7 +379,8 @@ def git_env():
     environment, as a container does, would otherwise be refused the repository."""
     if not ELSEWHERE:
         code, out, err = run(["git", "rev-parse", "--local-env-vars"],
-                             env={name: value for name, value in os.environ.items() if not name.startswith("GIT_")})
+                             env={**{name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
+                                  "LANGUAGE": GIT_ENV["LANGUAGE"]})
         if code != 0 or not out.split():
             raise Failed(f"git rev-parse --local-env-vars failed: {err}")
         ELSEWHERE.extend(name for name in out.split() if name not in SETTINGS)
@@ -997,6 +1015,7 @@ def unticked_boxes(body):
     # line at a line feed only.) str.splitlines() would also break a line at a form feed,
     # and make a box of what follows.
     for line in re.split(r"\r\n|\r|\n", body):
+        line = line.lstrip(BOM)
         if comment:
             comment = "-->" not in line
             continue
@@ -1048,21 +1067,22 @@ def cmd_ledger(files):
             # Lines are numbered as `grep -n` numbers them: str.splitlines() would also start
             # a new one at a form feed and at a few other characters, and without newline="\n"
             # Python hands on a carriage return that stands alone as a line feed.
-            # utf-8-sig: a byte-order mark is no part of a file's first line, and would hide
-            # a box that starts it.
-            with open(path, encoding="utf-8-sig", errors="replace", newline="\n") as f:
+            with open(path, encoding="utf-8", errors="replace", newline="\n") as f:
                 lines = f.read().split("\n")
         except OSError as e:
             raise Failed(f"cannot read {path}: {e.strerror}")
-        # A file saved as UTF-16 holds a NUL byte in every character. Read as UTF-8, none of
-        # its lines is a box or a marked line, and it would pass as a file with nothing open.
+        # A file saved as UTF-16 holds a NUL byte in each ASCII character, line breaks
+        # included. Read as UTF-8, none of its lines is a box or a marked line, and it would
+        # pass as a file with nothing open. (One with no ASCII character in it holds no NUL
+        # byte, and no box or marked word either.)
         if any("\x00" in line for line in lines):
-            raise Failed(f"cannot read {path} as text: it holds a NUL byte, as a file saved as UTF-16 does")
+            raise Failed(f"cannot read {path} as text: it holds a NUL byte, and may be saved as UTF-16")
         for number, whole in enumerate(lines, 1):
             # A carriage return starts no new number, and what follows one is still read by
             # itself: a ticked box must not hide an open item that comes after it on the same
             # line, and no carriage return is printed for a terminal to obey.
             for line in whole.split("\r"):
+                line = line.lstrip(BOM)
                 if (MARKS.search(line) or UNTICKED.match(line)) and not TICKED.match(line):
                     found += 1
                     print(f"{plain(path)}:{number}\t{printable(line.strip())}")
@@ -1372,7 +1392,7 @@ def cmd_processes(args):
             up = table[up][0]
         if why:
             orphan = " orphan" if ppid == 1 else ""
-            rows.append(f"{pid}\t{start}\t{rss // 1024}MB\tppid {ppid}{orphan}\t{'+'.join(why)}\t{plain(cwd) or '?'}\t{command[:200]}")
+            rows.append(f"{pid}\t{start}\t{rss // 1024}MB\tppid {ppid}{orphan}\t{'+'.join(why)}\t{plain(cwd) or '?'}\t{printable(command[:200])}")
     for row in rows:
         print(row)
     print(f"VERDICT: {'clean' if not rows else f'{len(rows)} process(es) running'}")

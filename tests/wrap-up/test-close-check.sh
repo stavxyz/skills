@@ -1008,6 +1008,13 @@ mkdir "$S/de-git"; printf '%s\n' '#!/bin/sh' '[ "${LANGUAGE:-}" = en ] || echo "
 o="$(LANGUAGE=de PATH="$S/de-git:$PATH" python3 "$C" branches "$gone" origin/main lost 2>&1)"
 has "a caller who reads German: git is asked for English, and its complaint is the reason" "$o" "^keep	lost	1 commit\(s\) that could not be compared with origin/main \([^)]*$blob"
 hasnt "a caller who reads German: no advice in German is printed" "$o" "Hinweis"
+# Every git command is asked for English, the first one too, which asks git for the names of its own variables. The stand-in notes
+# the language each call was given.
+mkdir "$S/lang-git"; printf '%s\n' '#!/bin/sh' "echo \"\${LANGUAGE:-none}\" >> \"$S/lang-git/asked\"" "exec \"$real_git\" \"\$@\"" > "$S/lang-git/git"; chmod +x "$S/lang-git/git"
+LANGUAGE=de PATH="$S/lang-git:$PATH" python3 "$C" unpushed "$gone" >/dev/null 2>&1
+LANGUAGE=de PATH="$S/lang-git:$PATH" python3 "$C" branches "$gone" origin/main lost >/dev/null 2>&1
+LANGUAGE=de PATH="$S/lang-git:$PATH" python3 "$C" marked "$gone" >/dev/null 2>&1
+is "a caller who reads German: every git command of unpushed, branches, and marked is asked for English" "$(sort -u "$S/lang-git/asked" | tr '\n' ' ')" "en "
 # A git that fails at the merge and says nothing: the reason is its exit code.
 mkdir "$S/mute-git"; printf '%s\n' '#!/bin/sh' 'for a in "$@"; do [ "$a" = merge-tree ] && exit 2; done' "exec \"$real_git\" \"\$@\"" > "$S/mute-git/git"; chmod +x "$S/mute-git/git"
 has "a git that fails at a merge and says nothing: keep, with its exit code for a reason" "$(PATH="$S/mute-git:$PATH" python3 "$C" branches "$gone" origin/main lost)" "^keep	lost	1 commit\(s\) that could not be compared with origin/main \(git merge-tree exited 2\)"
@@ -1091,6 +1098,10 @@ J
 {"state":"OPEN","body":"- [ ] ship \u001b[2K\u001b[1Git\tby hand \u009b\u0008 done\n"}
 J
   ;;
+  16) cat <<'J'
+{"state":"OPEN","body":"\ufeff- [ ] at the start of the description\n- [x] done\n\ufeff\ufeff- [ ] where a second text was joined on\n"}
+J
+  ;;
   *) echo "no such pull request" >&2; exit 1 ;;
 esac
 GH
@@ -1122,6 +1133,8 @@ o="$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 14)"
 is "boxes, a description whose lines end in a carriage return alone: the open boxes after a ticked one are listed, the one inside a fence is not, and no carriage return is printed" "$? $(tr '\n\r' '|!' <<<"$o")" "1 unticked	#14 (open)	shipped, after a carriage return that stands alone|unticked	#14 (open)	and after the fence|VERDICT: 2 unticked box(es)|"
 # A box's text is printed with a ? for a control character, because a terminal obeys an escape sequence, and with its tabs.
 is "boxes: a control character in a box's text is printed as ?, and a tab as it is" "$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 15 | head -n 1)" "unticked	#15 (open)	ship ?[2K?[1Git	by hand ?? done"
+# A byte-order mark at the start of a line is no part of the line, and hides no box.
+is "boxes: a box on a line that starts with a byte-order mark is listed" "$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 16 | tr '\n' '|')" "unticked	#16 (open)	at the start of the description|unticked	#16 (open)	where a second text was joined on|VERDICT: 2 unticked box(es)|"
 PATH="$S/bin:$PATH" python3 "$C" boxes o/r 99 >/dev/null 2>&1; is "a pull request gh cannot read: exit" "$?" 3
 o="$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 10 2>/dev/null)"; is "an answer from gh that is not JSON: exit" "$?" 3; has "an answer from gh that is not JSON: a verdict line" "$o" "^VERDICT: error"
 
@@ -1157,12 +1170,13 @@ is "ledger: an unticked box after a carriage return, on a line that starts with 
 # wipe out the file's name and the line's number before it.
 printf -- '- [ ] esc \033[2K\033[1Ghidden\tkept \302\233\010 end\n' > "$S/controls.md"
 is "ledger: a control character in a line is printed as ?, and a tab as it is" "$(python3 "$C" ledger "$S/controls.md" | head -n 1)" "$S/controls.md:1	- [ ] esc ?[2K?[1Ghidden	kept ?? end"
-# A byte-order mark is no part of a file's first line.
-printf '\357\273\277- [ ] first box\r\n- [x] second box\r\n' > "$S/bom.md"
-is "ledger: a file that starts with a byte-order mark: the box on its first line is listed" "$(python3 "$C" ledger "$S/bom.md" | tr '\n' '|')" "$S/bom.md:1	- [ ] first box|VERDICT: 1 line(s) to read|"
-# A file saved as UTF-16 holds a NUL byte in every character. Read as UTF-8, none of its lines is a box or a marked line: it is refused.
+# A byte-order mark at the start of a line is no part of the line: at the start of a file, twice over, and where a second file was
+# joined on. A ticked box behind one stays skipped, also when it holds a marked word.
+printf '\357\273\277\357\273\277- [ ] first box\r\n- [x] second box\r\n\357\273\277- [ ] where a second file was joined on\n\357\273\277- [x] ticked, with a TODO in it\n' > "$S/bom.md"
+is "ledger: a box on a line that starts with a byte-order mark is listed, and a ticked one is not" "$(python3 "$C" ledger "$S/bom.md" | tr '\n' '|')" "$S/bom.md:1	- [ ] first box|$S/bom.md:3	- [ ] where a second file was joined on|VERDICT: 2 line(s) to read|"
+# A file saved as UTF-16 holds a NUL byte in each ASCII character. Read as UTF-8, none of its lines is a box or a marked line: it is refused.
 printf '\377\376-\000 \000[\000 \000]\000 \000x\000\n\000' > "$S/utf16.md"
-o="$(python3 "$C" ledger "$S/ledger.md" "$S/utf16.md" 2>/dev/null)"; is "ledger: a file that holds NUL bytes is refused, by name" "$? $(verdict "$o")" "3 VERDICT: error (cannot read $S/utf16.md as text: it holds a NUL byte, as a file saved as UTF-16 does)"
+o="$(python3 "$C" ledger "$S/ledger.md" "$S/utf16.md" 2>/dev/null)"; is "ledger: a file that holds NUL bytes is refused, by name" "$? $(verdict "$o")" "3 VERDICT: error (cannot read $S/utf16.md as text: it holds a NUL byte, and may be saved as UTF-16)"
 
 # --- secrets (the token-shaped values are built here, so that this file holds none)
 mkdir -p "$S/sec/project"; token="gh""p_$(printf 'a%.0s' $(seq 1 36))"
@@ -1333,6 +1347,10 @@ mkdir "$S/raw-lsof2" "$S/raw^\\q"; (cd "$S/raw^\\q" && exec sleep 366) & in_raw2
 printf '%s\n' '#!/bin/sh' "printf 'p%s\\nn/\\np%s\\nn%s\\n' \"\$PPID\" '$in_raw2' '$S/raw^\\q'" > "$S/raw-lsof2/lsof"; chmod +x "$S/raw-lsof2/lsof"
 o="$(PATH="$S/raw-lsof2:$PATH" python3 "$C" processes "$S/raw^\\q")"; is "processes, with an lsof that prints a name as it is: the process in a folder with a caret before a backslash in its name is found by its working directory" "$? $(grep "^$in_raw2	" <<<"$o" | cut -f5,6)" "1 cwd	$S/raw^\\q"
 kill "$in_raw2" 2>/dev/null; wait "$in_raw2" 2>/dev/null; forget "$in_raw2"
+# The probe's --list makes nothing, also when a folder is named, and an option it does not know is a usage error.
+is "the probe's --list prints its fifty names and makes nothing, also when a folder is named" "$(python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --list "$S/probe-never" | wc -l | tr -d ' ') $([[ -e "$S/probe-never" ]] && echo made || echo none)" "50 none"
+python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --list --bogus "$S/probe-never" >/dev/null 2>&1
+is "the probe: an option it does not know is a usage error, with --list too" "$? $([[ -e "$S/probe-never" ]] && echo made || echo none)" "3 none"
 # probe-processes-names.py asks the same of fifty names, under two Pythons and in two locales, and is run by hand. Its first three
 # names are asked here, so that it stays able to run: U+001C, U+001C and a t, and a caret and a tab. The last two are printed alike.
 if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
@@ -1341,6 +1359,43 @@ if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
   is "the probe of odd folder names, on its first three: nothing is missed or unexpected, the pair lsof prints alike is counted as stated, / finds all six processes, and none is left running" "$rc $(tail -n 3 <<<"$o" | cut -f3- | tr '\n' '|') $(wc -l < "$S/probe-names/PIDS" | tr -d ' ') $alive" "0 0 missed, 0 unexpected, 4 listed as the usage text states|asked for /: 0 of 6 missed|VERDICT: clean| 6 0"
   o="$(python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/work" 2>&1)"; rc=$?
   is "the probe refuses a folder that is there, and makes nothing in it" "$rc $o $([[ -e "$S/work/PIDS" ]] && echo written || echo untouched)" "3 VERDICT: error (cannot make $S/work: File exists) untouched"
+  # A signal that arrives while the probe starts a process waits until that process is on the probe's list, so that it is stopped
+  # with the others. The stand-in sends the probe TERM as soon as the second process is started, before the probe has its pid.
+  starting='import os, runpy, signal, subprocess, sys
+sent = getattr(signal, os.environ["SEND"])
+if os.environ.get("IGNORED"):
+    signal.signal(sent, signal.SIG_IGN)
+popen, calls = subprocess.Popen, []
+def start(*args, **kwargs):
+    process = popen(*args, **kwargs)
+    calls.append(process.pid)
+    if len(calls) == 2:
+        with open(os.environ["LAST"], "w") as f:
+            f.write(str(process.pid))
+        os.kill(os.getpid(), sent)
+    return process
+subprocess.Popen = start
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")'
+  SEND=SIGTERM LAST="$S/probe-last" python3 -c "$starting" "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/probe-stop" >/dev/null 2>&1; rc=$?
+  last="$(cat "$S/probe-last")"; alive=0; if kill -0 "$last" 2>/dev/null; then alive=1; kill "$last" 2>/dev/null; fi
+  is "the probe, sent TERM while it starts a process: the exit is 143, and that process is on its list and stopped" "$rc $(grep -c "^$last\$" "$S/probe-stop/PIDS") $alive" "143 1 0"
+  # A signal the caller has ignored stays ignored, as HUP is under nohup: the probe runs to its end.
+  o="$(SEND=SIGHUP IGNORED=1 LAST="$S/probe-last-hup" python3 -c "$starting" "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/probe-nohup" 2>&1)"; rc=$?
+  is "the probe, sent a HUP that its caller has ignored: it runs to its end" "$rc $(tail -n 1 <<<"$o")" "0 VERDICT: clean"
+  # The probe's own answers, by three stand-ins for close-check.py. One lists nothing: every process is MISSED. One lists every
+  # process for every folder, and calls all names alike in an `as_lsof` of its own: the probe goes by what lsof prints, so only the
+  # pair that lsof prints alike is counted as stated. One ends a process the probe started: the probe says so, and counts no miss.
+  printf '%s\n' 'print("VERDICT: clean")' > "$S/lists-none.py"
+  o="$(python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$S/lists-none.py" --quick --only 1 "$S/probe-none" 2>&1)"; rc=$?
+  is "the probe, of a script that lists nothing: every process is missed, for its folder and for /" "$rc $(grep -c '^MISSED' <<<"$o") $(tail -n 3 <<<"$o" | cut -f3- | tr '\n' '|')" "1 4 4 missed, 0 unexpected, 0 listed as the usage text states|asked for /: 2 of 2 missed|VERDICT: 6 wrong|"
+  printf '%s\n' 'import os, sys' 'def as_lsof(path):' '    return "alike"' 'if __name__ == "__main__":' '    with open(os.environ["PROBE_PIDS"]) as f:' '        print("".join(line.strip() + "\tx\n" for line in f) + "VERDICT: some")' '    sys.exit(1)' > "$S/lists-all.py"
+  o="$(PROBE_PIDS="$S/probe-all/PIDS" python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$S/lists-all.py" --quick --only 3 "$S/probe-all" 2>&1)"; rc=$?
+  is "the probe, of a script that lists every process for every folder: only the pair lsof prints alike is counted as stated" "$rc $(grep -c '^UNEXPECTED' <<<"$o") $(tail -n 3 <<<"$o" | cut -f3- | tr '\n' '|')" "1 8 0 missed, 8 unexpected, 4 listed as the usage text states|asked for /: 0 of 6 missed|VERDICT: 8 wrong|"
+  printf '%s\n' 'import os, signal, subprocess, time' 'with open(os.environ["PROBE_PIDS"]) as f:' '    pid = f.read().split()[0]' 'os.kill(int(pid), signal.SIGKILL)' 'for _ in range(100):   # until the system has it as ended' '    if subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()[:1] in ("Z", ""):' '        break' '    time.sleep(0.1)' 'print("VERDICT: clean")' > "$S/ends-one.py"
+  o="$(PROBE_PIDS="$S/probe-ended/PIDS" python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$S/ends-one.py" --quick --only 1 "$S/probe-ended" 2>&1)"; rc=$?
+  alive=0; while read -r p; do kill -0 "$p" 2>/dev/null && alive=$((alive + 1)); done < "$S/probe-ended/PIDS"
+  is "the probe, when a process it started has ended: it says so, counts no miss, and leaves none running" "$rc $(grep -c '^MISSED' <<<"$o") $o $alive" "3 0 VERDICT: error (pid $(head -n 1 "$S/probe-ended/PIDS"), which the probe started, has ended, as each does after fifteen minutes: start the probe again, and with --only or --quick if it cannot finish in that time) 0"
 fi
 # Every byte a name can hold below 0x80, in one folder's name: lsof prints most of them in another form, and the folder is spelled as
 # lsof prints a name before the two are compared, so a byte spelled another way than lsof prints it would leave the process unfound.
@@ -1457,6 +1512,11 @@ fi
 # adds one row to what ps prints, for a pid no system gives out, with a form feed and then what reads as the row of another.
 mkdir "$S/ff-ps"; printf '%s\n' '#!/bin/sh' "\"$(command -v ps)\" \"\$@\" || exit" 'printf "99999998 %s 0 S Mon Dec 28 00:00:00 2026 x\f99999999 %s 0 S Mon Dec 28 00:00:00 2026 y\n" "$ANC" "$ANC"' > "$S/ff-ps/ps"; chmod +x "$S/ff-ps/ps"
 o="$(ANC=$$ PATH="$S/ff-ps:$PATH" python3 "$C" processes --descendants-of $$)"; is "a row of ps whose command holds a form feed is one process, and what follows the form feed is none" "$(grep -c '^9999999[89]	' <<<"$o") $(grep -c '^99999998	' <<<"$o")" "1 1"
+# A ps that prints a control character of a command line as it is (macOS's prints one in another form, as a caret and a letter):
+# it is printed as ?, because a terminal obeys an escape sequence, and one in a command line could wipe out the pid and the start
+# time before it, which `stop` is given. The stand-in adds a row with an escape sequence and a tab in its command.
+mkdir "$S/esc-ps"; printf '%s\n' '#!/bin/sh' "\"$(command -v ps)\" \"\$@\" || exit" 'printf "99999997 %s 0 S Mon Dec 28 00:00:00 2026 x\033[2Ky\tz\n" "$ANC"' > "$S/esc-ps/ps"; chmod +x "$S/esc-ps/ps"
+o="$(ANC=$$ PATH="$S/esc-ps:$PATH" python3 "$C" processes --descendants-of $$)"; is "a row of ps whose command holds an escape sequence: the escape character is printed as ?, and a tab as it is" "$(grep '^99999997	' <<<"$o" | cut -f7-)" "x?[2Ky	z"
 if [[ ! -d /proc/self ]]; then
   mkdir "$S/no-lsof"; ln -s "$(command -v ps)" "$S/no-lsof/ps"
   o="$(PATH="$S/no-lsof" "$PY" "$C" processes "$S/work" 2>/dev/null)"; is "lsof missing, so working directories cannot be read: exit" "$?" 3; has "lsof missing: an error, not clean" "$o" "^VERDICT: error .*lsof"

@@ -8,6 +8,10 @@
 # left under the system temp folder, readable again if it locked one. A
 # SIGKILL runs none of that: mutate-close-check.py, which stops tests that
 # way, stops their processes and unlocks their folders itself.
+#
+# Where there is no /proc, `processes` goes by how lsof prints a name, and
+# cases here compare that with what this machine's lsof prints: run this
+# file after an update of the operating system or of lsof.
 
 set -uo pipefail
 # Under a git hook these would point this test's git commands at the caller's repository.
@@ -1309,6 +1313,21 @@ is "a path is spelled as lsof prints one, each byte in its form; what lsof print
 True True True True False True False True
 False False True True
 True True True'
+# The case above says what `as_lsof` gives, and not that lsof prints the same. For a name the filesystem takes, the cases with a
+# process in such a folder say that. The filesystem here takes no name with the byte 0xff, so for that byte lsof is given a path
+# that is not there: its complaint spells the name as it prints any name.
+if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
+  o="$(PYTHONDONTWRITEBYTECODE=1 python3 - "$C" <<'PYEOF'
+import importlib.util, os, subprocess, sys
+spec = importlib.util.spec_from_file_location("close_check", sys.argv[1]); cc = importlib.util.module_from_spec(spec); spec.loader.exec_module(cc)
+ghost = b"/nowhere/y\xff/ctl\x01/del\x7f/fs\x1cz/back\\slash"
+said = subprocess.run(["lsof", ghost], env={**os.environ, "LC_ALL": "C"}, capture_output=True).stderr.split(b"\n")[0]
+want = cc.as_lsof(os.fsdecode(ghost))
+print(True if want.encode() in said else (want, said))
+PYEOF
+)"
+  is "lsof, given a path that is not there with the byte 0xff, a control character, the delete character, U+001C, and a backslash in it: its complaint spells the path as as_lsof does" "$o" True
+fi
 # A folder given in another case than the filesystem holds it in, or with an accented letter composed another way, where the filesystem
 # takes the one for the other (as macOS's does): lsof prints the name the filesystem holds, and the folder is looked for under it.
 has_getpath="$(python3 -c 'import fcntl; print(int(hasattr(fcntl, "F_GETPATH")))')"   # where Python can ask for the name the filesystem holds

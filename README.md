@@ -216,7 +216,9 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   after a Claude Code update, and with --plugin <installed copy> after a plugin update)
     ├── skill-bodies/      # no skill body may hold a positional token that argument substitution would replace
     ├── reboot-ready/      # automated tests for census.sh
-    └── wrap-up/           # automated tests for close-check.py; mutate-close-check.py, which breaks the script
+    └── wrap-up/           # automated tests for close-check.py (run them after an update of the operating system
+                           #   too: they compare how the script spells a folder's name with what this machine's
+                           #   lsof prints); mutate-close-check.py, which breaks the script
                            #   one behaviour at a time and checks that the tests notice (one run of the tests
                            #   for each mutation, so start it in the background; run both after any change to
                            #   the script or its tests; a test that a signal stopped is KILLED, which is no

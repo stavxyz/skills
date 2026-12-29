@@ -35,8 +35,9 @@ Usage:
       `core.fileMode` is false. Two git commands are run for each marked
       path. The temporary folder borrows the repository's objects, which
       makes a chain of borrowed object stores (`objects/info/alternates`)
-      one longer: in a repository at the end of a chain of six, every path
-      reads `could not tell`.
+      one longer. At the end of a chain of six, git no longer reads the
+      farthest store, and a path whose check needs an object that only that
+      store holds reads `could not tell`.
       Exit 0 when every marked path is the same, or there is none, and 1
       when one was edited or could not be told.
   close-check.py branches [--scan N] REPO BASE BRANCH...
@@ -92,9 +93,10 @@ Usage:
       `merge` attribute can answer a merge with one side's lines, and the
       trees a merge builds would otherwise be written here. That makes a
       chain of borrowed object stores (`objects/info/alternates`) one
-      longer: in a repository at the end of a chain of six, a branch whose
-      head is on no remote is kept as one that could not be compared.
-      History is read
+      longer. At the end of a chain of six, git no longer reads the
+      farthest store, and a branch on no remote whose comparison needs an
+      object that only that store holds is kept as one that could not be
+      compared. History is read
       as it is stored, without this checkout's replace refs or grafts file.
       BASE must itself be on a remote (origin/main, not main). It removes
       nothing, and its merges add no object to the repository. Git may set
@@ -294,7 +296,9 @@ def one_line(out):
 def complaint_of(stderr):
     """What a command complained of, without git's lines of advice. Git prints eight of them,
     before its complaint, whenever it reads the file GIT_GRAFT_FILE names."""
-    return "\n".join(line for line in stderr.splitlines() if not line.startswith("hint:")).strip()
+    # Cut at a line feed, and trimmed of spaces and line ends only: str.splitlines() and
+    # str.strip() also take a character that a path in the complaint may hold, as U+2028.
+    return "\n".join(line for line in stderr.split("\n") if not line.startswith("hint:")).strip(" \t\r\n")
 
 
 def run(cmd, env=None, stdin=None):
@@ -675,7 +679,7 @@ def merge_changes_nothing(made, env, start, commit, tree, ref):
         return False, ""
     # A merge git could not make: this git's merge-tree has no --write-tree or no
     # --merge-base, or an object is missing. Exit 1 is used for some of these too.
-    return False, (err.splitlines() or [f"git merge-tree exited {code}"])[0]
+    return False, err.split("\n")[0] or f"git merge-tree exited {code}"
 
 
 def held(made, env, starts, commit, tree, ref, soon=0):
@@ -895,7 +899,9 @@ def cmd_branches(args):
                 # and the branch was not kept for the rebase or the bisect it is in.
                 with open(marker, "rb") as f:
                     head = one_line(os.fsdecode(f.read()))
-                midway[head[len("refs/heads/"):] if head.startswith("refs/heads/") else head] = (what, path)
+                # A rebase notes the full ref and a bisect the short name, so only a rebase's
+                # is cut: a branch may itself be named refs/heads/x.
+                midway[head[len("refs/heads/"):] if what == "rebase" and head.startswith("refs/heads/") else head] = (what, path)
     removable = 0
     for name in names:
         ref = f"refs/heads/{name}"   # the full ref: a tag of the same name would win a bare one
@@ -1103,12 +1109,13 @@ def running(row):
 # its like, `^A` for another control character, and `\xab` for a byte (lsof(8), under
 # OUTPUT). In the C locale every byte outside ASCII is such a byte. A backslash of the name's
 # own comes doubled (lsof 4.91, as run on 2026-12-28; the manual does not say), so what
-# follows a backslash can be read back. No path holds the byte 0x00, so a backslash, an x,
-# and two zeros are left as those four characters. A caret of the name's own comes as it
-# is, so `^A` is two characters of the name or one, and nothing in what lsof printed says
-# which: `is_under` therefore also compares what lsof printed with a folder's name as lsof
-# prints one.
-LSOF_BACKSLASH = re.compile(rb"\\(?:([\\bfnrt])|x(?!00)([0-9a-fA-F]{2}))")
+# follows a backslash can be read back. lsof prints two hexadecimal digits only for the
+# delete character and for a byte that is not ASCII, so a backslash, an x, and two digits
+# below 7f are those four characters: they follow a caret that stands for U+001C, whose
+# form ends in a backslash. A caret of the name's own comes as it is, so `^A` is two
+# characters of the name or one, and nothing in what lsof printed says which: `is_under`
+# therefore also compares what lsof printed with a folder's name as lsof prints one.
+LSOF_BACKSLASH = re.compile(rb"\\(?:([\\bfnrt])|x(7[fF]|[89a-fA-F][0-9a-fA-F]))")
 LSOF_LETTERS = {b"\\": b"\\", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t"}
 
 
@@ -1129,16 +1136,14 @@ def as_lsof(path):
     carriage return as a backslash and a letter; any other control character below U+0020 as
     a caret and the character 0x40 above it, which is a letter or one of `[`, a backslash,
     `]`, `^`, and `_`; and the delete character and every byte that is not ASCII as a
-    backslash, an x, and two hexadecimal digits. The byte 0xff is a caret and a question
-    mark: that one is read from lsof's code and was not seen in a run, since the filesystem
-    there takes no name that holds it."""
+    backslash, an x, and two hexadecimal digits. For the byte 0xff that was seen only in
+    lsof's own message for a name it cannot find (`lsof /nowhere/NAME`), since the
+    filesystem there takes no name that holds the byte."""
     def form(byte):
         if byte in LSOF_FORMS:
             return LSOF_FORMS[byte]
         if byte < 0x20:
             return "^" + chr(byte | 0x40)
-        if byte == 0xff:
-            return "^?"
         return chr(byte) if byte < 0x7f else f"\\x{byte:02x}"
     return "".join(map(form, os.fsencode(path)))
 
@@ -1146,13 +1151,16 @@ def as_lsof(path):
 def is_under(cwd, printed, roots):
     """Whether a working directory is one of roots or inside one. cwd is its name, and
     printed is that name as lsof printed it, or None when the system gave the name exactly.
-    What lsof prints can be read back in more than one way (a caret and the character after it may be a
-    control character or themselves), so cwd is not always the name. What lsof printed is
-    therefore also compared with each root as lsof prints a name: a process in a folder is
-    found whatever the folder's name holds, and one in a folder whose name lsof prints the
-    same way is listed with it. The first comparison is the only one for an exact name, and
-    it still finds an ordinary folder under an lsof that prints a name another way."""
-    if under(os.path.realpath(cwd), roots):
+    What lsof prints can be read back in more than one way (a caret and the character after
+    it may be a control character or themselves), so cwd is not always the name. What lsof
+    printed is therefore also compared with each root as lsof prints a name: a process in a
+    folder is found whatever the folder's name holds, and one in a folder whose name lsof
+    prints the same way is listed with it. The first comparison is the only one for an exact
+    name, and it still finds an ordinary folder under an lsof that prints a name another
+    way. It is left out for a name that lsof printed with a caret before a backslash: that
+    is U+001C, or a caret before a character lsof prints with a backslash, and the name read
+    back from it can be the name of another folder."""
+    if (printed is None or "^\\" not in printed) and under(os.path.realpath(cwd), roots):
         return True
     return printed is not None and under(printed, [as_lsof(root) for root in roots])
 
@@ -1202,7 +1210,8 @@ def working_dirs(pids):
         elif line.startswith("n") and pid is not None:
             dirs[pid] = (lsof_name(line[1:]), line[1:])
     if os.getpid() not in dirs:
-        raise Failed(f"lsof could not read working directories: {(err or out).splitlines()[0] if (err or out) else 'it printed nothing'}")
+        said = (err or out).split("\n")[0] or "it printed nothing"
+        raise Failed(f"lsof could not read working directories: {said}")
     return dirs
 
 
@@ -1216,7 +1225,9 @@ def own_line(table):
 
 
 def under(path, roots):
-    return any(path == r or path.startswith(r + os.sep) for r in roots)
+    """Whether path is one of roots or inside one. The root folder already ends in the
+    separator that every path inside it starts with."""
+    return any(path == r or path.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
 
 
 def names(command, spelling):

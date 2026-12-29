@@ -31,6 +31,9 @@ started=""
 trap 'for p in $started; do kill -KILL "$p" 2>/dev/null; done; chmod 700 "$S/sec/locked" "$S/NoList" "$S/NoEnter" "$S/Shut" 2>/dev/null; chmod 600 "$S/sec/sealed.txt" 2>/dev/null' EXIT
 # A pid this test has waited for is free for the system to give to another process, so it leaves the list of what to kill at the end.
 forget() { started=" $started "; started="${started// $1 / }"; }
+# Waits, for ten seconds at most, until a process this test started has become the command it was started as. Until then it is a copy
+# of this shell, which has yet to enter the folder it was sent to.
+settled() { local tries=0; while [[ "$(ps -o comm= -p "$1" 2>/dev/null)" == *bash && $((tries += 1)) -le 100 ]]; do sleep 0.1; done; }
 g() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c protocol.file.allow=always "$@"; }
 commit() { echo "$2" >> "$1/$3"; g -C "$1" add -A; g -C "$1" commit -q -m "$2"; }
 
@@ -219,6 +222,10 @@ is "the same branch in a locale that takes its name for no text at all: keep, an
 tail3="$(printf 'hunt\342\200\250')"; git -C "$S/ends" worktree add -q -b "$tail3" "$S/ends-b" main; git -C "$S/ends-b" push -q origin "$tail3"
 git -C "$S/ends-b" bisect start >/dev/null 2>&1; git -C "$S/ends-b" bisect bad >/dev/null 2>&1; git -C "$S/ends-b" bisect good "$ends_first" >/dev/null 2>&1
 is "a pushed branch whose name ends in U+2028, stopped in the middle of a bisect: keep" "$(python3 "$C" branches "$S/ends" origin/main "$tail3")" "$(printf 'keep\t%s\tit is in the middle of a bisect in %s\nVERDICT: 0 removable, 1 to keep' "$tail3" "$S/ends-b")"
+# A branch may itself be named refs/heads/x. A bisect notes the short name of the branch it started on, so nothing is cut off it.
+deep="refs/heads/deep"; git -C "$S/ends" worktree add -q -b "$deep" "$S/ends-d" main; git -C "$S/ends-d" push -q origin "refs/heads/$deep"
+git -C "$S/ends-d" bisect start >/dev/null 2>&1; git -C "$S/ends-d" bisect bad >/dev/null 2>&1; git -C "$S/ends-d" bisect good "$ends_first" >/dev/null 2>&1
+is "a pushed branch that is itself named refs/heads/deep, stopped in the middle of a bisect: keep" "$(python3 "$C" branches "$S/ends" origin/main "$deep")" "$(printf 'keep\t%s\tit is in the middle of a bisect in %s\nVERDICT: 0 removable, 1 to keep' "$deep" "$S/ends-d")"
 python3 "$C" branches "$S/repo" origin/nosuch topic >/dev/null 2>&1; is "an unknown base: exit" "$?" 3
 o="$(python3 "$C" branches "$S/repo" local-only topic 2>/dev/null)"; is "a base that is on no remote: exit" "$?" 3; has "a base that is on no remote: said so" "$o" "^VERDICT: error .*on no remote"
 # A tracked file git is told not to look at: an edit to it shows in no status, and goes with the worktree.
@@ -645,6 +652,7 @@ has "a folder that is not there, with a line break, a tab, and two spaces in its
 # space or U+2028 stays as it is, though Python takes each of them for white space.
 o="$(python3 "$C" unpushed "$S/no"$'\034'"a"$'\013'"b"$'\302\205'"c"$'\302\240'"d"$'\342\200\250'"e" 2>&1)"
 has "a folder that is not there, with U+001C, a vertical tab, U+0085, a no-break space, and U+2028 in its name: the error names it with a ? for each of the first three, and with the other two as they are" "$(verdict "$o")" "^VERDICT: error \(git rev-parse --is-bare-repository failed in $S/no\?a\?b\?c"$'\302\240'"d"$'\342\200\250'"e: "
+has "the same error: the complaint of git that follows names the folder the same way, with no character lost" "$(verdict "$o")" ": fatal: cannot change to '$S/no\?a\?b\?c"$'\302\240'"d"$'\342\200\250'"e': No such file or directory\)$"
 # A git that has no -z for its list of worktrees is asked without it, and the worktrees are read as before.
 mkdir "$S/no-z-bin"
 printf '%s\n' '#!/bin/sh' 'case " $* " in *" worktree list --porcelain -z "*) echo "error: unknown switch" >&2; exit 129;; esac' "exec \"$(command -v git)\" \"\$@\"" > "$S/no-z-bin/git"; chmod +x "$S/no-z-bin/git"
@@ -832,6 +840,8 @@ is "every git command is run in a repository with its file monitor off, but for 
 is "the script names git in three places: the one that every command in a repository goes through, and those two" "$(grep -c '"git"' "$C")" 3
 o="$(STUB_SAYS="usage: git merge-tree <base-tree> <branch1> <branch2>" STUB_EXIT=129 PATH="$S/no-merge:$PATH" python3 "$C" branches "$mrg" origin/main rebased)"; is "a git that cannot make the merge: exit" "$?" 0
 has "a git that cannot make the merge: keep, with git's complaint" "$o" "^keep	rebased	3 commit\(s\) that could not be compared with origin/main \(usage: git merge-tree"
+o="$(STUB_SAYS="error: /far"$'\342\200\250'"away/objects: ignoring alternate object stores, nesting too deep" STUB_EXIT=128 PATH="$S/no-merge:$PATH" python3 "$C" branches "$mrg" origin/main rebased)"
+has "a git whose complaint about the merge names a path with U+2028 in it: the reason holds the whole line" "$o" "^keep	rebased	3 commit\(s\) that could not be compared with origin/main \(error: /far"$'\342\200\250'"away/objects: ignoring alternate object stores, nesting too deep\)"
 o="$(STUB_SAYS="fatal: not something we can merge" STUB_EXIT=1 PATH="$S/no-merge:$PATH" python3 "$C" branches "$mrg" origin/main rebased)"
 has "a merge that fails with a conflict's exit code and prints no tree: keep, as one that could not be made" "$o" "^keep	rebased	3 commit\(s\) that could not be compared with origin/main \(fatal: not something we can merge"
 o="$(STUB_SEEN="$S/merges-seen" STUB_AFTER=1 STUB_SAYS="fatal: unable to read tree" STUB_EXIT=128 PATH="$S/no-merge:$PATH" python3 "$C" branches "$mrg" origin/main partial)"
@@ -1093,6 +1103,8 @@ is "ledger: a file whose name holds a line break is named on one line, with a ? 
 printf -- '- [x] done\r- [ ] still open\rTODO rotate the key\r' > "$S/old-mac.md"
 o="$(python3 "$C" ledger "$S/old-mac.md")"
 is "ledger: a file whose lines end in a carriage return alone: each open item after a ticked box is listed, under the one number grep -n gives the file, and no carriage return is printed" "$(tr -cd '\r' <<<"$o" | wc -c | tr -d ' ') $(tr '\n' '|' <<<"$o")" "0 $S/old-mac.md:1	- [ ] still open|$S/old-mac.md:1	TODO rotate the key|VERDICT: 2 line(s) to read|"
+printf 'building\r- [ ] ship the release\n' > "$S/progress.md"
+is "ledger: an unticked box after a carriage return, on a line that starts with something else: listed by itself" "$(python3 "$C" ledger "$S/progress.md" | tr '\n' '|')" "$S/progress.md:1	- [ ] ship the release|VERDICT: 1 line(s) to read|"
 
 # --- secrets (the token-shaped values are built here, so that this file holds none)
 mkdir -p "$S/sec/project"; token="gh""p_$(printf 'a%.0s' $(seq 1 36))"
@@ -1168,6 +1180,7 @@ for _ in $(seq 1 50); do [[ -s "$S/orphan.pid" ]] && break; sleep 0.3; done; sle
 grandchild="$(pgrep -P "$parent" | head -n 1)"; orphan="$(cat "$S/orphan.pid")"; started="$started $grandchild $orphan"
 o="$(python3 "$C" processes "$S/work")"; is "processes running: exit" "$?" 1
 has "a process whose directory is the folder" "$o" "^$in_dir	.*	cwd	"
+is "processes, given the root folder: a process in a folder below it is found by its working directory" "$(python3 "$C" processes / | grep "^$in_dir	" | cut -f5,6)" "cwd	$S/work"
 has "a process whose directory is under the folder" "$o" "^$in_sub	.*	cwd	"
 has "a process that names the folder in its command" "$o" "^$by_cmd	.*	command	"
 has "a process left with no parent is marked" "$o" "^$orphan	.*	ppid 1 orphan	"
@@ -1229,7 +1242,7 @@ sep="$(printf '\342\200\250')"; odd1="$S/back\\slash café ^B"$'\n'"x${sep}y"; o
 (cd "$odd1" && exec sleep 340) & in_odd1=$!; started="$started $in_odd1"
 (cd "$odd2" && exec sleep 341) & in_odd2=$!; started="$started $in_odd2"
 (cd "$odd3" && exec sleep 343) & in_odd3=$!; started="$started $in_odd3"
-(cd "$odd4" && exec sleep 347) & in_odd4=$!; started="$started $in_odd4"; sleep 0.5
+(cd "$odd4" && exec sleep 347) & in_odd4=$!; started="$started $in_odd4"; settled "$in_odd4"
 # Where there is a /proc, the system names a working directory exactly, and the control character in it is printed as a ?. Where lsof
 # is asked, U+001C and the n after it are shown as the caret and the line break that lsof's text for them reads back as.
 ctl_a='^A'; fs_n='^?'; if [[ -d /proc/self ]]; then ctl_a='?'; fs_n='?n'; fi
@@ -1244,14 +1257,14 @@ done
 kill "$in_odd1" "$in_odd2" "$in_odd3" "$in_odd4" 2>/dev/null; wait "$in_odd1" "$in_odd2" "$in_odd3" "$in_odd4" 2>/dev/null; forget "$in_odd1"; forget "$in_odd2"; forget "$in_odd3"; forget "$in_odd4"
 # A caret and an at-sign in a folder's name are those two characters. Read as a control character they would be the one byte that no
 # path holds, which Python refuses in a path: the script would end on an error of Python's, whichever folder it was asked about.
-mkdir "$S/pkg^@1.0" "$S/nobody-here"; (cd "$S/pkg^@1.0" && exec sleep 348) & in_at=$!; started="$started $in_at"; sleep 0.5
+mkdir "$S/pkg^@1.0" "$S/nobody-here"; (cd "$S/pkg^@1.0" && exec sleep 348) & in_at=$!; started="$started $in_at"; settled "$in_at"
 o="$(python3 "$C" processes "$S/pkg^@1.0" 2>&1)"; is "processes, a folder with a caret and an at-sign in its name: the process in it is found by its working directory" "$? $(grep "^$in_at	" <<<"$o" | cut -f5,6)" "1 cwd	$S/pkg^@1.0"
 o="$(python3 "$C" processes "$S/nobody-here" 2>&1)"; is "processes, asked about another folder while a process is in one with a caret and an at-sign in its name: clean, and nothing else printed" "$? $o" "0 VERDICT: clean"
 kill "$in_at" 2>/dev/null; wait "$in_at" 2>/dev/null; forget "$in_at"
 # An lsof that prints a name another way than lsof 4.91 does, here as it is, still has an ordinary folder found: what it printed is
 # read back, which leaves such a name as it is, and compared with the folder. The name holds U+2028, which Python's splitlines()
 # breaks a line at, so what lsof prints is cut into lines at a line feed alone.
-mkdir "$S/raw-lsof" "$S/raw café${sep}x"; (cd "$S/raw café${sep}x" && exec sleep 349) & in_raw=$!; started="$started $in_raw"; sleep 0.5
+mkdir "$S/raw-lsof" "$S/raw café${sep}x"; (cd "$S/raw café${sep}x" && exec sleep 349) & in_raw=$!; started="$started $in_raw"; settled "$in_raw"
 printf '%s\n' '#!/bin/sh' "printf 'p%s\\nn/\\np%s\\nn%s\\n' \"\$PPID\" '$in_raw' '$S/raw café${sep}x'" > "$S/raw-lsof/lsof"; chmod +x "$S/raw-lsof/lsof"
 o="$(PATH="$S/raw-lsof:$PATH" python3 "$C" processes "$S/raw café${sep}x")"; is "processes, with an lsof that prints a name as it is: the process in a folder with an accent and U+2028 in its name is found by its working directory" "$? $(grep "^$in_raw	" <<<"$o" | cut -f5,6)" "1 cwd	$S/raw café${sep}x"
 kill "$in_raw" 2>/dev/null; wait "$in_raw" 2>/dev/null; forget "$in_raw"
@@ -1282,29 +1295,45 @@ print(cc.as_lsof("a\\b\x08c\td\ne\x0cf\rg\x01h\x0bi\x1cj\x1fk\x7fl \u00e9^Z~" + 
 ctl, caret, fs = "/nowhere/x\x01y", "/nowhere/x^Ay", "/nowhere/f\x1cn"
 print(cc.is_under(caret, caret, [ctl]), cc.is_under(caret + "/in", caret + "/in", [ctl]), cc.is_under(caret, caret, [caret]),
       cc.is_under(cc.lsof_name("/nowhere/f^\\n"), "/nowhere/f^\\n", [fs]), cc.is_under(caret, None, [ctl]), cc.is_under(ctl, None, [ctl]),
-      cc.is_under("/nowhere/x^Ayz", "/nowhere/x^Ayz", [ctl]), cc.lsof_name("a\\x41b\\x00c\\\\x41d") == "aAb\\x00c\\x41d")
+      cc.is_under("/nowhere/x^Ayz", "/nowhere/x^Ayz", [ctl]), cc.lsof_name("a\\x41b\\x00c\\\\x7fd\\x7fe\\xc3\\xa9") == "a\\x41b\\x00c\\x7fd\x7fe\u00e9")
+fs_x, fs_b = "/nowhere/k^\\x41", "/nowhere/k^\\\\\\"
+print(cc.is_under(cc.lsof_name(fs_x), fs_x, ["/nowhere/k^A"]), cc.is_under(cc.lsof_name(fs_b), fs_b, ["/nowhere/k^\\\\"]),
+      cc.is_under(cc.lsof_name(fs_x), fs_x, ["/nowhere/k\x1cx41"]), cc.is_under(cc.lsof_name(fs_b), fs_b, ["/nowhere/k\x1c\\"]))
+here = os.path.dirname(os.path.abspath(sys.argv[1]))
+missing = cc.as_stored("/nowhere/Not There") == "/nowhere/Not There"
+cc.fcntl.__dict__.pop("F_GETPATH", None)
+print(cc.complaint_of("hint: advice\nfatal: no /a\u2028b\u2028\n") == "fatal: no /a\u2028b\u2028", missing, cc.as_stored(here) == here)
 PYEOF
 )"
-is "a path is spelled as lsof prints one, each byte in its form; what lsof printed is compared with that, for the folder itself, for what is inside it, for a folder named with the caret and the letter, and for U+001C before an n; an exact name is compared as it is; a longer name is no match; and what lsof printed is read back, but for a doubled backslash and for the byte no path holds" "$o" 'a\\b\bc\td\ne\ff\rg^Ah^Ki^\j^_k\x7fl \xc3\xa9^Z~^?
-True True True True False True False True'
+is "a path is spelled as lsof prints one, each byte in its form; what lsof printed is compared with that, for the folder itself, for what is inside it, for a folder named with the caret and the letter, and for U+001C before an n; an exact name is compared as it is; a longer name is no match; and what lsof printed is read back where lsof prints a byte that way, with two digits below 7f and a doubled backslash left as characters. Third line: U+001C is printed as a caret and a backslash, and the name read back from that can be the name of another folder, so it is compared only as lsof printed it, and no process in a folder named with U+001C and x41, or with U+001C and a backslash, is listed for one named with a caret and an A, or with a caret and two backslashes. Fourth line: the complaint of git keeps every character of a path it names, a folder that is not there is looked for as it was given, and so is any folder where Python cannot ask for the stored name" "$o" 'a\\b\bc\td\ne\ff\rg^Ah^Ki^\j^_k\x7fl \xc3\xa9^Z~\xff
+True True True True False True False True
+False False True True
+True True True'
 # A folder given in another case than the filesystem holds it in, or with an accented letter composed another way, where the filesystem
 # takes the one for the other (as macOS's does): lsof prints the name the filesystem holds, and the folder is looked for under it.
+has_getpath="$(python3 -c 'import fcntl; print(int(hasattr(fcntl, "F_GETPATH")))')"   # where Python can ask for the name the filesystem holds
 mkdir "$S/Cased" "$S/$(printf 'cafe\314\201')"
-if [[ -d "$S/cased" ]]; then
-  (cd "$S/Cased" && exec sleep 344) & in_cased=$!; started="$started $in_cased"; sleep 0.5
+if [[ -d "$S/cased" && "$has_getpath" == 1 ]]; then
+  (cd "$S/Cased" && exec sleep 344) & in_cased=$!; started="$started $in_cased"; settled "$in_cased"
   o="$(python3 "$C" processes "$S/cased")"; is "processes, given a folder in another case than the filesystem holds it in: the process in it is found, under the name the filesystem holds" "$? $(grep "^$in_cased	" <<<"$o" | cut -f5,6)" "1 cwd	$S/Cased"
   kill "$in_cased" 2>/dev/null; wait "$in_cased" 2>/dev/null; forget "$in_cased"
 fi
-if [[ -d "$S/$(printf 'caf\303\251')" ]]; then
-  (cd "$S/$(printf 'cafe\314\201')" && exec sleep 345) & in_composed=$!; started="$started $in_composed"; sleep 0.5
+if [[ -d "$S/$(printf 'caf\303\251')" && "$has_getpath" == 1 ]]; then
+  (cd "$S/$(printf 'cafe\314\201')" && exec sleep 345) & in_composed=$!; started="$started $in_composed"; settled "$in_composed"
   o="$(python3 "$C" processes "$S/$(printf 'caf\303\251')")"; is "processes, given a folder with an accented letter composed another way than the filesystem holds it: the process in it is found" "$? $(grep "^$in_composed	" <<<"$o" | cut -f5,6)" "1 cwd	$S/$(printf 'cafe\314\201')"
   kill "$in_composed" 2>/dev/null; wait "$in_composed" 2>/dev/null; forget "$in_composed"
 fi
 # A command line that names the folder as the filesystem holds it is found when the folder is given in another case.
-if [[ -d "$S/cased" ]]; then
-  python3 -c 'import time; time.sleep(361)' "$S/Cased/a-file" & names_cased=$!; started="$started $names_cased"; sleep 0.5
+if [[ -d "$S/cased" && "$has_getpath" == 1 ]]; then
+  python3 -c 'import time; time.sleep(361)' "$S/Cased/a-file" & names_cased=$!; started="$started $names_cased"; settled "$names_cased"
   o="$(python3 "$C" processes "$S/cased")"; is "processes, given a folder in another case than the filesystem holds it in: a command line that names it as the filesystem holds it is found" "$(grep "^$names_cased	" <<<"$o" | cut -f5)" "command"
   kill "$names_cased" 2>/dev/null; wait "$names_cased" 2>/dev/null; forget "$names_cased"
+fi
+# On macOS a folder is also reached through /System/Volumes/Data, and lsof prints its name without that.
+if [[ -d "/System/Volumes/Data$S/Cased" && "$has_getpath" == 1 ]]; then
+  (cd "$S/Cased" && exec sleep 365) & in_data=$!; started="$started $in_data"; settled "$in_data"
+  o="$(python3 "$C" processes "/System/Volumes/Data$S/Cased")"; is "processes, given a folder through /System/Volumes/Data: the process in it is found, under the name the filesystem gives the folder" "$? $(grep "^$in_data	" <<<"$o" | cut -f5,6)" "1 cwd	$S/Cased"
+  kill "$in_data" 2>/dev/null; wait "$in_data" 2>/dev/null; forget "$in_data"
 fi
 # The name the filesystem holds is asked through the folder opened for search, or else for reading: a folder that may be entered and
 # not listed, and one that may be listed and not entered, are both found when given in another case. A folder that may be neither is
@@ -1312,9 +1341,9 @@ fi
 if [[ "$(id -u)" != 0 ]]; then   # root opens a folder whatever its mode says
   mkdir "$S/NoList" "$S/NoEnter" "$S/Shut"
   (cd "$S/NoList" && exec sleep 362) & in_nolist=$!; (cd "$S/NoEnter" && exec sleep 363) & in_noenter=$!; (cd "$S/Shut" && exec sleep 364) & in_shut=$!
-  started="$started $in_nolist $in_noenter $in_shut"; sleep 0.5; chmod 311 "$S/NoList"; chmod 444 "$S/NoEnter"; chmod 000 "$S/Shut"
+  started="$started $in_nolist $in_noenter $in_shut"; settled "$in_nolist"; settled "$in_noenter"; settled "$in_shut"; chmod 311 "$S/NoList"; chmod 444 "$S/NoEnter"; chmod 000 "$S/Shut"
   o="$(python3 "$C" processes "$S/Shut" 2>&1)"; is "processes, given a folder that may be neither listed nor entered: the process in it is found, and the script ends on no error of Python's" "$? $(grep "^$in_shut	" <<<"$o" | cut -f5,6) $(grep -c Traceback <<<"$o")" "1 cwd	$S/Shut 0"
-  if [[ -d "$S/cased" ]]; then
+  if [[ -d "$S/cased" && "$has_getpath" == 1 ]]; then
     o="$(python3 "$C" processes "$S/nolist")"; is "processes, given in another case a folder that may be entered and not listed: the process in it is found" "$? $(grep "^$in_nolist	" <<<"$o" | cut -f5,6)" "1 cwd	$S/NoList"
     o="$(python3 "$C" processes "$S/noenter")"; is "processes, given in another case a folder that may be listed and not entered: the process in it is found" "$? $(grep "^$in_noenter	" <<<"$o" | cut -f5,6)" "1 cwd	$S/NoEnter"
   fi
@@ -1328,8 +1357,8 @@ o="$(ANC=$$ PATH="$S/ff-ps:$PATH" python3 "$C" processes --descendants-of $$)"; 
 if [[ ! -d /proc/self ]]; then
   mkdir "$S/no-lsof"; ln -s "$(command -v ps)" "$S/no-lsof/ps"
   o="$(PATH="$S/no-lsof" "$PY" "$C" processes "$S/work" 2>/dev/null)"; is "lsof missing, so working directories cannot be read: exit" "$?" 3; has "lsof missing: an error, not clean" "$o" "^VERDICT: error .*lsof"
-  mkdir "$S/bad-lsof"; ln -s "$(command -v ps)" "$S/bad-lsof/ps"; printf '%s\n' '#!/bin/sh' 'echo "lsof: denied" >&2' 'exit 1' > "$S/bad-lsof/lsof"; chmod +x "$S/bad-lsof/lsof"
-  o="$(PATH="$S/bad-lsof" "$PY" "$C" processes "$S/work" 2>/dev/null)"; is "lsof fails: exit" "$?" 3; has "lsof fails: an error with its words, not clean" "$o" "^VERDICT: error .*denied"
+  mkdir "$S/bad-lsof"; ln -s "$(command -v ps)" "$S/bad-lsof/ps"; printf '%s\n' '#!/bin/sh' 'printf "lsof: denied\342\200\250twice\n" >&2' 'exit 1' > "$S/bad-lsof/lsof"; chmod +x "$S/bad-lsof/lsof"
+  o="$(PATH="$S/bad-lsof" "$PY" "$C" processes "$S/work" 2>/dev/null)"; is "lsof fails: exit" "$?" 3; has "lsof fails: an error with the whole first line of its words, which holds U+2028, and not clean" "$o" "^VERDICT: error .*denied"$'\342\200\250'"twice"
 fi
 o="$(python3 "$C" stop "$in_dir" "Mon Jan  1 00:00:00 2001")"; is "stop with another start time: exit" "$?" 1
 has "stop with another start time: refused" "$o" "^VERDICT: refused .*reused"

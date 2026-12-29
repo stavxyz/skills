@@ -33,7 +33,10 @@ Usage:
       takes out of a file on its way into a commit, a line ending that the
       file's `text` attribute converts, and a change of mode where
       `core.fileMode` is false. Two git commands are run for each marked
-      path.
+      path. The temporary folder borrows the repository's objects, which
+      makes a chain of borrowed object stores (`objects/info/alternates`)
+      one longer: in a repository at the end of a chain of six, every path
+      reads `could not tell`.
       Exit 0 when every marked path is the same, or there is none, and 1
       when one was edited or could not be told.
   close-check.py branches [--scan N] REPO BASE BRANCH...
@@ -127,12 +130,21 @@ Usage:
       that names a DIR whose path holds a character outside printable ASCII:
       ps is asked in the C locale, where it prints such a character in
       another form. Working directories are read from /proc, or with lsof
-      where there is none; what lsof prints in another form is read back,
-      and a caret before a letter is read both as itself and as lsof's form
-      for a control character. A PID that is not running is refused: what it
-      started no longer descends from it. This process, its ancestors, and
-      its own children are never listed. Run it bare: the other commands of
-      a pipeline it is part of descend from the same PID and would be listed.
+      where there is none. lsof is asked in the C locale, and what it prints
+      for a working directory is compared with each DIR as lsof prints a
+      name (checked against lsof 4.91, on macOS). It prints a control
+      character as a caret and a letter, so a process in a folder named with
+      a caret and a letter is also listed for a folder named with the
+      control character in its place, and the other way round. The directory
+      is shown as lsof printed it, with what follows a backslash read back.
+      A DIR given in another case than the filesystem holds it in, or with
+      an accented letter composed another way, is also looked for under the
+      name the filesystem holds, where the system can say it (macOS);
+      elsewhere, give DIR as it is stored. A PID that is not running is
+      refused: what it started no longer descends from it. This process, its
+      ancestors, and its own children are never listed. Run it bare: the
+      other commands of a pipeline it is part of descend from the same PID
+      and would be listed.
       Exit 0 when there are none, 1 when some are running.
   close-check.py stop PID START
       Stop one process, only if PID's start time is still START as
@@ -142,28 +154,34 @@ Usage:
 Every subcommand ends its stdout with one `VERDICT:` line. Exit 3 is a usage
 error or a command (git, gh, ps, lsof) that could not be run. Nothing here
 deletes, pushes, fetches, or edits; `stop` sends SIGTERM to the one process
-named. Git itself may still write in two cases. A merge that `branches` asks
+named. Git itself may still write in three cases. A merge that `branches` asks
 for may set the modification time of an object the repository already holds
 (`branches` says more). And in a checkout with a sparse index, git builds the
 trees of what the index holds when it is asked to list the index file by
 file, as `unpushed`, `branches`, and `marked` ask it to: it sets the
 modification time of the trees the repository already has, and stores those
 it lacks, which are the trees of what is staged, as a commit would. `marked`
-has them stored in its temporary folder.
+has them stored in its temporary folder. And in a checkout with a split index,
+git sets the modification time of the shared index file each time it reads
+the index, as it does for `git status`: that time is how it knows the file is
+still in use (git-update-index(1)).
 `branches` and `marked` work in a temporary folder, which is removed when
 they end, and also when HUP, INT, or TERM stops the script: it then ends
 with no `VERDICT:` line, at 128 plus the signal's number, and a further one
 of the three does nothing while it ends. `kill -9` leaves the folder under
 the system temp folder. In a path or a name that is printed, a `?` stands
 for a tab, a line break, or another control character, or for a byte that is
-not text. A worktree whose path holds a line break is read by a git whose
-`worktree list` takes -z; an older git cuts the path at the break.
+not text. An error message is put on one line first: a run of spaces, tabs,
+and line breaks in it is one space, in a path as anywhere else. A worktree
+whose path holds a line break is read by a git whose `worktree list` takes
+-z; an older git cuts the path at the break.
 `unpushed` and `branches` read the remote refs as they are, so run
 `git fetch --prune` on every remote first: without --prune, a branch deleted
 on the remote still reads as pushed. `processes` and `stop` need a ps that
 takes `-axww -o` (macOS and procps on Linux do; BusyBox does not) and, where
 there is no /proc, lsof.
 """
+import fcntl
 import fnmatch
 import json
 import os
@@ -226,8 +244,18 @@ class Failed(Exception):
 
 class Scratch(tempfile.TemporaryDirectory):
     """A temporary folder that is gone when its block ends, also when a signal arrives while
-    it is being removed. `stopped` then raises inside the removal, which leaves the rest of
-    the folder, so the rest is removed here. A further signal does nothing by then."""
+    it is being made or removed. HUP, INT, and TERM wait while it is made: one that arrived
+    between the making of the folder and Python's note of it would end the script with the
+    folder left behind. Once Python has the note, it removes the folder when the script
+    ends. `stopped` raises inside a removal, which leaves the rest of the folder, so the
+    rest is removed here. A further signal does nothing by then."""
+
+    def __init__(self):
+        held = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+        try:
+            super().__init__()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
 
     def __exit__(self, *exc):
         try:
@@ -239,8 +267,10 @@ class Scratch(tempfile.TemporaryDirectory):
 
 def plain(text):
     """text as one field of one line: a tab, a line break, or another control character in
-    it is shown as `?`. A path may hold any of them."""
-    return re.sub(r"[\x00-\x1f\x7f]", "?", text)
+    it is shown as `?`. A path may hold any of them. The control characters are U+0000 to
+    U+001F and U+007F to U+009F: one of the last range can start an escape sequence on a
+    terminal, as the escape character does."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", "?", text)
 
 
 def one_line(out):
@@ -304,9 +334,11 @@ def git(repo, *args):
 
 
 def in_main_worktree(folder):
-    code, out, _ = git_try(folder, "rev-parse", "--git-dir", "--git-common-dir")
-    dirs = [os.path.realpath(os.path.join(folder, d)) for d in one_line(out).split("\n")]
-    return code == 0 and len(dirs) == 2 and dirs[0] == dirs[1]
+    # Asked one at a time: either path may hold a line break, and two paths on one answer
+    # could then not be told apart.
+    said = [git_try(folder, "rev-parse", which) for which in ("--git-dir", "--git-common-dir")]
+    dirs = [os.path.realpath(os.path.join(folder, one_line(out))) for _, out, _ in said]
+    return all(code == 0 for code, _, _ in said) and dirs[0] == dirs[1]
 
 
 def worktree_lines(repo):
@@ -419,9 +451,12 @@ def without_its_mark(top, env, name, mode, object_id):
 
 
 def as_alternate(path):
-    """path as one entry of GIT_ALTERNATE_OBJECT_DIRECTORIES, whose entries a colon divides.
-    git(1): an entry that begins with a double quote is read as a C-style quoted path."""
-    return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"' if ":" in path else path
+    """path as one entry of GIT_ALTERNATE_OBJECT_DIRECTORIES, whose entries a colon divides,
+    or as one line of a repository's objects/info/alternates. git(1): an entry that begins
+    with a double quote is read as a C-style quoted path. Git reads a line of the file the
+    same way, and a line break inside the quotes as part of the path (git 2.55.0, as run on
+    2026-12-28; gitrepository-layout(5) says only "one pathname per line")."""
+    return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"' if ":" in path or "\n" in path else path
 
 
 def marked_in(top):
@@ -552,8 +587,10 @@ def unpushed_in(repo, seen):
 
 
 def listed(kind, where, rest):
-    """One line of `unpushed`: what was found, the checkout or repository it is in, and the rest of the line."""
-    return "\t".join([kind, plain(where), rest])
+    """One line of `unpushed`: what was found, the checkout or repository it is in, and the
+    rest of the line, whose fields a tab divides. A ref's name can hold a control character
+    of the range U+0080 to U+009F, though none below it."""
+    return "\t".join([kind, plain(where), *map(plain, rest.split("\t"))])
 
 
 def summed(lines):
@@ -606,7 +643,7 @@ def apart(repo, folder):
         raise Failed(f"git init failed in {folder}: {err}")
     try:
         with open(os.path.join(made, "objects", "info", "alternates"), "wb") as f:
-            f.write(os.fsencode(objects) + b"\n")
+            f.write(os.fsencode(as_alternate(objects)) + b"\n")
     except OSError as e:
         raise Failed(f"cannot write in {folder}: {e.strerror}")
     return made, env
@@ -840,7 +877,12 @@ def cmd_branches(args):
             code, out, _ = git_try(path, "rev-parse", "--git-path", note)
             marker = os.path.join(path, one_line(out)) if code == 0 and one_line(out) else ""
             if os.path.isfile(marker):
-                head = open(marker).read().strip()
+                # Read as bytes, like every name git prints. Read as text, a name is decoded
+                # as the locale says, and strip() takes more off its end than the line's end
+                # (U+2028 and a no-break space among them): the name then matched no branch,
+                # and the branch was not kept for the rebase or the bisect it is in.
+                with open(marker, "rb") as f:
+                    head = one_line(os.fsdecode(f.read()))
                 midway[head[len("refs/heads/"):] if head.startswith("refs/heads/") else head] = (what, path)
     removable = 0
     for name in names:
@@ -952,15 +994,16 @@ def cmd_ledger(files):
     found = 0
     for path in files:
         try:
-            # Lines are numbered as an editor and `grep -n` number them: str.splitlines() would
-            # also start a new one at a form feed and at a few other characters.
-            lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+            # Lines are numbered as `grep -n` numbers them: str.splitlines() would also start
+            # a new one at a form feed and at a few other characters, and without newline="\n"
+            # Python hands on a carriage return that stands alone as a line feed.
+            lines = open(path, encoding="utf-8", errors="replace", newline="\n").read().split("\n")
         except OSError as e:
             raise Failed(f"cannot read {path}: {e.strerror}")
         for number, line in enumerate(lines, 1):
             if (MARKS.search(line) or UNTICKED.match(line)) and not TICKED.match(line):
                 found += 1
-                print(f"{path}:{number}\t{line.strip()}")
+                print(f"{plain(path)}:{number}\t{line.strip()}")
     print(f"VERDICT: {found} line(s) to read")
     return 0
 
@@ -1043,46 +1086,101 @@ def running(row):
 # lsof prints a character of a name that it calls non-printable in another form: `\n` and
 # its like, `^A` for another control character, and `\xab` for a byte (lsof(8), under
 # OUTPUT). In the C locale every byte outside ASCII is such a byte. A backslash of the name's
-# own comes doubled (lsof 4.91, as run on 2026-12-28; the manual does not say). A caret of
-# the name's own comes as it is, so `^A` is two characters of the name or one.
-LSOF_BACKSLASH = rb"\\(?:([\\bfnrt])|x([0-9a-fA-F]{2}))"
-LSOF_READINGS = (re.compile(LSOF_BACKSLASH), re.compile(LSOF_BACKSLASH + rb"|\^([@-_?])"))
+# own comes doubled (lsof 4.91, as run on 2026-12-28; the manual does not say), so what
+# follows a backslash can be read back. No path holds the byte 0x00, so a backslash, an x,
+# and two zeros are left as those four characters. A caret of the name's own comes as it
+# is, so `^A` is two characters of the name or one, and nothing in what lsof printed says
+# which: `is_under` therefore also compares what lsof printed with a folder's name as lsof
+# prints one.
+LSOF_BACKSLASH = re.compile(rb"\\(?:([\\bfnrt])|x(?!00)([0-9a-fA-F]{2}))")
 LSOF_LETTERS = {b"\\": b"\\", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t"}
 
 
-def lsof_names(printed):
-    """The paths that a name lsof printed can stand for: first with a caret and the
-    character after it left as they are, then with the two read as a control character."""
+def lsof_name(printed):
+    """A name as lsof printed it, with what follows a backslash read back. A caret and the
+    character after it are left as they are."""
     def read_back(m):
-        if m.group(1):
-            return LSOF_LETTERS[m.group(1)]
-        if m.group(2):
-            return bytes([int(m.group(2), 16)])
-        return bytes([m.group(3)[0] ^ 0x40])
-    return [os.fsdecode(forms.sub(read_back, os.fsencode(printed))) for forms in LSOF_READINGS]
+        return LSOF_LETTERS[m.group(1)] if m.group(1) else bytes([int(m.group(2), 16)])
+    return os.fsdecode(LSOF_BACKSLASH.sub(read_back, os.fsencode(printed)))
+
+
+LSOF_FORMS = {byte[0]: "\\" + os.fsdecode(letter) for letter, byte in LSOF_LETTERS.items()}
+
+
+def as_lsof(path):
+    """path as lsof prints a name in the C locale (lsof 4.91 on macOS, as run on
+    2026-12-28): a backslash doubled; a backspace, a tab, a line break, a form feed, and a
+    carriage return as a backslash and a letter; any other control character below U+0020 as
+    a caret and a letter; and the delete character and every byte that is not ASCII as a
+    backslash, an x, and two hexadecimal digits. The byte 0xff is a caret and a question
+    mark: that one is read from lsof's code and was not seen in a run, since the filesystem
+    there takes no name that holds it."""
+    def form(byte):
+        if byte in LSOF_FORMS:
+            return LSOF_FORMS[byte]
+        if byte < 0x20:
+            return "^" + chr(byte | 0x40)
+        if byte == 0xff:
+            return "^?"
+        return chr(byte) if byte < 0x7f else f"\\x{byte:02x}"
+    return "".join(map(form, os.fsencode(path)))
+
+
+def is_under(cwd, printed, roots):
+    """Whether a working directory is one of roots or inside one. cwd is its name, and
+    printed is that name as lsof printed it, or None when the system gave the name exactly.
+    What lsof prints can be read back in more than one way (a caret and a letter may be a
+    control character or themselves), so cwd is not always the name. What lsof printed is
+    therefore also compared with each root as lsof prints a name: a process in a folder is
+    found whatever the folder's name holds, and one in a folder whose name lsof prints the
+    same way is listed with it. The first comparison is the only one for an exact name, and
+    it still finds an ordinary folder under an lsof that prints a name another way."""
+    if under(os.path.realpath(cwd), roots):
+        return True
+    return printed is not None and under(printed, [as_lsof(root) for root in roots])
+
+
+def as_stored(path):
+    """path as the filesystem holds it, where the system can say (F_GETPATH, on macOS), and
+    path itself elsewhere. A filesystem that takes `work` for `Work`, or one way of
+    composing an accented letter for another, opens a folder under a name that is not the
+    one lsof prints for it."""
+    if not hasattr(fcntl, "F_GETPATH"):
+        return path
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            stored = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
+        finally:
+            os.close(fd)
+    except OSError:
+        return path
+    return os.fsdecode(stored) or path
 
 
 def working_dirs(pids):
-    """{pid: the paths its working directory can be} where it can be read: /proc on Linux,
-    which names it exactly, and lsof elsewhere."""
+    """{pid: (its working directory, that name as lsof printed it)} where it can be read:
+    /proc on Linux, which names it exactly, so that nothing was printed (None), and lsof
+    elsewhere. lsof is asked in the C locale, where what it prints for a name follows from
+    the name's bytes alone, whatever the caller's locale takes for a letter."""
     dirs = {}
     if os.path.isdir("/proc/self"):
         for pid in pids:
             try:
-                dirs[pid] = [os.readlink(f"/proc/{pid}/cwd")]
+                dirs[pid] = (os.readlink(f"/proc/{pid}/cwd"), None)
             except OSError:
                 pass
         return dirs
     # lsof exits 1 when any pid on the list has gone, and still prints the rest. So its exit code
     # says nothing, and this process is put on the list: if its own directory does not come back,
     # lsof did not work.
-    _, out, err = run(["lsof", "-a", "-d", "cwd", "-Fpn", "-p", ",".join(map(str, [os.getpid(), *pids]))])
+    _, out, err = run(["lsof", "-a", "-d", "cwd", "-Fpn", "-p", ",".join(map(str, [os.getpid(), *pids]))], env={**os.environ, "LC_ALL": "C"})
     pid = None
-    for line in out.split("\n"):   # a name may hold a character that str.splitlines() breaks a line at
+    for line in out.split("\n"):   # an lsof that prints a name as it is may print a character that str.splitlines() breaks a line at
         if line.startswith("p"):
             pid = int(line[1:])
         elif line.startswith("n") and pid is not None:
-            dirs[pid] = lsof_names(line[1:])
+            dirs[pid] = (lsof_name(line[1:]), line[1:])
     if os.getpid() not in dirs:
         raise Failed(f"lsof could not read working directories: {(err or out).splitlines()[0] if (err or out) else 'it printed nothing'}")
     return dirs
@@ -1164,10 +1262,12 @@ def cmd_processes(args):
     for d in folders:
         if not os.path.isdir(d):
             raise Failed(f"{d} is not a directory")
-        roots.append(os.path.realpath(d))
+        real = os.path.realpath(d)
+        stored = as_stored(real)
+        roots += [real] if stored == real else [real, stored]
         # A command line names the folder as it was typed, which may be through a symlink
-        # (/tmp on macOS), so both spellings are looked for.
-        spellings.update({os.path.abspath(d), os.path.realpath(d)})
+        # (/tmp on macOS), or as the filesystem holds it, so each spelling is looked for.
+        spellings.update({os.path.abspath(d), real, stored})
     table = process_table()
     if ancestor is not None and not running(table.get(ancestor)):
         # What it started has been handed to another parent, and no longer descends from it.
@@ -1179,9 +1279,8 @@ def cmd_processes(args):
     for pid in sorted(candidates):
         ppid, rss, start, command, _ = table[pid]
         why = []
-        cwds = dirs.get(pid, [])
-        inside = [cwd for cwd in cwds if under(os.path.realpath(cwd), roots)]
-        if inside:
+        cwd, printed = dirs.get(pid, ("", None))
+        if cwd and is_under(cwd, printed, roots):
             why.append("cwd")
         if any(names(command, spelling) for spelling in spellings) or spelled(command, spellings):
             why.append("command")
@@ -1194,7 +1293,7 @@ def cmd_processes(args):
             up = table[up][0]
         if why:
             orphan = " orphan" if ppid == 1 else ""
-            rows.append(f"{pid}\t{start}\t{rss // 1024}MB\tppid {ppid}{orphan}\t{'+'.join(why)}\t{plain((inside or cwds or ['?'])[0])}\t{command[:200]}")
+            rows.append(f"{pid}\t{start}\t{rss // 1024}MB\tppid {ppid}{orphan}\t{'+'.join(why)}\t{plain(cwd) or '?'}\t{command[:200]}")
     for row in rows:
         print(row)
     print(f"VERDICT: {'clean' if not rows else f'{len(rows)} process(es) running'}")

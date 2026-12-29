@@ -62,8 +62,10 @@ def delta(a, b):
     return d
 def takes_back(d, earlier):
     # whether the event took out something an earlier event had put in, or put in something one had taken out. It goes by which lines
-    # and files the base holds, and not by their order, so a revert of a change that only moved a line is beyond it: 12 of the 10,212
-    # revert events of seeds 1 to 30000 are of that kind (counted on 2026-12-28), and none is among the seeds read here.
+    # and files the base holds, and not by their order, so a revert of a change that moved a line is beyond it. 12 of the 10,212
+    # revert events of seeds 1 to 30000 take nothing back by this count (counted on 2026-12-28): 7 changed only the order of lines,
+    # 4 took out one line that, by this count, no earlier event had put in, and 1 put in a line that none had taken out. None is
+    # among the seeds read here.
     return any(d & collections.Counter({(f, t, "-" if side == "+" else "+"): n for (f, t, side), n in e.items()}) for e in earlier)
 def near(prev, cur, touched):
     # whether a line that differs between two states of the base is, in either of them, a line the branch changed or the line next to one

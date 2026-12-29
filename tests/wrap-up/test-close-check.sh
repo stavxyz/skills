@@ -129,6 +129,11 @@ is "a commit only in a nested repository whose folder's name holds a carriage re
 # A branch's name holds no line feed, and may hold a character that Python's splitlines() also breaks a line at: the branch is read whole.
 long="$(printf 'two\342\200\250halves')"; git -C "$S/crsup" checkout -q -b "$long"; commit "$S/crsup" more a.txt
 o="$(python3 "$C" unpushed "$S/crsup")"; has "a branch whose name holds U+2028, with a commit on no remote: listed under its whole name" "$o" "^unpushed	$S/crsup	branch $long	1 commit\(s\) on no remote$"
+# A ref's name holds no control character below U+0080. It may hold one of U+0080 to U+009F, which a terminal can act on as it does
+# on an escape character: it is printed as a ? like the others.
+c1="$(printf 'red\302\23331m')"; git -C "$S/crsup" branch "$c1"
+o="$(python3 "$C" unpushed "$S/crsup")"; has "a branch whose name holds the control character U+009B: listed, with a ? for it" "$o" "^unpushed	$S/crsup	branch red\?31m	1 commit\(s\) on no remote$"
+git -C "$S/crsup" branch -q -D "$c1"
 # The same holds for a file's name where the checkout prints names as they are, and for a stash's line, which names its branch: each
 # is one line of what git prints.
 git -C "$S/crsup" config core.quotePath false; echo new > "$S/crsup/$long"
@@ -153,6 +158,9 @@ has "a repository whose git folder is kept elsewhere: its commit is listed under
 git -C "$S/apart" worktree add -q -b linked "$S/apart-linked" 2>/dev/null
 o="$(python3 "$C" unpushed "$S/apart-linked" 2>/dev/null)"; is "a linked worktree of such a repository, whose main checkout git cannot name: exit" "$?" 3
 has "a linked worktree of such a repository: the error says to give the main checkout" "$o" "^VERDICT: error .*give the main checkout"
+# The git folder's path may hold a line break: its checkout is still known for the main one.
+mkdir "$S/apart2"; git init -q --separate-git-dir "$S/apart2.git"$'\n'"folder" "$S/apart2"; git -C "$S/apart2" symbolic-ref HEAD refs/heads/main; commit "$S/apart2" only-here a.txt
+is "a repository whose git folder is kept elsewhere, under a path with a line break: its commit is listed under its checkout" "$(python3 "$C" unpushed "$S/apart2" 2>&1)" "$(printf 'unpushed\t%s\tbranch main\t1 commit(s) on no remote (this repository has no remote)\nVERDICT: 1 item(s) only on this disk' "$S/apart2")"
 
 # --- branches
 commit "$S/repo" five c.txt; git -C "$S/repo" push -q origin main
@@ -190,6 +198,24 @@ git -C "$S/repo" worktree add -q -b hunt "$S/hunt" main; git -C "$S/hunt" push -
 git -C "$S/hunt" bisect start >/dev/null 2>&1; git -C "$S/hunt" bisect bad >/dev/null 2>&1; git -C "$S/hunt" bisect good "$first" >/dev/null 2>&1
 o="$(python3 "$C" branches "$S/repo" origin/main hunt)"; has "a pushed branch stopped in the middle of a bisect: keep" "$o" "^keep	hunt	it is in the middle of a bisect"
 is "nothing was removed" "$(git -C "$S/repo" for-each-ref refs/heads | wc -l | tr -d ' ')" 11
+# The file that names the branch a rebase or a bisect is on is read as bytes, and only the end of its line is taken off. A branch
+# whose name ends in a character that Python's strip() takes off (U+2028, a no-break space) is kept like any other, and so is one
+# whose name is no text in the locale: read as text, the name matched no branch, and a pushed branch read as removable.
+git init -q --bare "$S/ends.git"; git init -q "$S/ends"; git -C "$S/ends" symbolic-ref HEAD refs/heads/main
+commit "$S/ends" one a.txt; commit "$S/ends" two a.txt; commit "$S/ends" three a.txt
+git -C "$S/ends" remote add origin "$S/ends.git"; git -C "$S/ends" push -q origin main; ends_first="$(git -C "$S/ends" rev-list --max-parents=0 main)"
+midway_in() {   # NAME FOLDER: a pushed branch NAME, checked out in FOLDER and stopped in the middle of a rebase onto main
+  git -C "$S/ends" worktree add -q -b "$1" "$2" "$ends_first"; commit "$2" clash a.txt; git -C "$2" push -q origin "$1"; g -C "$2" rebase main >/dev/null 2>&1
+}
+tail1="$(printf 'tail\342\200\250')"; tail2="$(printf 'tail\302\240')"; accent="$(printf 'caf\303\251')"
+midway_in "$tail1" "$S/ends-r1"; midway_in "$tail2" "$S/ends-r2"; midway_in "$accent" "$S/ends-r3"
+is "a pushed branch whose name ends in U+2028, stopped in the middle of a rebase: keep" "$(python3 "$C" branches "$S/ends" origin/main "$tail1")" "$(printf 'keep\t%s\tit is in the middle of a rebase in %s\nVERDICT: 0 removable, 1 to keep' "$tail1" "$S/ends-r1")"
+is "a pushed branch whose name ends in a no-break space, stopped in the middle of a rebase: keep" "$(python3 "$C" branches "$S/ends" origin/main "$tail2")" "$(printf 'keep\t%s\tit is in the middle of a rebase in %s\nVERDICT: 0 removable, 1 to keep' "$tail2" "$S/ends-r2")"
+o="$(LC_ALL=en_US.ISO8859-1 python3 "$C" branches "$S/ends" origin/main "$accent" 2>&1)"
+is "a pushed branch whose name is no text in the locale, stopped in the middle of a rebase: keep, and no error of Python's" "$? $(LC_ALL=C cut -f1,3 <<<"$o" | head -n 1)" "0 keep	it is in the middle of a rebase in $S/ends-r3"
+tail3="$(printf 'hunt\342\200\250')"; git -C "$S/ends" worktree add -q -b "$tail3" "$S/ends-b" main; git -C "$S/ends-b" push -q origin "$tail3"
+git -C "$S/ends-b" bisect start >/dev/null 2>&1; git -C "$S/ends-b" bisect bad >/dev/null 2>&1; git -C "$S/ends-b" bisect good "$ends_first" >/dev/null 2>&1
+is "a pushed branch whose name ends in U+2028, stopped in the middle of a bisect: keep" "$(python3 "$C" branches "$S/ends" origin/main "$tail3")" "$(printf 'keep\t%s\tit is in the middle of a bisect in %s\nVERDICT: 0 removable, 1 to keep' "$tail3" "$S/ends-b")"
 python3 "$C" branches "$S/repo" origin/nosuch topic >/dev/null 2>&1; is "an unknown base: exit" "$?" 3
 o="$(python3 "$C" branches "$S/repo" local-only topic 2>/dev/null)"; is "a base that is on no remote: exit" "$?" 3; has "a base that is on no remote: said so" "$o" "^VERDICT: error .*on no remote"
 # A tracked file git is told not to look at: an edit to it shows in no status, and goes with the worktree.
@@ -382,6 +408,14 @@ git init -q "$S/lender"; echo one > "$S/lender/k"; echo one > "$S/lender/u"; g -
 git clone -q --shared "$S/lender" "$S/borrower" 2>/dev/null; git -C "$S/borrower" update-index --skip-worktree k u; echo two > "$S/borrower/k"
 is "the clone holds no object of its own" "$(git -C "$S/borrower" count-objects -v | grep -c '^count: 0$')" "1"
 is "marked, in a clone that borrows its objects from another repository: git still reads them" "$(marks_of "$S/borrower")" "edited k  M|same u|"
+# The temporary folder borrows the checkout's objects, which makes a chain of borrowed stores one longer. At the end of a chain of
+# five `marked` answers, and at the end of a chain of six it says that it could not tell, as its usage text states.
+chain="$S/lender"; for n in 1 2 3 4 5 6; do
+  git clone -q --shared "$chain" "$S/chain$n" 2>/dev/null; chain="$S/chain$n"
+  if [[ $n -ge 5 ]]; then git -C "$chain" update-index --skip-worktree k u; echo two > "$chain/k"; fi
+done
+is "marked, in a clone at the end of a chain of five borrowed object stores: an answer" "$(marks_of "$S/chain5")" "edited k  M|same u|"
+is "marked, in a clone at the end of a chain of six: could not tell, for each path" "$(python3 "$C" marked "$S/chain6" | cut -f1,3 | tr '\t' ' ' | tr '\n' '|')" "could not tell k|could not tell u|VERDICT: 2 marked path(s): 0 edited, 0 the same, and 2 that could not be told|"
 # A split index keeps most entries in a shared file in the git folder, which the copy goes on reading.
 # With splitIndex.maxPercentChange at 0, every write of a split index writes a new shared file into the git folder.
 git init -q "$S/split"; for f in a b k; do echo one > "$S/split/$f"; done; g -C "$S/split" add -A; g -C "$S/split" commit -q -m base
@@ -474,6 +508,23 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
 mkdir "$S/stop-during" "$S/stop-during/tmp"
 o="$(TMPDIR="$S/stop-during/tmp" python3 -c "$during" "$C" marked "$S/names" 2> "$S/stop-during/err")"; rc=$?
 is "marked, sent TERM while it removes its temporary folder: the exit is 143, the folder is gone, and it printed no answer and no complaint" "$rc [$(ls -A "$S/stop-during/tmp")] [$o] [$(cat "$S/stop-during/err")]" "143 [] [] []"
+# The signal arrives while the folder is being made: after the system has made it, and before Python has noted it as a folder to
+# remove. HUP, INT, and TERM wait until Python has the note, and the folder goes as the script ends. The stand-in sends the script TERM
+# as soon as a folder has been made in the temp folder.
+making='import os, runpy, signal, sys
+mkdir, sent = os.mkdir, []
+def make(path, *args, **kwargs):
+    made = mkdir(path, *args, **kwargs)
+    if not sent and os.path.dirname(os.path.realpath(path)) == os.path.realpath(os.environ["TMPDIR"]):
+        sent.append(1)
+        os.kill(os.getpid(), signal.SIGTERM)
+    return made
+os.mkdir = make
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")'
+mkdir "$S/stop-making" "$S/stop-making/tmp"
+o="$(TMPDIR="$S/stop-making/tmp" python3 -c "$making" "$C" marked "$S/names" 2> "$S/stop-making/err")"; rc=$?
+is "marked, sent TERM while its temporary folder is being made: the exit is 143, the folder is gone, and it printed no answer and no complaint" "$rc [$(ls -A "$S/stop-making/tmp")] [$o] [$(cat "$S/stop-making/err")]" "143 [] [] []"
 # HUP and TERM at the same instant, as when a terminal closes while a supervisor stops its children: the first one handled ends the
 # script, and the other does nothing. Python prints a complaint of its own for a signal that is ignored by the time its turn comes.
 both='import os, runpy, shutil, signal, sys
@@ -516,6 +567,14 @@ o="$(python3 "$C" unpushed "$S/repo")"; has "unpushed: a linked worktree whose p
 hasnt "unpushed: such a worktree is not called missing" "$o" "^missing worktree"
 o="$(python3 "$C" branches "$S/repo" origin/main broken)"; has "branches: a pushed branch with an uncommitted file in a worktree whose path holds a line break: keep, for that file" "$o" "^keep	broken	1 uncommitted path\(s\) in $S/br\?oken$"
 git -C "$S/repo" worktree remove --force "$broken"; git -C "$S/repo" branch -q -D broken
+# A repository whose own path holds a line break: the temporary repository still borrows its objects, and a branch whose work the
+# base holds under another commit is compared, and found there. The path is written to a file that git reads a line at a time.
+git init -q --bare "$S/lf.git"; lfrepo="$S/lf"$'\n'"repo"; git init -q "$lfrepo"; git -C "$lfrepo" symbolic-ref HEAD refs/heads/main; commit "$lfrepo" base a.txt
+git -C "$lfrepo" remote add origin "$S/lf.git"; git -C "$lfrepo" push -q origin main
+git -C "$lfrepo" checkout -q -b landed; commit "$lfrepo" work b.txt; git -C "$lfrepo" checkout -q main
+commit "$lfrepo" note c.txt; g -C "$lfrepo" cherry-pick landed >/dev/null 2>&1; git -C "$lfrepo" push -q origin main
+o="$(python3 "$C" branches "$lfrepo" origin/main landed)"
+has "branches, in a repository whose path holds a line break: an unpushed branch whose work the base holds is compared, and removable" "$o" "^removable	landed	origin/main has it as the branch left it, in [0-9a-f]{12}$"
 # A path that ends in a space is read with its space: only the end of the line git printed is taken off.
 spaced="$S/ends in a space "; git init -q "$spaced"; git -C "$spaced" symbolic-ref HEAD refs/heads/main; echo one > "$spaced/k"; g -C "$spaced" add -A; g -C "$spaced" commit -q -m base
 git -C "$spaced" update-index --skip-worktree k; echo two > "$spaced/k"
@@ -548,6 +607,11 @@ is "marked, in a sparse checkout with a sparse index that expects files outside 
 o="$(python3 "$C" unpushed "$S/no"$'\033'"[31mwhere" 2>&1)"; is "a folder that is not there, with an escape character in its name: exit" "$?" 3
 has "a folder that is not there, with an escape character in its name: the error names it with a ? for the character" "$(verdict "$o")" "^VERDICT: error \(git rev-parse --is-bare-repository failed in $S/no\?\[31mwhere: "
 hasnt "a folder that is not there, with an escape character in its name: neither line it printed holds the character" "$o" $'\033'
+o="$(python3 "$C" unpushed "$S/no"$'\302\233'"31mwhere" 2>&1)"
+has "a folder that is not there, with the control character U+009B in its name: the error names it with a ? for the character" "$(verdict "$o")" "^VERDICT: error \(git rev-parse --is-bare-repository failed in $S/no\?31mwhere: "
+# An error message is put on one line before it is printed, so a tab or a line break in a path it names is a space there, and no ?.
+o="$(python3 "$C" unpushed "$S/no"$'\n'"where"$'\t'"two  spaces" 2>&1)"
+has "a folder that is not there, with a line break, a tab, and two spaces in its name: the error names it on one line, with one space for each" "$(verdict "$o")" "^VERDICT: error \(git rev-parse --is-bare-repository failed in $S/no where two spaces: "
 # A git that has no -z for its list of worktrees is asked without it, and the worktrees are read as before.
 mkdir "$S/no-z-bin"
 printf '%s\n' '#!/bin/sh' 'case " $* " in *" worktree list --porcelain -z "*) echo "error: unknown switch" >&2; exit 129;; esac' "exec \"$(command -v git)\" \"\$@\"" > "$S/no-z-bin/git"; chmod +x "$S/no-z-bin/git"
@@ -983,6 +1047,14 @@ python3 "$C" ledger "$S/no-such-file" >/dev/null 2>&1; is "a missing ledger: exi
 # A line is numbered as grep -n numbers it: a form feed starts no new line.
 printf 'one page\fand the next\n- [ ] an open line\n' > "$S/paged.md"
 is "ledger: a line after one that holds a form feed keeps its number" "$(python3 "$C" ledger "$S/paged.md" | head -n 1)" "$S/paged.md:2	- [ ] an open line"
+# Nor does a carriage return that stands alone, as a progress line holds one.
+printf 'progress 10%%\rprogress 100%%\n- [ ] an open line\n' > "$S/returned.md"
+is "the file with a carriage return has its open line where grep -n numbers it" "$(grep -n 'open line' "$S/returned.md" | cut -d: -f1)" 2
+is "ledger: a line after one that holds a carriage return keeps its number" "$(python3 "$C" ledger "$S/returned.md" | head -n 1)" "$S/returned.md:2	- [ ] an open line"
+printf -- '- [ ] a\r\n- [x] b\r\n- [ ] c\r\n' > "$S/crlf.md"
+is "ledger: a file whose lines end in a carriage return and a line feed: each open line, by its number" "$(python3 "$C" ledger "$S/crlf.md" | tr '\n' '|')" "$S/crlf.md:1	- [ ] a|$S/crlf.md:3	- [ ] c|VERDICT: 2 line(s) to read|"
+printf -- '- [ ] an open line\n' > "$S/two"$'\n'"lines.md"
+is "ledger: a file whose name holds a line break is named on one line, with a ? for the line break" "$(python3 "$C" ledger "$S/two"$'\n'"lines.md")" "$(printf '%s:1\t- [ ] an open line\nVERDICT: 1 line(s) to read' "$S/two?lines.md")"
 
 # --- secrets (the token-shaped values are built here, so that this file holds none)
 mkdir -p "$S/sec/project"; token="gh""p_$(printf 'a%.0s' $(seq 1 36))"
@@ -1095,7 +1167,10 @@ o2="$(bash -c 'cd "$1" && python3 "$0" processes "$1"; exit 0' "$C" "$S/work")";
 has "and the others still are" "$o2" "^$in_dir	"
 start="$(awk -F'\t' -v p="$in_dir" '$1 == p {print $2}' <<<"$o")"
 mkdir "$S/c-only"; printf '%s\n' '#!/bin/sh' '[ "$LC_ALL" = C ] || { echo "ps: asked in a locale other than C" >&2; exit 1; }' "exec \"$(command -v ps)\" \"\$@\"" > "$S/c-only/ps"; chmod +x "$S/c-only/ps"
-o="$(LC_ALL=en_US.UTF-8 PATH="$S/c-only:$PATH" python3 "$C" processes "$S/work" 2>/dev/null)"; is "ps is asked for its dates in the C locale, whatever the caller's" "$(awk -F'\t' -v p="$in_dir" '$1 == p {print $2}' <<<"$o")" "$start"
+if command -v lsof >/dev/null; then   # where there is a /proc, lsof is not asked, and need not be there
+  printf '%s\n' '#!/bin/sh' '[ "$LC_ALL" = C ] || { echo "lsof: asked in a locale other than C" >&2; exit 1; }' "exec \"$(command -v lsof)\" \"\$@\"" > "$S/c-only/lsof"; chmod +x "$S/c-only/lsof"
+fi
+o="$(LC_ALL=en_US.UTF-8 PATH="$S/c-only:$PATH" python3 "$C" processes "$S/work" 2>/dev/null)"; is "ps is asked for its dates, and lsof for its names, in the C locale, whatever the caller's" "$(awk -F'\t' -v p="$in_dir" '$1 == p {print $2}' <<<"$o")" "$start"
 o="$(python3 "$C" processes "$S/link")"
 has "the folder given through a symlink: a command that names the real path" "$o" "^$by_cmd	.*command"
 has "the folder given through a symlink: a command that names the link" "$o" "^$by_link	.*command"
@@ -1105,18 +1180,88 @@ has "a grandchild of the given pid" "$o" "^$grandchild	.*descendant"
 sh -c 'exit 0' & gone=$!; wait "$gone"
 o="$(python3 "$C" processes --descendants-of "$gone" 2>/dev/null)"; is "descendants of a pid that is not running: exit" "$?" 3; has "descendants of a pid that is not running: an error, not clean" "$o" "^VERDICT: error .*no such process is running"
 o="$(bash -c 'python3 "$0" processes --descendants-of $$; exit $?' "$C")"; is "a pid with no other descendant: exit" "$?" 0; is "a pid with no other descendant: this script's own ps is not counted" "$(verdict "$o")" "VERDICT: clean"
-# A folder whose path holds what lsof prints in another form: a backslash, a letter with an accent (where the locale is C), a line
-# break, another control character, and U+2028, which Python's splitlines() breaks a line at. A process whose working directory it is
-# is found all the same, in the C locale and in a UTF-8 one, and a caret and a letter of the folder's own name are read as they are.
-# The folder is printed with a ? for a control character, whichever way it was read.
-sep="$(printf '\342\200\250')"; odd1="$S/back\\slash café ^B"$'\n'"x${sep}y"; odd2="$S/ctl"$'\001'"x"; mkdir "$odd1" "$odd2"
+# A folder whose path holds what lsof prints in another form: a backslash, a letter with an accent, a line break, another control
+# character, and U+2028. A process whose working directory it is is found all the same, whether the caller's locale is C or a UTF-8
+# one. A control character that lsof prints as a caret and a letter cannot be told from a caret and a letter of the name's own, and
+# the control character U+001C is printed as a caret and a backslash, which reads as the start of another form. So what lsof printed
+# is compared with the folder as lsof prints a name: a folder that holds a control character alone, one that holds both a control
+# character and a caret before a letter, and one that holds U+001C before an n are each found. The directory is shown as lsof printed
+# it, with what follows a backslash read back.
+sep="$(printf '\342\200\250')"; odd1="$S/back\\slash café ^B"$'\n'"x${sep}y"; odd2="$S/ctl"$'\001'"x"; odd3="$S/mix"$'\001'"y^Bz"; odd4="$S/fs"$'\034'"n"; mkdir "$odd1" "$odd2" "$odd3" "$odd4"
 (cd "$odd1" && exec sleep 340) & in_odd1=$!; started="$started $in_odd1"
-(cd "$odd2" && exec sleep 341) & in_odd2=$!; started="$started $in_odd2"; sleep 0.5
-for loc in C en_US.UTF-8; do
+(cd "$odd2" && exec sleep 341) & in_odd2=$!; started="$started $in_odd2"
+(cd "$odd3" && exec sleep 343) & in_odd3=$!; started="$started $in_odd3"
+(cd "$odd4" && exec sleep 347) & in_odd4=$!; started="$started $in_odd4"; sleep 0.5
+# Where there is a /proc, the system names a working directory exactly, and the control character in it is printed as a ?. Where lsof
+# is asked, U+001C and the n after it are shown as the caret and the line break that lsof's text for them reads back as.
+ctl_a='^A'; fs_n='^?'; if [[ -d /proc/self ]]; then ctl_a='?'; fs_n='?n'; fi
+# Where the system has no en_US.UTF-8 locale, a round in it would be a second round in the C locale: it is left out, and said so.
+locs="C"; if grep -qiE '^en_US\.utf-?8$' <<<"$(locale -a 2>/dev/null)"; then locs="C en_US.UTF-8"; else echo "note: no en_US.UTF-8 locale here, so the cases in a UTF-8 locale are not run"; fi
+for loc in $locs; do
   o="$(LC_ALL=$loc python3 "$C" processes "$odd1")"; is "processes, in the $loc locale, a folder with a backslash, an accent, a caret, a line break, and U+2028 in its name: the process in it is found by its working directory" "$? $(grep "^$in_odd1	" <<<"$o" | cut -f5,6)" "1 cwd	$S/back\\slash café ^B?x${sep}y"
-  o="$(LC_ALL=$loc python3 "$C" processes "$odd2")"; is "processes, in the $loc locale, a folder with a control character in its name: the process in it is found by its working directory" "$? $(grep "^$in_odd2	" <<<"$o" | cut -f5,6)" "1 cwd	$S/ctl?x"
+  o="$(LC_ALL=$loc python3 "$C" processes "$odd2")"; is "processes, in the $loc locale, a folder with a control character in its name: the process in it is found by its working directory" "$? $(grep "^$in_odd2	" <<<"$o" | cut -f5,6)" "1 cwd	$S/ctl${ctl_a}x"
+  o="$(LC_ALL=$loc python3 "$C" processes "$odd3")"; is "processes, in the $loc locale, a folder with both a control character and a caret before a letter in its name: the process in it is found by its working directory" "$? $(grep "^$in_odd3	" <<<"$o" | cut -f5,6)" "1 cwd	$S/mix${ctl_a}y^Bz"
+  o="$(LC_ALL=$loc python3 "$C" processes "$odd4")"; is "processes, in the $loc locale, a folder with the control character U+001C before an n in its name: the process in it is found by its working directory" "$? $(grep "^$in_odd4	" <<<"$o" | cut -f5,6)" "1 cwd	$S/fs${fs_n}"
 done
-kill "$in_odd1" "$in_odd2" 2>/dev/null; wait "$in_odd1" "$in_odd2" 2>/dev/null; forget "$in_odd1"; forget "$in_odd2"
+kill "$in_odd1" "$in_odd2" "$in_odd3" "$in_odd4" 2>/dev/null; wait "$in_odd1" "$in_odd2" "$in_odd3" "$in_odd4" 2>/dev/null; forget "$in_odd1"; forget "$in_odd2"; forget "$in_odd3"; forget "$in_odd4"
+# A caret and an at-sign in a folder's name are those two characters. Read as a control character they would be the one byte that no
+# path holds, which Python refuses in a path: the script would end on an error of Python's, whichever folder it was asked about.
+mkdir "$S/pkg^@1.0" "$S/nobody-here"; (cd "$S/pkg^@1.0" && exec sleep 348) & in_at=$!; started="$started $in_at"; sleep 0.5
+o="$(python3 "$C" processes "$S/pkg^@1.0" 2>&1)"; is "processes, a folder with a caret and an at-sign in its name: the process in it is found by its working directory" "$? $(grep "^$in_at	" <<<"$o" | cut -f5,6)" "1 cwd	$S/pkg^@1.0"
+o="$(python3 "$C" processes "$S/nobody-here" 2>&1)"; is "processes, asked about another folder while a process is in one with a caret and an at-sign in its name: clean, and nothing else printed" "$? $o" "0 VERDICT: clean"
+kill "$in_at" 2>/dev/null; wait "$in_at" 2>/dev/null; forget "$in_at"
+# An lsof that prints a name another way than lsof 4.91 does, here as it is, still has an ordinary folder found: what it printed is
+# read back, which leaves such a name as it is, and compared with the folder. The name holds U+2028, which Python's splitlines()
+# breaks a line at, so what lsof prints is cut into lines at a line feed alone.
+mkdir "$S/raw-lsof" "$S/raw café${sep}x"; (cd "$S/raw café${sep}x" && exec sleep 349) & in_raw=$!; started="$started $in_raw"; sleep 0.5
+printf '%s\n' '#!/bin/sh' "printf 'p%s\\nn/\\np%s\\nn%s\\n' \"\$PPID\" '$in_raw' '$S/raw café${sep}x'" > "$S/raw-lsof/lsof"; chmod +x "$S/raw-lsof/lsof"
+o="$(PATH="$S/raw-lsof:$PATH" python3 "$C" processes "$S/raw café${sep}x")"; is "processes, with an lsof that prints a name as it is: the process in a folder with an accent and U+2028 in its name is found by its working directory" "$? $(grep "^$in_raw	" <<<"$o" | cut -f5,6)" "1 cwd	$S/raw café${sep}x"
+kill "$in_raw" 2>/dev/null; wait "$in_raw" 2>/dev/null; forget "$in_raw"
+# Every byte a name can hold below 0x80, in one folder's name: lsof prints most of them in another form, and the folder is spelled as
+# lsof prints a name before the two are compared, so a byte spelled another way than lsof prints it would leave the process unfound.
+# Python makes the folder and stops the process it starts there: a shell is not sure to carry every one of these bytes in a variable.
+o="$(PYTHONDONTWRITEBYTECODE=1 python3 - "$C" "$S" <<'PYEOF'
+import os, subprocess, sys, time
+inside = os.path.join(os.fsencode(sys.argv[2]), b"every" + bytes(b for b in range(1, 128) if b != 0x2f), b"inside")
+os.makedirs(inside)
+p = subprocess.Popen(["sleep", "350"], cwd=inside)
+try:
+    time.sleep(0.5)
+    out = subprocess.run([sys.executable, sys.argv[1], "processes", os.path.dirname(inside)], capture_output=True).stdout.decode("utf-8", "replace")
+finally:
+    p.terminate(); p.wait()
+print([line.split("\t")[4] for line in out.split("\n") if line.startswith(f"{p.pid}\t")])
+PYEOF
+)"
+is "processes, a folder whose name holds every byte below 0x80 but the slash: a process in a folder inside it is found by its working directory" "$o" "['cwd']"
+# What lsof printed is compared with a folder as lsof prints a name, for a name that came from lsof. A name the system gave exactly,
+# as /proc gives one, is compared as it is: a folder named with a caret and a letter is then not the folder named with the control
+# character. The first line printed is one path with a byte of every form in it, as lsof prints it.
+o="$(PYTHONDONTWRITEBYTECODE=1 python3 - "$C" <<'PYEOF'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("close_check", sys.argv[1]); cc = importlib.util.module_from_spec(spec); spec.loader.exec_module(cc)
+print(cc.as_lsof("a\\b\x08c\td\ne\x0cf\rg\x01h\x0bi\x1cj\x1fk\x7fl \u00e9^Z~" + os.fsdecode(b"\xff")))
+ctl, caret, fs = "/nowhere/x\x01y", "/nowhere/x^Ay", "/nowhere/f\x1cn"
+print(cc.is_under(caret, caret, [ctl]), cc.is_under(caret + "/in", caret + "/in", [ctl]), cc.is_under(caret, caret, [caret]),
+      cc.is_under(cc.lsof_name("/nowhere/f^\\n"), "/nowhere/f^\\n", [fs]), cc.is_under(caret, None, [ctl]), cc.is_under(ctl, None, [ctl]),
+      cc.is_under("/nowhere/x^Ayz", "/nowhere/x^Ayz", [ctl]), cc.lsof_name("a\\x41b\\x00c\\\\x41d") == "aAb\\x00c\\x41d")
+PYEOF
+)"
+is "a path is spelled as lsof prints one, each byte in its form; what lsof printed is compared with that, for the folder itself, for what is inside it, for a folder named with the caret and the letter, and for U+001C before an n; an exact name is compared as it is; a longer name is no match; and what lsof printed is read back, but for a doubled backslash and for the byte no path holds" "$o" 'a\\b\bc\td\ne\ff\rg^Ah^Ki^\j^_k\x7fl \xc3\xa9^Z~^?
+True True True True False True False True'
+# A folder given in another case than the filesystem holds it in, or with an accented letter composed another way, where the filesystem
+# takes the one for the other (as macOS's does): lsof prints the name the filesystem holds, and the folder is looked for under it.
+mkdir "$S/Cased" "$S/$(printf 'cafe\314\201')"
+if [[ -d "$S/cased" ]]; then
+  (cd "$S/Cased" && exec sleep 344) & in_cased=$!; started="$started $in_cased"; sleep 0.5
+  o="$(python3 "$C" processes "$S/cased")"; is "processes, given a folder in another case than the filesystem holds it in: the process in it is found, under the name the filesystem holds" "$? $(grep "^$in_cased	" <<<"$o" | cut -f5,6)" "1 cwd	$S/Cased"
+  kill "$in_cased" 2>/dev/null; wait "$in_cased" 2>/dev/null; forget "$in_cased"
+fi
+if [[ -d "$S/$(printf 'caf\303\251')" ]]; then
+  (cd "$S/$(printf 'cafe\314\201')" && exec sleep 345) & in_composed=$!; started="$started $in_composed"; sleep 0.5
+  o="$(python3 "$C" processes "$S/$(printf 'caf\303\251')")"; is "processes, given a folder with an accented letter composed another way than the filesystem holds it: the process in it is found" "$? $(grep "^$in_composed	" <<<"$o" | cut -f5,6)" "1 cwd	$S/$(printf 'cafe\314\201')"
+  kill "$in_composed" 2>/dev/null; wait "$in_composed" 2>/dev/null; forget "$in_composed"
+fi
 # A command line may hold a form feed, which Python's splitlines() breaks a line at: what follows it is no row of ps. The stand-in
 # adds one row to what ps prints, for a pid no system gives out, with a form feed and then what reads as the row of another.
 mkdir "$S/ff-ps"; printf '%s\n' '#!/bin/sh' "\"$(command -v ps)\" \"\$@\" || exit" 'printf "99999998 %s 0 S Mon Dec 28 00:00:00 2026 x\f99999999 %s 0 S Mon Dec 28 00:00:00 2026 y\n" "$ANC" "$ANC"' > "$S/ff-ps/ps"; chmod +x "$S/ff-ps/ps"

@@ -90,7 +90,11 @@ Usage:
       The merges are made in a temporary repository that reads this one's
       objects and none of its settings or the user's: a merge driver or a
       `merge` attribute can answer a merge with one side's lines, and the
-      trees a merge builds would otherwise be written here. History is read
+      trees a merge builds would otherwise be written here. That makes a
+      chain of borrowed object stores (`objects/info/alternates`) one
+      longer: in a repository at the end of a chain of six, a branch whose
+      head is on no remote is kept as one that could not be compared.
+      History is read
       as it is stored, without this checkout's replace refs or grafts file.
       BASE must itself be on a remote (origin/main, not main). It removes
       nothing, and its merges add no object to the repository. Git may set
@@ -125,18 +129,23 @@ Usage:
       as it resolves, also where it is written with a doubled slash, a `.`
       or a `..`, glued to an option, or followed by a bracket or a question
       mark. One that reaches a DIR through another symlink, writes it with
-      an escaped space or as %20, or respells the inside of a DIR whose
-      name holds a space, is found only by its working directory. So is one
-      that names a DIR whose path holds a character outside printable ASCII:
-      ps is asked in the C locale, where it prints such a character in
-      another form. Working directories are read from /proc, or with lsof
-      where there is none. lsof is asked in the C locale, and what it prints
-      for a working directory is compared with each DIR as lsof prints a
-      name (checked against lsof 4.91, on macOS). It prints a control
-      character as a caret and a letter, so a process in a folder named with
-      a caret and a letter is also listed for a folder named with the
-      control character in its place, and the other way round. The directory
-      is shown as lsof printed it, with what follows a backslash read back.
+      an escaped space or as %20, writes it in a case that is neither the
+      one given nor the one the filesystem holds, or respells the inside of
+      a DIR whose name holds a space, is found only by its working
+      directory. So is one that names a DIR whose path holds a character
+      outside printable ASCII: ps is asked in the C locale, where it prints
+      such a character in another form. Working directories are read from
+      /proc, or with lsof where there is none. lsof is asked in the C
+      locale, and what it prints for a working directory is compared with
+      each DIR as lsof prints a name (checked against lsof 4.91, on macOS).
+      It prints a control character as a caret and another character, so a
+      process in a folder named with those two is also listed for a folder
+      named with the control character in their place, and the other way
+      round. For U+001C the other character is a backslash, which runs into
+      what follows it: U+001C and a tab are printed as a caret, a backslash,
+      and a `t` are. The directory is shown as lsof printed it, with what
+      follows a backslash read back, which after a caret may not be the
+      folder's name.
       A DIR given in another case than the filesystem holds it in, or with
       an accented letter composed another way, is also looked for under the
       name the filesystem holds, where the system can say it (macOS);
@@ -236,10 +245,13 @@ GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_
 
 class Failed(Exception):
     """The question could not be answered. The message is one line, however many a command
-    printed: it goes into a branch's line and into the verdict line."""
+    printed: it goes into a branch's line and into the verdict line. A run of spaces, tabs,
+    and line breaks in it is one space. str.split() would take more for white space, a
+    no-break space and the control characters U+001C to U+001F among them, and those are
+    printed as they are in a path anywhere else: a control character as a `?`."""
 
     def __str__(self):
-        return plain(" ".join(super().__str__().split()))
+        return plain(re.sub(r"[ \t\r\n]+", " ", super().__str__()).strip(" "))
 
 
 class Scratch(tempfile.TemporaryDirectory):
@@ -1000,10 +1012,14 @@ def cmd_ledger(files):
             lines = open(path, encoding="utf-8", errors="replace", newline="\n").read().split("\n")
         except OSError as e:
             raise Failed(f"cannot read {path}: {e.strerror}")
-        for number, line in enumerate(lines, 1):
-            if (MARKS.search(line) or UNTICKED.match(line)) and not TICKED.match(line):
-                found += 1
-                print(f"{plain(path)}:{number}\t{line.strip()}")
+        for number, whole in enumerate(lines, 1):
+            # A carriage return starts no new number, and what follows one is still read by
+            # itself: a ticked box must not hide an open item that comes after it on the same
+            # line, and no carriage return is printed for a terminal to obey.
+            for line in whole.split("\r"):
+                if (MARKS.search(line) or UNTICKED.match(line)) and not TICKED.match(line):
+                    found += 1
+                    print(f"{plain(path)}:{number}\t{line.strip()}")
     print(f"VERDICT: {found} line(s) to read")
     return 0
 
@@ -1111,7 +1127,8 @@ def as_lsof(path):
     """path as lsof prints a name in the C locale (lsof 4.91 on macOS, as run on
     2026-12-28): a backslash doubled; a backspace, a tab, a line break, a form feed, and a
     carriage return as a backslash and a letter; any other control character below U+0020 as
-    a caret and a letter; and the delete character and every byte that is not ASCII as a
+    a caret and the character 0x40 above it, which is a letter or one of `[`, a backslash,
+    `]`, `^`, and `_`; and the delete character and every byte that is not ASCII as a
     backslash, an x, and two hexadecimal digits. The byte 0xff is a caret and a question
     mark: that one is read from lsof's code and was not seen in a run, since the filesystem
     there takes no name that holds it."""
@@ -1129,7 +1146,7 @@ def as_lsof(path):
 def is_under(cwd, printed, roots):
     """Whether a working directory is one of roots or inside one. cwd is its name, and
     printed is that name as lsof printed it, or None when the system gave the name exactly.
-    What lsof prints can be read back in more than one way (a caret and a letter may be a
+    What lsof prints can be read back in more than one way (a caret and the character after it may be a
     control character or themselves), so cwd is not always the name. What lsof printed is
     therefore also compared with each root as lsof prints a name: a process in a folder is
     found whatever the folder's name holds, and one in a folder whose name lsof prints the
@@ -1144,18 +1161,21 @@ def as_stored(path):
     """path as the filesystem holds it, where the system can say (F_GETPATH, on macOS), and
     path itself elsewhere. A filesystem that takes `work` for `Work`, or one way of
     composing an accented letter for another, opens a folder under a name that is not the
-    one lsof prints for it."""
+    one lsof prints for it. The folder is opened for search, or else for reading: its mode
+    may allow one and not the other. One that allows neither is looked for as it was given."""
     if not hasattr(fcntl, "F_GETPATH"):
         return path
-    try:
-        fd = os.open(path, os.O_RDONLY)
+    for how in (getattr(os, "O_SEARCH", os.O_RDONLY), os.O_RDONLY):
         try:
-            stored = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
-        finally:
-            os.close(fd)
-    except OSError:
-        return path
-    return os.fsdecode(stored) or path
+            fd = os.open(path, how)
+            try:
+                stored = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
+            finally:
+                os.close(fd)
+        except OSError:
+            continue
+        return os.fsdecode(stored) or path
+    return path
 
 
 def working_dirs(pids):

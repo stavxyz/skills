@@ -28,7 +28,7 @@ started_at() { LC_ALL=C ps -o lstart= -p "$1" | xargs; }   # as `processes` prin
 S="$(mktemp -d "${TMPDIR:-/tmp}/close-check-test.XXXXXX")" && S="$(cd "$S" && pwd -P)"
 started=""
 # shellcheck disable=SC2154  # p is the trap's own loop variable
-trap 'for p in $started; do kill -KILL "$p" 2>/dev/null; done; chmod 700 "$S/sec/locked" 2>/dev/null; chmod 600 "$S/sec/sealed.txt" 2>/dev/null' EXIT
+trap 'for p in $started; do kill -KILL "$p" 2>/dev/null; done; chmod 700 "$S/sec/locked" "$S/NoList" "$S/NoEnter" "$S/Shut" 2>/dev/null; chmod 600 "$S/sec/sealed.txt" 2>/dev/null' EXIT
 # A pid this test has waited for is free for the system to give to another process, so it leaves the list of what to kill at the end.
 forget() { started=" $started "; started="${started// $1 / }"; }
 g() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c protocol.file.allow=always "$@"; }
@@ -200,7 +200,8 @@ o="$(python3 "$C" branches "$S/repo" origin/main hunt)"; has "a pushed branch st
 is "nothing was removed" "$(git -C "$S/repo" for-each-ref refs/heads | wc -l | tr -d ' ')" 11
 # The file that names the branch a rebase or a bisect is on is read as bytes, and only the end of its line is taken off. A branch
 # whose name ends in a character that Python's strip() takes off (U+2028, a no-break space) is kept like any other, and so is one
-# whose name is no text in the locale: read as text, the name matched no branch, and a pushed branch read as removable.
+# whose name the locale reads as another name (ISO8859-1, where every byte is a character) or as no text at all (US-ASCII): read as
+# text, the name matched no branch and a pushed branch read as removable, or the script ended on an error of Python's.
 git init -q --bare "$S/ends.git"; git init -q "$S/ends"; git -C "$S/ends" symbolic-ref HEAD refs/heads/main
 commit "$S/ends" one a.txt; commit "$S/ends" two a.txt; commit "$S/ends" three a.txt
 git -C "$S/ends" remote add origin "$S/ends.git"; git -C "$S/ends" push -q origin main; ends_first="$(git -C "$S/ends" rev-list --max-parents=0 main)"
@@ -212,7 +213,9 @@ midway_in "$tail1" "$S/ends-r1"; midway_in "$tail2" "$S/ends-r2"; midway_in "$ac
 is "a pushed branch whose name ends in U+2028, stopped in the middle of a rebase: keep" "$(python3 "$C" branches "$S/ends" origin/main "$tail1")" "$(printf 'keep\t%s\tit is in the middle of a rebase in %s\nVERDICT: 0 removable, 1 to keep' "$tail1" "$S/ends-r1")"
 is "a pushed branch whose name ends in a no-break space, stopped in the middle of a rebase: keep" "$(python3 "$C" branches "$S/ends" origin/main "$tail2")" "$(printf 'keep\t%s\tit is in the middle of a rebase in %s\nVERDICT: 0 removable, 1 to keep' "$tail2" "$S/ends-r2")"
 o="$(LC_ALL=en_US.ISO8859-1 python3 "$C" branches "$S/ends" origin/main "$accent" 2>&1)"
-is "a pushed branch whose name is no text in the locale, stopped in the middle of a rebase: keep, and no error of Python's" "$? $(LC_ALL=C cut -f1,3 <<<"$o" | head -n 1)" "0 keep	it is in the middle of a rebase in $S/ends-r3"
+is "a pushed branch whose name the locale reads as another name, stopped in the middle of a rebase: keep, and no error of Python's" "$? $(LC_ALL=C cut -f1,3 <<<"$o" | head -n 1)" "0 keep	it is in the middle of a rebase in $S/ends-r3"
+o="$(LC_ALL=en_US.US-ASCII python3 "$C" branches "$S/ends" origin/main "$accent" 2>&1)"
+is "the same branch in a locale that takes its name for no text at all: keep, and no error of Python's" "$? $(LC_ALL=C cut -f1,3 <<<"$o" | head -n 1)" "0 keep	it is in the middle of a rebase in $S/ends-r3"
 tail3="$(printf 'hunt\342\200\250')"; git -C "$S/ends" worktree add -q -b "$tail3" "$S/ends-b" main; git -C "$S/ends-b" push -q origin "$tail3"
 git -C "$S/ends-b" bisect start >/dev/null 2>&1; git -C "$S/ends-b" bisect bad >/dev/null 2>&1; git -C "$S/ends-b" bisect good "$ends_first" >/dev/null 2>&1
 is "a pushed branch whose name ends in U+2028, stopped in the middle of a bisect: keep" "$(python3 "$C" branches "$S/ends" origin/main "$tail3")" "$(printf 'keep\t%s\tit is in the middle of a bisect in %s\nVERDICT: 0 removable, 1 to keep' "$tail3" "$S/ends-b")"
@@ -416,6 +419,15 @@ chain="$S/lender"; for n in 1 2 3 4 5 6; do
 done
 is "marked, in a clone at the end of a chain of five borrowed object stores: an answer" "$(marks_of "$S/chain5")" "edited k  M|same u|"
 is "marked, in a clone at the end of a chain of six: could not tell, for each path" "$(python3 "$C" marked "$S/chain6" | cut -f1,3 | tr '\t' ' ' | tr '\n' '|')" "could not tell k|could not tell u|VERDICT: 2 marked path(s): 0 edited, 0 the same, and 2 that could not be told|"
+# `branches` makes its merges in a temporary repository that borrows the objects too. At the end of a chain of five it compares a
+# branch, and at the end of a chain of six it keeps the branch as one that could not be compared, as its usage text states.
+for n in 5 6; do
+  git clone -q --shared "$S/chain$((n - 1))" "$S/chain${n}b" 2>/dev/null; git -C "$S/chain${n}b" checkout -q -b topic
+  echo two > "$S/chain${n}b/k"; g -C "$S/chain${n}b" commit -q -a -m two; git -C "$S/chain${n}b" checkout -q -
+done
+chain_base="origin/$(git -C "$S/chain5b" symbolic-ref --short HEAD)"
+has "branches, in a clone at the end of a chain of five borrowed object stores: the branch is compared with the base" "$(python3 "$C" branches "$S/chain5b" "$chain_base" topic)" "^keep	topic	1 commit\(s\) of work found in none of the 1 commit\(s\) of $chain_base "
+has "branches, in a clone at the end of a chain of six: the branch is kept as one that could not be compared" "$(python3 "$C" branches "$S/chain6b" "$chain_base" topic)" "^keep	topic	1 commit\(s\) that could not be compared with $chain_base "
 # A split index keeps most entries in a shared file in the git folder, which the copy goes on reading.
 # With splitIndex.maxPercentChange at 0, every write of a split index writes a new shared file into the git folder.
 git init -q "$S/split"; for f in a b k; do echo one > "$S/split/$f"; done; g -C "$S/split" add -A; g -C "$S/split" commit -q -m base
@@ -525,6 +537,23 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
 mkdir "$S/stop-making" "$S/stop-making/tmp"
 o="$(TMPDIR="$S/stop-making/tmp" python3 -c "$making" "$C" marked "$S/names" 2> "$S/stop-making/err")"; rc=$?
 is "marked, sent TERM while its temporary folder is being made: the exit is 143, the folder is gone, and it printed no answer and no complaint" "$rc [$(ls -A "$S/stop-making/tmp")] [$o] [$(cat "$S/stop-making/err")]" "143 [] [] []"
+# The signals that were held back while the folder was made are let go again, and no other: a caller that had one of them blocked
+# still has it blocked, and only that one more than before.
+o="$(PYTHONDONTWRITEBYTECODE=1 python3 - "$C" <<'PYEOF'
+import importlib.util, signal, sys
+spec = importlib.util.spec_from_file_location("close_check", sys.argv[1]); cc = importlib.util.module_from_spec(spec); spec.loader.exec_module(cc)
+def blocked():
+    return set(signal.pthread_sigmask(signal.SIG_BLOCK, []))
+before = blocked()
+with cc.Scratch():
+    free = blocked()
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGHUP])
+with cc.Scratch():
+    held = blocked()
+print(free == before, held == before | {signal.SIGHUP})
+PYEOF
+)"
+is "a temporary folder is made with the signals put back as they were: no more blocked than before, and HUP still blocked for a caller that had it blocked" "$o" "True True"
 # HUP and TERM at the same instant, as when a terminal closes while a supervisor stops its children: the first one handled ends the
 # script, and the other does nothing. Python prints a complaint of its own for a signal that is ignored by the time its turn comes.
 both='import os, runpy, shutil, signal, sys
@@ -612,6 +641,10 @@ has "a folder that is not there, with the control character U+009B in its name: 
 # An error message is put on one line before it is printed, so a tab or a line break in a path it names is a space there, and no ?.
 o="$(python3 "$C" unpushed "$S/no"$'\n'"where"$'\t'"two  spaces" 2>&1)"
 has "a folder that is not there, with a line break, a tab, and two spaces in its name: the error names it on one line, with one space for each" "$(verdict "$o")" "^VERDICT: error \(git rev-parse --is-bare-repository failed in $S/no where two spaces: "
+# Only a run of spaces, tabs, and line breaks becomes a space there. Another control character is a ?, as in a path, and a no-break
+# space or U+2028 stays as it is, though Python takes each of them for white space.
+o="$(python3 "$C" unpushed "$S/no"$'\034'"a"$'\013'"b"$'\302\205'"c"$'\302\240'"d"$'\342\200\250'"e" 2>&1)"
+has "a folder that is not there, with U+001C, a vertical tab, U+0085, a no-break space, and U+2028 in its name: the error names it with a ? for each of the first three, and with the other two as they are" "$(verdict "$o")" "^VERDICT: error \(git rev-parse --is-bare-repository failed in $S/no\?a\?b\?c"$'\302\240'"d"$'\342\200\250'"e: "
 # A git that has no -z for its list of worktrees is asked without it, and the worktrees are read as before.
 mkdir "$S/no-z-bin"
 printf '%s\n' '#!/bin/sh' 'case " $* " in *" worktree list --porcelain -z "*) echo "error: unknown switch" >&2; exit 129;; esac' "exec \"$(command -v git)\" \"\$@\"" > "$S/no-z-bin/git"; chmod +x "$S/no-z-bin/git"
@@ -1055,6 +1088,11 @@ printf -- '- [ ] a\r\n- [x] b\r\n- [ ] c\r\n' > "$S/crlf.md"
 is "ledger: a file whose lines end in a carriage return and a line feed: each open line, by its number" "$(python3 "$C" ledger "$S/crlf.md" | tr '\n' '|')" "$S/crlf.md:1	- [ ] a|$S/crlf.md:3	- [ ] c|VERDICT: 2 line(s) to read|"
 printf -- '- [ ] an open line\n' > "$S/two"$'\n'"lines.md"
 is "ledger: a file whose name holds a line break is named on one line, with a ? for the line break" "$(python3 "$C" ledger "$S/two"$'\n'"lines.md")" "$(printf '%s:1\t- [ ] an open line\nVERDICT: 1 line(s) to read' "$S/two?lines.md")"
+# A carriage return starts no new line for grep -n, and what follows one is still read by itself: a ticked box hides no open item
+# that comes after it on the same line, and no carriage return is printed for a terminal to obey.
+printf -- '- [x] done\r- [ ] still open\rTODO rotate the key\r' > "$S/old-mac.md"
+o="$(python3 "$C" ledger "$S/old-mac.md")"
+is "ledger: a file whose lines end in a carriage return alone: each open item after a ticked box is listed, under the one number grep -n gives the file, and no carriage return is printed" "$(tr -cd '\r' <<<"$o" | wc -c | tr -d ' ') $(tr '\n' '|' <<<"$o")" "0 $S/old-mac.md:1	- [ ] still open|$S/old-mac.md:1	TODO rotate the key|VERDICT: 2 line(s) to read|"
 
 # --- secrets (the token-shaped values are built here, so that this file holds none)
 mkdir -p "$S/sec/project"; token="gh""p_$(printf 'a%.0s' $(seq 1 36))"
@@ -1261,6 +1299,27 @@ if [[ -d "$S/$(printf 'caf\303\251')" ]]; then
   (cd "$S/$(printf 'cafe\314\201')" && exec sleep 345) & in_composed=$!; started="$started $in_composed"; sleep 0.5
   o="$(python3 "$C" processes "$S/$(printf 'caf\303\251')")"; is "processes, given a folder with an accented letter composed another way than the filesystem holds it: the process in it is found" "$? $(grep "^$in_composed	" <<<"$o" | cut -f5,6)" "1 cwd	$S/$(printf 'cafe\314\201')"
   kill "$in_composed" 2>/dev/null; wait "$in_composed" 2>/dev/null; forget "$in_composed"
+fi
+# A command line that names the folder as the filesystem holds it is found when the folder is given in another case.
+if [[ -d "$S/cased" ]]; then
+  python3 -c 'import time; time.sleep(361)' "$S/Cased/a-file" & names_cased=$!; started="$started $names_cased"; sleep 0.5
+  o="$(python3 "$C" processes "$S/cased")"; is "processes, given a folder in another case than the filesystem holds it in: a command line that names it as the filesystem holds it is found" "$(grep "^$names_cased	" <<<"$o" | cut -f5)" "command"
+  kill "$names_cased" 2>/dev/null; wait "$names_cased" 2>/dev/null; forget "$names_cased"
+fi
+# The name the filesystem holds is asked through the folder opened for search, or else for reading: a folder that may be entered and
+# not listed, and one that may be listed and not entered, are both found when given in another case. A folder that may be neither is
+# looked for as it was given, and the script goes on.
+if [[ "$(id -u)" != 0 ]]; then   # root opens a folder whatever its mode says
+  mkdir "$S/NoList" "$S/NoEnter" "$S/Shut"
+  (cd "$S/NoList" && exec sleep 362) & in_nolist=$!; (cd "$S/NoEnter" && exec sleep 363) & in_noenter=$!; (cd "$S/Shut" && exec sleep 364) & in_shut=$!
+  started="$started $in_nolist $in_noenter $in_shut"; sleep 0.5; chmod 311 "$S/NoList"; chmod 444 "$S/NoEnter"; chmod 000 "$S/Shut"
+  o="$(python3 "$C" processes "$S/Shut" 2>&1)"; is "processes, given a folder that may be neither listed nor entered: the process in it is found, and the script ends on no error of Python's" "$? $(grep "^$in_shut	" <<<"$o" | cut -f5,6) $(grep -c Traceback <<<"$o")" "1 cwd	$S/Shut 0"
+  if [[ -d "$S/cased" ]]; then
+    o="$(python3 "$C" processes "$S/nolist")"; is "processes, given in another case a folder that may be entered and not listed: the process in it is found" "$? $(grep "^$in_nolist	" <<<"$o" | cut -f5,6)" "1 cwd	$S/NoList"
+    o="$(python3 "$C" processes "$S/noenter")"; is "processes, given in another case a folder that may be listed and not entered: the process in it is found" "$? $(grep "^$in_noenter	" <<<"$o" | cut -f5,6)" "1 cwd	$S/NoEnter"
+  fi
+  chmod 700 "$S/NoList" "$S/NoEnter" "$S/Shut"
+  kill "$in_nolist" "$in_noenter" "$in_shut" 2>/dev/null; wait "$in_nolist" "$in_noenter" "$in_shut" 2>/dev/null; forget "$in_nolist"; forget "$in_noenter"; forget "$in_shut"
 fi
 # A command line may hold a form feed, which Python's splitlines() breaks a line at: what follows it is no row of ps. The stand-in
 # adds one row to what ps prints, for a pid no system gives out, with a form feed and then what reads as the row of another.

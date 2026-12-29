@@ -36,8 +36,8 @@ again a folder it had locked, so this script does that for it.
              once, those whose label contains any of them
 
 Run it after changing close-check.py or its test, as an ordinary user: as root
-the test skips its two cases about files a user may not read, and their
-mutations read as MISSED. So does, on another system, a mutation whose label
+the test skips its cases about files and folders a user may not open, and
+their mutations read as MISSED. So does, on another system, a mutation whose label
 ends in one of two notes. "(seen only where lsof is asked)": the mutation is
 in how a working directory is read from lsof, which is not asked where there
 is a /proc, as on Linux. "(seen on macOS only)": the case that catches it
@@ -255,7 +255,7 @@ MUTATIONS = [
     ("every command: a setting the caller gave git with GIT_CONFIG_COUNT is dropped", "SETTINGS = (\"GIT_CONFIG_PARAMETERS\", \"GIT_CONFIG_COUNT\")", "SETTINGS = (\"GIT_CONFIG_PARAMETERS\",)"),
     ("every command: a setting the caller gave git with GIT_CONFIG_PARAMETERS is dropped", "SETTINGS = (\"GIT_CONFIG_PARAMETERS\", \"GIT_CONFIG_COUNT\")", "SETTINGS = (\"GIT_CONFIG_COUNT\",)"),
     ("every command: git's advice is read as its complaint", "for line in stderr.splitlines() if not line.startswith(\"hint:\"))", "for line in stderr.splitlines())"),
-    ('every command: a failure a command printed on several lines is printed on several', '        return plain(" ".join(super().__str__().split()))\n', '        return super().__str__()\n'),
+    ('every command: a failure a command printed on several lines is printed on several', '        return plain(re.sub(r"[ \\t\\r\\n]+", " ", super().__str__()).strip(" "))\n', '        return super().__str__()\n'),
     ("processes: a path glued to an option is read only as it was given", "        at = word.find(\"/\")\n", "        at = 0 if word.startswith(\"/\") else -1\n"),
     ("processes: only a full stop may end a word after a path", "word[at:].rstrip(WORD_END)}:", "word[at:].rstrip(\".\")}:"),
     ("processes: an exclamation mark after a path is read as part of it", "WORD_END = \".?!]}\"", "WORD_END = \".?]}\""),
@@ -363,6 +363,13 @@ MUTATIONS = [
     ("processes: a byte that is not ASCII in a folder's name is spelled as itself, where lsof in the C locale prints a backslash, an x, and two digits", 'else f"\\\\x{byte:02x}"', 'else chr(byte)'),
     ('marked and branches: a signal is not held back while the temporary folder is made, and one that arrives just after the system made it leaves it behind', 'held = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)', 'held = signal.pthread_sigmask(signal.SIG_BLOCK, ())'),
     ('processes: a backslash, an x, and two zeros that lsof printed are read back as the byte no path holds, and Python refuses the path', 'x(?!00)([0-9a-fA-F]{2})', 'x([0-9a-fA-F]{2})'),
+    ('ledger: what follows a carriage return on a line is not read by itself, and a ticked box before it hides an open item', 'for line in whole.split("\\r"):', 'for line in [whole]:'),
+    ('every command: an error message turns every character Python takes for white space into a space, a control character and a no-break space among them', '        return plain(re.sub(r"[ \\t\\r\\n]+", " ", super().__str__()).strip(" "))\n', '        return plain(" ".join(super().__str__().split()))\n'),
+    ('processes: the name the filesystem holds is asked only of a folder that can be opened for search, and one that may be listed and not entered is not found in another case (seen on macOS only)', 'for how in (getattr(os, "O_SEARCH", os.O_RDONLY), os.O_RDONLY):', 'for how in (getattr(os, "O_SEARCH", os.O_RDONLY),):'),
+    ('processes: the name the filesystem holds is asked only of a folder that can be opened for reading, and one that may be entered and not listed is not found in another case (seen on macOS only)', 'for how in (getattr(os, "O_SEARCH", os.O_RDONLY), os.O_RDONLY):', 'for how in (os.O_RDONLY,):'),
+    ("processes: a folder that cannot be opened ends the script on an error of Python's (seen on macOS only)", '        except OSError:\n            continue\n        return os.fsdecode(stored) or path\n', '        except ValueError:\n            continue\n        return os.fsdecode(stored) or path\n'),
+    ('processes: a command line is not searched for the folder under the name the filesystem holds (seen on macOS only)', 'spellings.update({os.path.abspath(d), real, stored})', 'spellings.update({os.path.abspath(d), real})'),
+    ('marked and branches: once the temporary folder is made, HUP, INT, and TERM are all let through, also one the caller had blocked', 'signal.pthread_sigmask(signal.SIG_SETMASK, held)', 'signal.pthread_sigmask(signal.SIG_UNBLOCK, STOPS)'),
 ]
 
 

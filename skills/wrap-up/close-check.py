@@ -144,10 +144,11 @@ Usage:
       process in a folder named with those two is also listed for a folder
       named with the control character in their place, and the other way
       round. For U+001C the other character is a backslash, which runs into
-      what follows it: U+001C and a tab are printed as a caret, a backslash,
-      and a `t` are. The directory is shown as lsof printed it, with what
-      follows a backslash read back, which after a caret may not be the
-      folder's name.
+      what follows it: a folder named with U+001C and a `t` is printed as
+      one named with a caret and a tab is, and a process in either is listed
+      for both. The directory is shown as lsof printed it, with what follows
+      a backslash read back, which after a caret may not be the folder's
+      name.
       A DIR given in another case than the filesystem holds it in, or with
       an accented letter composed another way, is also looked for under the
       name the filesystem holds, where the system can say it (macOS);

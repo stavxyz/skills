@@ -59,7 +59,7 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = "skills/wrap-up/close-check.py"
 TEST = "tests/wrap-up/test-close-check.sh"
-BESIDE = ("skills/wrap-up/SKILL.md",)   # what else the test reads, copied beside the two as it is
+BESIDE = ("skills/wrap-up/SKILL.md", "tests/wrap-up/probe-processes-names.py")   # what else the test reads or runs, copied beside the two as it is
 FUZZ = ("tests/wrap-up/fuzz-branches.py", "tests/wrap-up/test-fuzz-branches.sh", ("skills/wrap-up/close-check.py",))
 TIMEOUT = 600
 SIGNALS = {int(s) for s in signal.valid_signals()}
@@ -248,8 +248,8 @@ MUTATIONS = [
     ("processes: a URL's path before the folder is dropped", "            glued = glued[2:].partition(\"/\")[1] + glued[2:].partition(\"/\")[2]\n", "            glued = \"\"\n"),
     ("processes: what a path is glued to is read back through a colon, so a URL with a longer path names the folder", "PATH_BEFORE = re.compile(r\"[\\w./-]*\\Z\")", "PATH_BEFORE = re.compile(r\"\\S*\\Z\")"),
     ("processes: descendants of a pid that is not running are looked for", "    if ancestor is not None and not running(table.get(ancestor)):", "    if False:"),
-    ("boxes: a form feed ends a line", "for line in (raw[:-1] if raw.endswith(\"\\r\") else raw for raw in body.split(\"\\n\")):", "for line in body.splitlines():"),
-    ("boxes: a carriage return before the newline is kept", "(raw[:-1] if raw.endswith(\"\\r\") else raw for raw in body.split(\"\\n\"))", "(raw for raw in body.split(\"\\n\"))"),
+    ('boxes: a form feed ends a line', 'for line in re.split(r"\\r\\n|\\r|\\n", body):', 'for line in body.splitlines():'),
+    ('boxes: a carriage return before the newline is kept', 're.split(r"\\r\\n|\\r|\\n", body)', 'body.split("\\n")'),
     ("branches: a commit of the base that is older than the branch's fork is tried", " if words[at] == \"commit\" and words[at + 1] in after]", " if words[at] == \"commit\"]"),
     ("branches: descent from the fork is asked of the first-parent line alone, which finds none below a merged line's tip", "\"rev-list\", \"--first-parent\", \"--reverse\", \"--format=%T\"", "\"rev-list\", \"--first-parent\", \"--ancestry-path\", \"--reverse\", \"--format=%T\""),
     ("every command: a setting the caller gave git with GIT_CONFIG_COUNT is dropped", "SETTINGS = (\"GIT_CONFIG_PARAMETERS\", \"GIT_CONFIG_COUNT\")", "SETTINGS = (\"GIT_CONFIG_PARAMETERS\",)"),
@@ -338,7 +338,7 @@ MUTATIONS = [
     ("processes: what ps prints is cut wherever Python's splitlines() ends a line", '    for line in out.split("\\n"):   # str.splitlines() would also break a command line at a form feed\n', '    for line in out.splitlines():\n'),
     ("unpushed: what git status prints is cut wherever Python's splitlines() ends a line", '    return [l for l in out.split("\\n") if l]\n', '    return [l for l in out.splitlines() if l]\n'),
     ("unpushed: the list of stashes is cut wherever Python's splitlines() ends a line", 'git(top, "stash", "list").split("\\n") if l]', 'git(top, "stash", "list").splitlines() if l]'),
-    ("ledger: a file is cut into lines wherever Python's splitlines() ends one", 'errors="replace", newline="\\n").read().split("\\n")', 'errors="replace", newline="\\n").read().splitlines()'),
+    ("ledger: a file is cut into lines wherever Python's splitlines() ends one", 'lines = f.read().split("\\n")', 'lines = f.read().splitlines()'),
     ("branches: a line break in the path of the repository's objects is not quoted, and the file that names it holds two lines", 'if ":" in path or "\\n" in path else path', 'if ":" in path else path'),
     ("marked: a colon in the path of the repository's objects is not quoted, and git reads two paths", 'if ":" in path or "\\n" in path else path', 'if "\\n" in path else path'),
     ("branches: the path of the repository's objects is written as it is to the file git reads it from", 'f.write(os.fsencode(as_alternate(objects)) + b"\\n")', 'f.write(os.fsencode(objects) + b"\\n")'),
@@ -347,16 +347,16 @@ MUTATIONS = [
     ('branches: the name of the branch a rebase or a bisect is on loses what strip() takes off its end', '                    head = one_line(os.fsdecode(f.read()))\n', '                    head = os.fsdecode(f.read()).strip()\n'),
     ('branches: the name of the branch a rebase or a bisect is on is read as text of the locale (seen on macOS only)', '                with open(marker, "rb") as f:\n                    head = one_line(os.fsdecode(f.read()))\n', '                with open(marker) as f:\n                    head = one_line(f.read())\n'),
     ('unpushed: the git folder and the common git folder are asked for in one command, and a line break in either path reads as the end of one', '    said = [git_try(folder, "rev-parse", which) for which in ("--git-dir", "--git-common-dir")]\n    dirs = [os.path.realpath(os.path.join(folder, one_line(out))) for _, out, _ in said]\n    return all(code == 0 for code, _, _ in said) and dirs[0] == dirs[1]\n', '    code, out, _ = git_try(folder, "rev-parse", "--git-dir", "--git-common-dir")\n    dirs = [os.path.realpath(os.path.join(folder, d)) for d in one_line(out).split("\\n")]\n    return code == 0 and len(dirs) == 2 and dirs[0] == dirs[1]\n'),
-    ('ledger: a carriage return that stands alone is read as the end of a line', 'errors="replace", newline="\\n").read()', 'errors="replace").read()'),
-    ("ledger: a file's name is printed with whatever characters it holds", 'print(f"{plain(path)}:{number}\\t{line.strip()}")', 'print(f"{path}:{number}\\t{line.strip()}")'),
+    ('ledger: a carriage return that stands alone is read as the end of a line', 'errors="replace", newline="\\n") as f:', 'errors="replace") as f:'),
+    ("ledger: a file's name is printed with whatever characters it holds", 'print(f"{plain(path)}:{number}\\t{printable(line.strip())}")', 'print(f"{path}:{number}\\t{printable(line.strip())}")'),
     ('processes: a name from lsof is taken for exact, and a control character that lsof printed as a caret and a letter matches no folder (seen only where lsof is asked)', '(lsof_name(line[1:]), line[1:])', '(lsof_name(line[1:]), None)'),
-    ('processes: a name the system gave exactly is compared as lsof prints one too, and a folder named with a caret and a letter is taken for one named with a control character', '    return printed is not None and under(printed, [as_lsof(root) for root in roots])', '    return under(printed or as_lsof(cwd), [as_lsof(root) for root in roots])'),
+    ('processes: a name the system gave exactly is compared as lsof prints one too, and a folder named with a caret and a letter is taken for one named with a control character', '    if printed is None:\n        return under(os.path.realpath(cwd), roots)\n', '    if printed is None:\n        return under(os.path.realpath(cwd), roots) or under(as_lsof(cwd), [as_lsof(root) for root in roots])\n'),
     ('processes: what lsof printed is compared with the folders as they are named, and not as lsof prints a name', 'under(printed, [as_lsof(root) for root in roots])', 'under(printed, roots)'),
     ("processes: a control character in a folder's name is not spelled as lsof prints one, a caret and a letter", '        if byte < 0x20:\n            return "^" + chr(byte | 0x40)\n', '        if byte < 0x20:\n            return chr(byte)\n'),
     ("processes: the delete character in a folder's name is spelled as itself, where lsof prints a backslash, an x, and two digits", 'return chr(byte) if byte < 0x7f else', 'return chr(byte) if byte < 0x80 else'),
     ('processes: a folder is looked for only under the name it was given, and not under the one the filesystem holds (seen on macOS only)', '        stored = as_stored(real)\n', '        stored = real\n'),
     ("processes: lsof is asked in the caller's locale, where what it prints for a letter with an accent is not what the folders are spelled with (seen only where lsof is asked)", '[os.getpid(), *pids]))], env={**os.environ, "LC_ALL": "C"})', '[os.getpid(), *pids]))], env=dict(os.environ))'),
-    ('processes: what lsof printed is compared only as lsof 4.91 prints a name, and under an lsof that prints another way no folder with an accent in its name is found (seen only where lsof is asked)', '    if (printed is None or "^\\\\" not in printed) and under(os.path.realpath(cwd), roots):\n        return True\n', '    if printed is None and under(os.path.realpath(cwd), roots):\n        return True\n'),
+    ('processes: what lsof printed is compared only as lsof 4.91 prints a name, and under an lsof that prints another way no folder with an accent in its name is found (seen only where lsof is asked)', '    if under(printed if "^\\\\" in printed else cwd, roots):\n        return True\n', ''),
     ("processes: a tab or a line break in a folder's name is spelled as a caret and a letter, where lsof prints a backslash and a letter", '        if byte in LSOF_FORMS:\n            return LSOF_FORMS[byte]\n', '        if byte == 0x5c:\n            return LSOF_FORMS[byte]\n'),
     ("processes: a backslash in a folder's name is spelled once, where lsof doubles it", 'for letter, byte in LSOF_LETTERS.items()}', 'for letter, byte in LSOF_LETTERS.items() if byte != b"\\\\"}'),
     ("processes: the byte 0xff in a folder's name is spelled as a caret and a question mark, where lsof prints a backslash, an x, and two digits", '        return chr(byte) if byte < 0x7f else f"\\\\x{byte:02x}"\n', '        if byte == 0xff:\n            return "^?"\n        return chr(byte) if byte < 0x7f else f"\\\\x{byte:02x}"\n'),
@@ -370,7 +370,7 @@ MUTATIONS = [
     ("processes: a folder that cannot be opened ends the script on an error of Python's (seen on macOS only)", '        except OSError:\n            continue\n        return os.fsdecode(stored) or path\n', '        except ValueError:\n            continue\n        return os.fsdecode(stored) or path\n'),
     ('processes: a command line is not searched for the folder under the name the filesystem holds (seen on macOS only)', 'spellings.update({os.path.abspath(d), real, stored})', 'spellings.update({os.path.abspath(d), real})'),
     ('marked and branches: once the temporary folder is made, HUP, INT, and TERM are all let through, also one the caller had blocked', 'signal.pthread_sigmask(signal.SIG_SETMASK, held)', 'signal.pthread_sigmask(signal.SIG_UNBLOCK, STOPS)'),
-    ('processes: a name read back from a caret before a backslash is compared with the folders, and a process in a folder named with U+001C and a backslash is listed for one named with a caret and two backslashes', '    if (printed is None or "^\\\\" not in printed) and under(', '    if under('),
+    ('processes: a name read back from a caret before a backslash is compared with the folders, and a process in a folder named with U+001C and a backslash is listed for one named with a caret and two backslashes', 'under(printed if "^\\\\" in printed else cwd, roots)', 'under(cwd, roots)'),
     ("every command: git's complaint is cut into lines wherever Python's splitlines() ends one, and a path it names loses the character", 'for line in stderr.split("\\n") if', 'for line in stderr.splitlines() if'),
     ("every command: git's complaint is trimmed of whatever Python's strip() takes off, and a path at its end loses the character", 'if not line.startswith("hint:")).strip(" \\t\\r\\n")', 'if not line.startswith("hint:")).strip()'),
     ("branches: git's complaint about a merge is cut at whatever Python's splitlines() takes for the end of a line", '    return False, err.split("\\n")[0] or f"git merge-tree exited {code}"\n', '    return False, (err.splitlines() or [f"git merge-tree exited {code}"])[0]\n'),
@@ -378,6 +378,19 @@ MUTATIONS = [
     ('branches: refs/heads/ is cut off the name a bisect notes too, and a branch that is itself named refs/heads/x is not kept for its bisect', 'if what == "rebase" and head.startswith("refs/heads/")', 'if head.startswith("refs/heads/")'),
     ("processes: where Python cannot ask the filesystem for a folder's stored name, it is asked all the same, and the script ends on an error of Python's", '    if not hasattr(fcntl, "F_GETPATH"):\n        return path\n', '    if not hasattr(fcntl, "fcntl"):\n        return path\n'),
     ('processes: given the root folder, a process in a folder below it is not found by its working directory', 'path.startswith(r.rstrip(os.sep) + os.sep)', 'path.startswith(r + os.sep)'),
+    ('boxes: a carriage return that stands alone ends no line, and a ticked box hides the open ones after it', 're.split(r"\\r\\n|\\r|\\n", body)', 're.split(r"\\r?\\n", body)'),
+    ('processes: a name lsof printed with a caret before a backslash is not compared with the folders as it is, and under an lsof that prints a name as it is a process in such a folder is not found', '    if under(printed if "^\\\\" in printed else cwd, roots):\n', '    if "^\\\\" not in printed and under(cwd, roots):\n'),
+    ('every command: git is asked for its words in the language the caller reads, and the advice of a git with translations is taken for its complaint', '"LANGUAGE": "en"', '"LANGUAGE": os.environ.get("LANGUAGE", "")'),
+    ('processes: a name from lsof is resolved before it is compared, and a process is listed for the folder that a link named as lsof printed its own folder points at (seen only where lsof is asked)', 'else cwd, roots):', 'else os.path.realpath(cwd), roots):'),
+    ('ledger: a control character in a line is printed as it is', 'print(f"{plain(path)}:{number}\\t{printable(line.strip())}")', 'print(f"{plain(path)}:{number}\\t{line.strip()}")'),
+    ("boxes: a control character in a box's text is printed as it is", '\\t{printable(text)}")', '\\t{text}")'),
+    ("ledger and boxes: a tab in a line or in a box's text is printed as `?`", 'return "\\t".join(plain(part) for part in text.split("\\t"))', 'return plain(text)'),
+    ("ledger: a byte-order mark is read as part of a file's first line, and hides a box that starts it", 'encoding="utf-8-sig", errors="replace"', 'encoding="utf-8", errors="replace"'),
+    ('ledger: a file that holds NUL bytes is read, and one saved as UTF-16 passes as a file with nothing open', '        if any("\\x00" in line for line in lines):\n            raise Failed(f"cannot read {path} as text: it holds a NUL byte, as a file saved as UTF-16 does")\n', ''),
+    ('branches: a git that fails at a merge and says nothing leaves the reason empty', 'err.split("\\n")[0] or f"git merge-tree exited {code}"', 'err.split("\\n")[0]'),
+    ('processes: an lsof that fails and says nothing leaves the error without a reason (seen only where lsof is asked)', '.split("\\n")[0] or "it printed nothing"', '.split("\\n")[0]'),
+    ('marked and branches: a signal that waited while the temporary folder was made leaves the folder for Python to remove as it ends, with a warning where warnings are shown', '                if hasattr(self, "name"):\n                    self.cleanup()\n', ''),
+    ("marked and branches: a signal that waited while a temporary folder could not be made ends in an error of Python's", '                if hasattr(self, "name"):\n                    self.cleanup()\n', '                self.cleanup()\n'),
 ]
 
 

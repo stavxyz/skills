@@ -230,7 +230,11 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   how a branch is compared with its base), with a test that it cannot pass on
                            #   nothing or on histories it could not build, and `mutate-close-check.py --fuzz`,
                            #   which breaks it the same way;
-                           #   and time-branches.sh, which times `branches` on the kinds of branch that cost it most
+                           #   time-branches.sh, which times `branches` on the kinds of branch that cost it most;
+                           #   and probe-processes-names.py, which starts a process in each of fifty oddly named
+                           #   folders and checks that `processes` finds every one (run it after changing how
+                           #   `processes` compares a working directory, and after an update of the operating
+                           #   system or of lsof)
 ```
 
 Contributing: enable the release guard once per clone with

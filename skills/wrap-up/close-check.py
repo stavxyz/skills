@@ -113,7 +113,9 @@ Usage:
   close-check.py ledger FILE...
       Unticked boxes, and lines marked carried, parked, open, later,
       deferred, todo, tbd, blocked, pending, waiting, or unverified, with
-      file and line, for reading. Ticked boxes are skipped. Exit 0.
+      file and line, for reading. Ticked boxes are skipped. A file is read
+      as UTF-8, and one that holds a NUL byte, as a file saved as UTF-16
+      does, is refused. Exit 0.
   close-check.py secrets DIR...
       Files under each DIR that are named like a secret (.env, *.key,
       id_rsa, credentials) or hold a private-key header or a common token
@@ -143,16 +145,21 @@ Usage:
       It prints a control character as a caret and another character, so a
       process in a folder named with those two is also listed for a folder
       named with the control character in their place, and the other way
-      round. For U+001C the other character is a backslash, which runs into
-      what follows it: a folder named with U+001C and a `t` is printed as
+      round. U+001C is the exception: its other character is a backslash,
+      which lsof doubles when it is the name's own and also puts before
+      other characters. A folder named with U+001C and a `t` is printed as
       one named with a caret and a tab is, and a process in either is listed
-      for both. The directory is shown as lsof printed it, with what follows
-      a backslash read back, which after a caret may not be the folder's
-      name.
+      for both. A process whose directory lsof prints with a caret before a
+      backslash is also listed for a folder named exactly as lsof printed
+      it: one in a folder named with U+001C is listed for a folder named
+      with a caret and a backslash, and not the other way round. The
+      directory is shown as lsof printed it, with what follows a backslash
+      read back, which after a caret may not be the folder's name.
       A DIR given in another case than the filesystem holds it in, or with
       an accented letter composed another way, is also looked for under the
       name the filesystem holds, where the system can say it (macOS);
-      elsewhere, give DIR as it is stored. A PID that is not running is
+      elsewhere, and for a DIR that may be neither entered nor listed,
+      give DIR as it is stored. A PID that is not running is
       refused: what it started no longer descends from it. This process, its
       ancestors, and its own children are never listed. Run it bare: the
       other commands of a pipeline it is part of descend from the same PID
@@ -183,10 +190,14 @@ with no `VERDICT:` line, at 128 plus the signal's number, and a further one
 of the three does nothing while it ends. `kill -9` leaves the folder under
 the system temp folder. In a path or a name that is printed, a `?` stands
 for a tab, a line break, or another control character, or for a byte that is
-not text. An error message is put on one line first: a run of spaces, tabs,
-and line breaks in it is one space, in a path as anywhere else. A worktree
-whose path holds a line break is read by a git whose `worktree list` takes
--z; an older git cuts the path at the break.
+not text. In a line of a file that `ledger` prints, and in a box's text
+that `boxes` prints, a `?` stands for a control character other than a tab.
+An error message is put on one line first: a run of spaces, tabs, and line
+breaks in it is one space, in a path as anywhere else. A worktree whose path
+holds a line break is read by a git whose `worktree list` takes -z; an older
+git cuts the path at the break. Git is asked for its own words in English,
+whatever language the caller reads: its advice is told from its complaint
+by the word `hint:`.
 `unpushed` and `branches` read the remote refs as they are, so run
 `git fetch --prune` on every remote first: without --prune, a branch deleted
 on the remote still reads as pushed. `processes` and `stop` need a ps that
@@ -243,7 +254,10 @@ READ_OVERLAP = 256   # longer than any marker, so one that straddles two chunks 
 # History is read as it is stored: a replace ref or a grafts file, which live in this
 # checkout alone, can give a commit a tree or a parent that no remote knows of, and a
 # branch would then read as landed on a base that does not hold it.
-GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
+# Git is asked for its own words in English: its advice is told from its complaint by the
+# word `hint:`, and a git with translations prints both in the language the caller reads.
+GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull,
+           "LANGUAGE": "en"}
 
 
 class Failed(Exception):
@@ -261,16 +275,25 @@ class Scratch(tempfile.TemporaryDirectory):
     """A temporary folder that is gone when its block ends, also when a signal arrives while
     it is being made or removed. HUP, INT, and TERM wait while it is made: one that arrived
     between the making of the folder and Python's note of it would end the script with the
-    folder left behind. Once Python has the note, it removes the folder when the script
-    ends. `stopped` raises inside a removal, which leaves the rest of the folder, so the
-    rest is removed here. A further signal does nothing by then."""
+    folder left behind. One that waited is handled once Python has the note, and the
+    folder is removed there. `stopped` raises inside a removal, which leaves the rest of
+    the folder, so the rest is removed here. A further signal does nothing by then."""
 
     def __init__(self):
         held = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
         try:
             super().__init__()
         finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, held)
+            try:
+                signal.pthread_sigmask(signal.SIG_SETMASK, held)
+            except SystemExit:
+                # A signal that waited is handled in that call, where no block has the
+                # folder to leave yet. Left for Python to remove as it ends, the folder
+                # would go too, with a ResourceWarning where warnings are shown. There is
+                # no folder when it could not be made.
+                if hasattr(self, "name"):
+                    self.cleanup()
+                raise
 
     def __exit__(self, *exc):
         try:
@@ -286,6 +309,13 @@ def plain(text):
     U+001F and U+007F to U+009F: one of the last range can start an escape sequence on a
     terminal, as the escape character does."""
     return re.sub(r"[\x00-\x1f\x7f-\x9f]", "?", text)
+
+
+def printable(text):
+    """A line of a file, or a box's text, for printing: as `plain`, with its tabs as they
+    are. A terminal obeys an escape sequence in what is printed, and one in a line could
+    wipe out the file's name and the line's number before it."""
+    return "\t".join(plain(part) for part in text.split("\t"))
 
 
 def one_line(out):
@@ -962,9 +992,11 @@ def cmd_branches(args):
 def unticked_boxes(body):
     """The text of each unticked box outside fenced code and HTML comments."""
     found, fence, comment = [], None, False
-    # A line ends at a newline and nowhere else, as tick-test-plan.py reads it:
-    # str.splitlines() would also break one at a form feed, and make a box of what follows.
-    for line in (raw[:-1] if raw.endswith("\r") else raw for raw in body.split("\n")):
+    # A line ends at a line feed and at a carriage return, together or alone: a ticked box
+    # must not hide an open one that follows a carriage return. (tick-test-plan.py ends a
+    # line at a line feed only.) str.splitlines() would also break a line at a form feed,
+    # and make a box of what follows.
+    for line in re.split(r"\r\n|\r|\n", body):
         if comment:
             comment = "-->" not in line
             continue
@@ -1002,7 +1034,7 @@ def cmd_boxes(args):
             raise Failed(f"gh's answer for pull request {pr} of {args[0]} was not JSON")
         for text in unticked_boxes(data.get("body") or ""):
             owed += 1
-            print(f"unticked\t#{pr} ({data.get('state', '?').lower()})\t{text}")
+            print(f"unticked\t#{pr} ({data.get('state', '?').lower()})\t{printable(text)}")
     print(f"VERDICT: {'clean' if not owed else f'{owed} unticked box(es)'}")
     return 1 if owed else 0
 
@@ -1016,9 +1048,16 @@ def cmd_ledger(files):
             # Lines are numbered as `grep -n` numbers them: str.splitlines() would also start
             # a new one at a form feed and at a few other characters, and without newline="\n"
             # Python hands on a carriage return that stands alone as a line feed.
-            lines = open(path, encoding="utf-8", errors="replace", newline="\n").read().split("\n")
+            # utf-8-sig: a byte-order mark is no part of a file's first line, and would hide
+            # a box that starts it.
+            with open(path, encoding="utf-8-sig", errors="replace", newline="\n") as f:
+                lines = f.read().split("\n")
         except OSError as e:
             raise Failed(f"cannot read {path}: {e.strerror}")
+        # A file saved as UTF-16 holds a NUL byte in every character. Read as UTF-8, none of
+        # its lines is a box or a marked line, and it would pass as a file with nothing open.
+        if any("\x00" in line for line in lines):
+            raise Failed(f"cannot read {path} as text: it holds a NUL byte, as a file saved as UTF-16 does")
         for number, whole in enumerate(lines, 1):
             # A carriage return starts no new number, and what follows one is still read by
             # itself: a ticked box must not hide an open item that comes after it on the same
@@ -1026,7 +1065,7 @@ def cmd_ledger(files):
             for line in whole.split("\r"):
                 if (MARKS.search(line) or UNTICKED.match(line)) and not TICKED.match(line):
                     found += 1
-                    print(f"{plain(path)}:{number}\t{line.strip()}")
+                    print(f"{plain(path)}:{number}\t{printable(line.strip())}")
     print(f"VERDICT: {found} line(s) to read")
     return 0
 
@@ -1158,12 +1197,20 @@ def is_under(cwd, printed, roots):
     folder is found whatever the folder's name holds, and one in a folder whose name lsof
     prints the same way is listed with it. The first comparison is the only one for an exact
     name, and it still finds an ordinary folder under an lsof that prints a name another
-    way. It is left out for a name that lsof printed with a caret before a backslash: that
-    is U+001C, or a caret before a character lsof prints with a backslash, and the name read
-    back from it can be the name of another folder."""
-    if (printed is None or "^\\" not in printed) and under(os.path.realpath(cwd), roots):
+    way. For a name that lsof printed with a caret before a backslash it takes what lsof
+    printed as it is, and not the name read back: that is U+001C, or a caret before a
+    character lsof prints with a backslash, and the name read back from it can be the name
+    of another folder. A folder that is named exactly as lsof printed another one is then
+    listed with it, which costs a look. Leaving the comparison out would miss a process
+    under an lsof that prints a name as it is. A name from lsof is compared as it is, and
+    not resolved first: lsof names a folder without a symbolic link in the name (lsof 4.91,
+    as run on 2026-12-29), and a name that was read back wrongly may be a link's, which
+    leads to a folder the process is not in."""
+    if printed is None:
+        return under(os.path.realpath(cwd), roots)
+    if under(printed if "^\\" in printed else cwd, roots):
         return True
-    return printed is not None and under(printed, [as_lsof(root) for root in roots])
+    return under(printed, [as_lsof(root) for root in roots])
 
 
 def as_stored(path):

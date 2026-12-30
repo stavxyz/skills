@@ -108,8 +108,10 @@ Usage:
       indented or not, also four or more spaces in, where Markdown may read
       an indented code block and show the lines after it. A comment that
       opens after a list marker (`- <!--`) is not taken for one, and a box
-      inside it is listed. A byte-order mark at the start of a line is
-      passed over.
+      inside it is listed. A box behind a byte-order mark at the start of a
+      line is listed, though GitHub shows it as a checkbox only on the first
+      line of a description. A fence or a comment behind such a mark is one
+      only on that first line, as GitHub reads it (asked on 2026-12-29).
       Exit 0 when there are none, 1 when some are owed.
   close-check.py ledger FILE...
       Unticked boxes, and lines marked carried, parked, open, later,
@@ -226,9 +228,13 @@ MARKER = r"(?:[-*+]|\d{1,9}[.)])"   # the list markers tick-test-plan.py counts 
 MARKS = re.compile(r"\b(carried|parked|open|later|deferred|todo|tbd|blocked|pending|waiting|unverified)\b", re.IGNORECASE)
 UNTICKED = re.compile(rf"^[ \t]*{MARKER} \[ \] (.*)$")
 TICKED = re.compile(rf"^[ \t]*{MARKER} \[[xX]\] ")
-# A byte-order mark is no part of a line. One at the start of a line, as at the start of a
-# file or where two files were joined, would hide the box that starts the line. (Whether
-# GitHub keeps one in a description was not looked up: a box listed for nothing costs a look.)
+# A byte-order mark at the start of a line, as at the start of a file or where two files were
+# joined, would hide the box that starts the line. GitHub's Markdown API (POST /markdown in
+# gfm mode, asked on 2026-12-29) drops one mark at the start of a text and reads every other
+# as text: a box behind one is shown as text and not as a checkbox, and a fence or a comment
+# behind one is neither opened nor closed. `boxes` lists such a box all the same, since a box
+# listed for nothing costs a look, and opens and closes a fence or a comment only where that
+# API does. (That a description's own page is rendered the same way is unverified.)
 BOM = "\ufeff"
 # A backtick fence's opening line holds no further backtick: "```a``` text" is a code span.
 FENCE_OPEN = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})")
@@ -1014,8 +1020,9 @@ def unticked_boxes(body):
     # must not hide an open one that follows a carriage return. (tick-test-plan.py ends a
     # line at a line feed only.) str.splitlines() would also break a line at a form feed,
     # and make a box of what follows.
-    for line in re.split(r"\r\n|\r|\n", body):
-        line = line.lstrip(BOM)
+    for number, line in enumerate(re.split(r"\r\n|\r|\n", body)):
+        if number == 0 and line.startswith(BOM):
+            line = line[1:]
         if comment:
             comment = "-->" not in line
             continue
@@ -1028,7 +1035,7 @@ def unticked_boxes(body):
         if m:
             fence = m.group(1)
             continue
-        m = UNTICKED.match(line)
+        m = UNTICKED.match(line.lstrip(BOM))
         if m:
             found.append(m.group(1))
         # A comment hides the lines after it only as a block, which opens at the start of a line.
@@ -1073,8 +1080,8 @@ def cmd_ledger(files):
             raise Failed(f"cannot read {path}: {e.strerror}")
         # A file saved as UTF-16 holds a NUL byte in each ASCII character, line breaks
         # included. Read as UTF-8, none of its lines is a box or a marked line, and it would
-        # pass as a file with nothing open. (One with no ASCII character in it holds no NUL
-        # byte, and no box or marked word either.)
+        # pass as a file with nothing open. (One with no ASCII character in it may hold no
+        # NUL byte, and holds no box or marked word either.)
         if any("\x00" in line for line in lines):
             raise Failed(f"cannot read {path} as text: it holds a NUL byte, and may be saved as UTF-16")
         for number, whole in enumerate(lines, 1):

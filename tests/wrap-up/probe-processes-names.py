@@ -56,7 +56,7 @@ class CouldNot(Exception):
     """The probe could not run."""
 
 
-STARTING = []   # holds a mark while a process is being started
+STARTING = []   # holds a mark while a process is being started, and from when the probe begins to stop them all
 WAITING = []    # the signals that arrived meanwhile
 
 
@@ -64,7 +64,8 @@ def stopped(signum, _frame):
     """Ends the probe as an exit, so that the processes it started are stopped on the way
     out. While a process is being started the signal waits: an exit raised between the
     start of a process and the note of its pid would leave that process running, on no
-    list."""
+    list. It waits too once the probe has begun to stop its processes, and is then not acted
+    on: the probe is at its end."""
     if STARTING:
         WAITING.append(signum)
     else:
@@ -111,12 +112,14 @@ def lsof_prints(pids):
     return shown
 
 
-def stated(shown, out, asked, holds):
+def stated(shown, asked, holds):
     """Whether the usage text of `processes` states that a process in the folder named holds
     is also listed for the folder named asked. shown is what lsof itself printed for each of
     the named folders. Judged by close-check.py's own `as_lsof`, a change there that spells
-    two names alike would have its extra listings counted as stated."""
-    return shown[holds] == shown[asked] or ("^\\" in shown[holds] and shown[holds] == os.path.join(out, asked))
+    two names alike would have its extra listings counted as stated. The second pair is told
+    by the folder's own name: the path before it is printed as the filesystem holds it, which
+    is not always as OUTDIR was given."""
+    return shown[holds] == shown[asked] or ("^\\" in shown[holds] and os.path.basename(shown[holds]) == asked)
 
 
 def running(process):
@@ -211,7 +214,7 @@ def main(argv):
                             missed += 1
                             print(f"MISSED\t{python}\t{lang}\tasked for {ascii(name + tail)}: pid {pid} is in it and was not listed")
                         for holds in sorted({owner[pid] for pid in got - inside[name]}):
-                            if stated(shown, out, name, holds):
+                            if stated(shown, name, holds):
                                 known += 1
                             else:
                                 unexpected += 1
@@ -228,6 +231,10 @@ def main(argv):
     except OSError as e:
         raise CouldNot(f"{e.strerror}: {ascii(e.filename)}")
     finally:
+        # From here a signal only waits: an exit raised in this block would leave the processes
+        # running. (One handled after the block above has ended and before this statement
+        # still gets through.)
+        STARTING.append(None)
         for sig in STOPS:
             signal.signal(sig, signal.SIG_IGN)   # a second signal must not end this halfway
         for process in started:

@@ -1010,11 +1010,16 @@ has "a caller who reads German: git is asked for English, and its complaint is t
 hasnt "a caller who reads German: no advice in German is printed" "$o" "Hinweis"
 # Every git command is asked for English, the first one too, which asks git for the names of its own variables. The stand-in notes
 # the language each call was given.
-mkdir "$S/lang-git"; printf '%s\n' '#!/bin/sh' "echo \"\${LANGUAGE:-none}\" >> \"$S/lang-git/asked\"" "exec \"$real_git\" \"\$@\"" > "$S/lang-git/git"; chmod +x "$S/lang-git/git"
+mkdir "$S/lang-git"; printf '%s\n' '#!/bin/sh' "echo \"\${LANGUAGE:-none} \$*\" >> \"$S/lang-git/asked\"" "exec \"$real_git\" \"\$@\"" > "$S/lang-git/git"; chmod +x "$S/lang-git/git"
 LANGUAGE=de PATH="$S/lang-git:$PATH" python3 "$C" unpushed "$gone" >/dev/null 2>&1
 LANGUAGE=de PATH="$S/lang-git:$PATH" python3 "$C" branches "$gone" origin/main lost >/dev/null 2>&1
 LANGUAGE=de PATH="$S/lang-git:$PATH" python3 "$C" marked "$gone" >/dev/null 2>&1
-is "a caller who reads German: every git command of unpushed, branches, and marked is asked for English" "$(sort -u "$S/lang-git/asked" | tr '\n' ' ')" "en "
+# A marked path that was edited takes `marked` on to the two commands whose complaint it prints, update-index and status.
+git init -q "$S/lang-marked"; echo one > "$S/lang-marked/f"; g -C "$S/lang-marked" add -A; g -C "$S/lang-marked" commit -q -m base
+git -C "$S/lang-marked" update-index --assume-unchanged f; echo two > "$S/lang-marked/f"
+LANGUAGE=de PATH="$S/lang-git:$PATH" python3 "$C" marked "$S/lang-marked" >/dev/null 2>&1
+is "a caller who reads German: every git command of unpushed, branches, and marked is asked for English" "$(cut -d' ' -f1 "$S/lang-git/asked" | sort -u | tr '\n' ' ')" "en "
+is "and marked, given a marked path that was edited, went on to update-index and status" "$(grep -c ' update-index --cacheinfo ' "$S/lang-git/asked" | tr -d ' ') $(grep -c ' status --porcelain -z ' "$S/lang-git/asked" | tr -d ' ')" "1 1"
 # A git that fails at the merge and says nothing: the reason is its exit code.
 mkdir "$S/mute-git"; printf '%s\n' '#!/bin/sh' 'for a in "$@"; do [ "$a" = merge-tree ] && exit 2; done' "exec \"$real_git\" \"\$@\"" > "$S/mute-git/git"; chmod +x "$S/mute-git/git"
 has "a git that fails at a merge and says nothing: keep, with its exit code for a reason" "$(PATH="$S/mute-git:$PATH" python3 "$C" branches "$gone" origin/main lost)" "^keep	lost	1 commit\(s\) that could not be compared with origin/main \(git merge-tree exited 2\)"
@@ -1102,6 +1107,26 @@ J
 {"state":"OPEN","body":"\ufeff- [ ] at the start of the description\n- [x] done\n\ufeff\ufeff- [ ] where a second text was joined on\n"}
 J
   ;;
+  17) cat <<'J'
+{"state":"OPEN","body":"Summary.\n\n\ufeff```\n- [ ] behind a marked fence line\n```\n- [ ] in what GitHub shows as code\n"}
+J
+  ;;
+  18) cat <<'J'
+{"state":"OPEN","body":"Summary.\n\n\ufeff<!--\n- [ ] behind a marked comment line\n-->\n- [ ] after it\n"}
+J
+  ;;
+  19) cat <<'J'
+{"state":"OPEN","body":"```\n- [ ] inside\n\ufeff```\n- [ ] still inside\n```\n- [ ] after the fence\n"}
+J
+  ;;
+  20) cat <<'J'
+{"state":"OPEN","body":"\ufeff```\n- [ ] inside\n```\n- [ ] after a fence opened behind the mark\n"}
+J
+  ;;
+  21) cat <<'J'
+{"state":"OPEN","body":"\ufeff<!--\n- [ ] hidden\n-->\n- [ ] after a comment opened behind the mark\n"}
+J
+  ;;
   *) echo "no such pull request" >&2; exit 1 ;;
 esac
 GH
@@ -1135,6 +1160,10 @@ is "boxes, a description whose lines end in a carriage return alone: the open bo
 is "boxes: a control character in a box's text is printed as ?, and a tab as it is" "$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 15 | head -n 1)" "unticked	#15 (open)	ship ?[2K?[1Git	by hand ?? done"
 # A byte-order mark at the start of a line is no part of the line, and hides no box.
 is "boxes: a box on a line that starts with a byte-order mark is listed" "$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 16 | tr '\n' '|')" "unticked	#16 (open)	at the start of the description|unticked	#16 (open)	where a second text was joined on|VERDICT: 2 unticked box(es)|"
+# A fence or a comment behind a mark is one only on the first line of the description, where GitHub's Markdown API drops the mark
+# (asked on 2026-12-29). On a later line it reads the mark as text: the line opens nothing, and closes no fence, so the box after
+# it is shown (#17, #18), and a fence it does not close goes on (#19). Behind the mark on the first line both open (#20, #21).
+is "boxes: a fence or a comment behind a byte-order mark opens, and a fence closes, only where GitHub reads the line as one" "$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 17 18 19 20 21 | tr '\n' '|')" "unticked	#17 (open)	behind a marked fence line|unticked	#18 (open)	behind a marked comment line|unticked	#18 (open)	after it|unticked	#19 (open)	after the fence|unticked	#20 (open)	after a fence opened behind the mark|unticked	#21 (open)	after a comment opened behind the mark|VERDICT: 6 unticked box(es)|"
 PATH="$S/bin:$PATH" python3 "$C" boxes o/r 99 >/dev/null 2>&1; is "a pull request gh cannot read: exit" "$?" 3
 o="$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 10 2>/dev/null)"; is "an answer from gh that is not JSON: exit" "$?" 3; has "an answer from gh that is not JSON: a verdict line" "$o" "^VERDICT: error"
 
@@ -1383,6 +1412,29 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
   # A signal the caller has ignored stays ignored, as HUP is under nohup: the probe runs to its end.
   o="$(SEND=SIGHUP IGNORED=1 LAST="$S/probe-last-hup" python3 -c "$starting" "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/probe-nohup" 2>&1)"; rc=$?
   is "the probe, sent a HUP that its caller has ignored: it runs to its end" "$rc $(tail -n 1 <<<"$o")" "0 VERDICT: clean"
+  # A signal that arrives as the probe begins to stop its processes only waits: an exit raised there would leave them running. The
+  # stand-in sends TERM as the first signal is set to be ignored, which is the second statement of that last block.
+  ending='import os, runpy, signal, sys
+real, sent = signal.signal, []
+def patched(sig, how):
+    done = real(sig, how)
+    if how is signal.SIG_IGN and not sent:
+        sent.append(1)
+        os.kill(os.getpid(), signal.SIGTERM)
+    return done
+signal.signal = patched
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")'
+  o="$(python3 -c "$ending" "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/probe-ending" 2>&1)"; rc=$?
+  left=0; while read -r p; do if kill -0 "$p" 2>/dev/null; then left=$((left + 1)); kill "$p" 2>/dev/null; fi; done < "$S/probe-ending/PIDS"
+  is "the probe, sent TERM as it begins to stop its processes: it stops them all, and its verdict stands" "$rc $(tail -n 1 <<<"$o") $left" "0 VERDICT: clean 0"
+  # OUTDIR given in another case than the filesystem holds it in, where the filesystem takes one case for the other: a listing that
+  # the usage text states is told by the folder's own name, and is still counted as stated. The seventh name is one of that pair.
+  mkdir "$S/ProbeCase"
+  if [[ -d "$S/probecase" ]]; then
+    o="$(python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 7 "$S/probecase/out" 2>&1)"; rc=$?
+    is "the probe, given OUTDIR in another case: a listing the usage text states is counted as stated, and none is unexpected" "$rc $(tail -n 1 <<<"$o") $(grep -cE '	0 missed, 0 unexpected, [1-9][0-9]* listed as the usage text states$' <<<"$o")" "0 VERDICT: clean 1"
+  else echo "not run: 1 case of the probe, for want of a filesystem that takes one case for the other"; fi
   # The probe's own answers, by three stand-ins for close-check.py. One lists nothing: every process is MISSED. One lists every
   # process for every folder, and calls all names alike in an `as_lsof` of its own: the probe goes by what lsof prints, so only the
   # pair that lsof prints alike is counted as stated. One ends a process the probe started: the probe says so, and counts no miss.
@@ -1512,7 +1564,7 @@ fi
 # adds one row to what ps prints, for a pid no system gives out, with a form feed and then what reads as the row of another.
 mkdir "$S/ff-ps"; printf '%s\n' '#!/bin/sh' "\"$(command -v ps)\" \"\$@\" || exit" 'printf "99999998 %s 0 S Mon Dec 28 00:00:00 2026 x\f99999999 %s 0 S Mon Dec 28 00:00:00 2026 y\n" "$ANC" "$ANC"' > "$S/ff-ps/ps"; chmod +x "$S/ff-ps/ps"
 o="$(ANC=$$ PATH="$S/ff-ps:$PATH" python3 "$C" processes --descendants-of $$)"; is "a row of ps whose command holds a form feed is one process, and what follows the form feed is none" "$(grep -c '^9999999[89]	' <<<"$o") $(grep -c '^99999998	' <<<"$o")" "1 1"
-# A ps that prints a control character of a command line as it is (macOS's prints one in another form, as a caret and a letter):
+# A ps that prints a control character of a command line as it is (macOS's prints one in another, printable form, `^[` for the escape character):
 # it is printed as ?, because a terminal obeys an escape sequence, and one in a command line could wipe out the pid and the start
 # time before it, which `stop` is given. The stand-in adds a row with an escape sequence and a tab in its command.
 mkdir "$S/esc-ps"; printf '%s\n' '#!/bin/sh' "\"$(command -v ps)\" \"\$@\" || exit" 'printf "99999997 %s 0 S Mon Dec 28 00:00:00 2026 x\033[2Ky\tz\n" "$ANC"' > "$S/esc-ps/ps"; chmod +x "$S/esc-ps/ps"

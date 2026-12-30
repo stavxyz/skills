@@ -50,24 +50,31 @@ Usage:
   catch-up-check.py base REPO BASE BRANCH [--since COMMIT-or-TIME] [--fetch-timeout SECONDS]
       How far has the base moved, and did it touch this branch's files?
       BASE is a remote's branch (origin/main) and BRANCH a local one. It
-      first fetches, each by its name: BASE, BRANCH's upstream, a branch
-      named like BRANCH on the remote its pushes are set to go to
-      (branch.BRANCH.pushRemote, or else remote.pushDefault, whatever
-      push.default is), every branch named like BRANCH that this checkout
-      knows on a remote, and a branch of that name on BASE's remote. That
-      brings this checkout's copy of those branches up to date, and it is
-      the one thing this script changes: no other branch and no tag is
-      fetched, nothing is dropped, and no local branch is written,
-      whatever the user's settings say. A place with no remote branch to
-      fetch into is fetched into a ref of this run's own, read, and the
-      ref deleted again: an upstream that this checkout keeps no copy of
-      under the remote's own name (a fork's pull request, as
-      `gh pr checkout` sets it up, or a ref that a fetch setting keeps
-      under another name), and an address that pushes go to and that is
-      no remote's name. A fetch of BASE that fails, or does not finish in
-      SECONDS (120 by default), is exit 3: a stale copy would read as
-      "nothing moved". A copy of BRANCH that cannot be fetched is a
-      `note`, and exit 3 only when nothing else was found.
+      first fetches, each by its name: BASE, BRANCH's upstream (each
+      branch it is set to merge from, when there are several), a branch
+      named like BRANCH on the remote git would push it to
+      (branch.BRANCH.pushRemote, or else remote.pushDefault, or else
+      BRANCH's own remote, or else the one remote there is, or else
+      origin, whatever push.default is), the branch that a push setting
+      of that remote (remote.NAME.push) renames it to, every branch named
+      like BRANCH that this checkout knows on a remote, and a branch of
+      that name on BASE's remote. That brings this checkout's copy of
+      those branches up to date, and it is the one thing this script
+      changes: no other branch and no tag is fetched, nothing is dropped,
+      and no local branch is written, whatever the user's settings say.
+      A place with no remote branch to fetch into is fetched into a ref
+      of this run's own, read, and the ref deleted again: an upstream that
+      this checkout keeps no copy of under the remote's own name (a fork's
+      pull request, as `gh pr checkout` sets it up, or a ref that a fetch
+      setting keeps under another name), and an address that pushes go to
+      and that is no remote's name (read where a push to it goes, by the
+      url.<base>.pushInsteadOf settings). Such a ref that a stopped run
+      left behind is deleted when the next run of base starts. A fetch of
+      BASE that fails, or does not finish in SECONDS (120 by default), is
+      exit 3: a stale copy would read as "nothing moved". One that loses
+      to another fetch of the same branch in the same moment is made once
+      more. A copy of BRANCH that cannot be fetched is a `note`, and
+      exit 3 only when nothing else was found.
       It prints the `fork`, the commit where BRANCH left BASE; how many
       commits BRANCH is `behind` and `ahead` of BASE; and how many `moved`
       onto BASE since a starting point. The starting point is the commit
@@ -89,10 +96,12 @@ Usage:
       Last, one `pushed` line per copy of BRANCH that was fetched, with
       the commits there that BRANCH lacks: someone else pushed those. A
       copy that is gone from its remote is a `note`, in every run, since
-      this checkout's own record of it is left alone. When the remote is
-      pushed to at another address than it is fetched from, a copy that
-      is missing at the one is looked for at the other, and is gone only
-      when both lack it.
+      this checkout's own record of it is left alone. An upstream that
+      BRANCH's own settings name is such a copy whether this checkout
+      kept a record of it or not. When the remote is pushed to at another
+      address than it is fetched from, the copy at each address it is
+      pushed to is read as well, since a push of someone else's lands
+      there, and a copy is gone only when no address has it.
       Exit 0 when nothing reached BASE since then, no commit BRANCH lacks
       touches its files, and no copy is ahead. Exit 1 when one of those is
       not so, when a copy or BASE itself is gone from its remote, when
@@ -105,13 +114,17 @@ Usage:
       under .github and .claude at the top, and each PATH given (a file or
       a folder that holds this repository's rules under another name,
       written from the top of the repository in its own case, or as a full
-      path inside the checkout). A link in the checkout is compared as the
-      link it is, and not as the file it points at. A PATH that is in
-      neither commit is a `note`, and exit 3 when no file differs: a name
-      written wrong would otherwise read as "nothing changed". It
-      prints a `reread` line per file that differs and is there, a
-      `removed` line per file that is gone, and a `rule` line per commit
-      on BASE's first-parent line that changed one of them.
+      path inside the checkout). A link among them is compared as the link
+      it is, and what it points at is compared as well, when that is
+      inside the repository: the link is one more name for it, and a
+      change to it is a change to the instructions. A `note` names each
+      link followed, as either commit holds it, and each one that points
+      outside the repository, where nothing is on BASE to compare. A PATH
+      that is in neither commit is a `note`, and exit 3 when no file
+      differs: a name written wrong would otherwise read as "nothing
+      changed". It prints a `reread` line per file that differs and is
+      there, a `removed` line per file that is gone, and a `rule` line
+      per commit on BASE's first-parent line that changed one of them.
       The starting point is as for `base`. Give it the `fork` that `base`
       prints: a session read the rules in its own checkout, and those are
       as old as the fork, whenever the session was last active. A time
@@ -245,6 +258,10 @@ HEADER = re.compile(r"\x01([0-9a-f]{40,64})\t([^\t]*)\t([^\t]*)\t(.*)\Z", re.S)
 class Failed(Exception):
     """The question could not be answered. The message says why."""
     printed = ""   # what a command had printed by the time it failed
+
+
+class TimedOut(Failed):
+    """A fetch did not finish in the time it was given. Asking the same remote again would wait as long again."""
 
 
 def parse_time(text, date_alone=False):
@@ -592,7 +609,7 @@ def fetch_refs(repo, remote, refspecs, seconds):
         except subprocess.TimeoutExpired:
             p.stderr.close()   # a helper that left the group still holds the pipe open: it is not waited for
             p.poll()
-        raise Failed(f"git fetch {remote} did not finish in {seconds:g} seconds, so what this checkout knows of {remote} may be stale "
+        raise TimedOut(f"git fetch {remote} did not finish in {seconds:g} seconds, so what this checkout knows of {remote} may be stale "
                      "(a fetch that waits on a passphrase or an approval nobody gives looks like this)")
     return p.returncode, err
 
@@ -600,11 +617,16 @@ def fetch_refs(repo, remote, refspecs, seconds):
 def fetch(repo, remote, branches, seconds):
     """Bring this checkout's copy of each of BRANCHES on REMOTE up to date, and nothing else. (the branches REMOTE
     does not have, the ones fetched). Git names a missing branch and fetches nothing, so each one costs another try."""
-    missing, left = [], list(branches)
+    missing, left, again = [], list(branches), True
     while left:
         code, err = fetch_refs(repo, remote, [f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}" for branch in left], seconds)
         if code == 0:
             break
+        if again and re.search(r"cannot lock ref '[^']*': is at ", err):
+            # Another fetch stored the same branch in the same moment (a second session in this repository, or
+            # in a worktree of it). The next try finds what that one stored. It is made once.
+            again = False
+            continue
         gone = re.search(r"couldn't find remote ref refs/heads/(.+)$", err, re.M)
         if not gone or gone.group(1) not in left:
             raise Failed(f"git fetch {remote} failed, so what this checkout knows of {remote} may be stale: {first_line(err)}")
@@ -614,9 +636,15 @@ def fetch(repo, remote, branches, seconds):
 
 
 def setting(repo, key):
-    """One value of the repository's git settings, or "" when it has none."""
+    """One value of the repository's git settings, the last when it has several, or "" when it has none."""
     code, out, _ = git(repo, "config", "--get", key)
     return out.strip() if code == 0 else ""
+
+
+def settings(repo, key):
+    """Every value the repository's git settings give one key, first to last."""
+    code, out, _ = git(repo, "config", "--get-all", "-z", key)
+    return [value for value in out.split("\0") if value] if code == 0 else []
 
 
 def remotes_of(repo):
@@ -624,20 +652,24 @@ def remotes_of(repo):
     return [name for name in out.split("\n") if name] if code == 0 else []
 
 
-def upstream_of(repo, branch):
-    """(the remote or address, the ref there, this checkout's copy of it named like origin/topic or None) of
-    BRANCH's upstream, from the two settings that make it one. None when it has none on a remote. The copy is
-    named only when it is the remote's branch under the remote's own name, refs/remotes/<remote>/<branch>, which
-    a fetch by name brings up to date. An upstream kept anywhere else (a pull request's ref under refs/pull/, or
-    under origin/pr/, or a mirror's local branch), or nowhere (as `gh pr checkout` leaves a fork's pull request),
-    has no such copy: it is asked for by its own name on the remote."""
-    remote, ref = setting(repo, f"branch.{branch}.remote"), setting(repo, f"branch.{branch}.merge")
-    if not remote or remote == "." or not ref:
-        return None
+def upstreams_of(repo, branch):
+    """[(the remote or address, the ref there, this checkout's copy of it named like origin/topic or None)], one
+    for each ref BRANCH is set to merge from: git's own upstream is the first of them, and a branch may be set to
+    merge from more. Empty when it has none on a remote. The copy is named only when it is the remote's branch
+    under the remote's own name, refs/remotes/<remote>/<branch>, which a fetch by name brings up to date. An
+    upstream kept anywhere else (a pull request's ref under refs/pull/, or under origin/pr/, or a mirror's local
+    branch), or nowhere (as `gh pr checkout` leaves a fork's pull request), has no such copy, and neither has a
+    second ref to merge from, which git names no copy for: each is asked for by its own name on the remote."""
+    remote = setting(repo, f"branch.{branch}.remote")
+    if not remote or remote == ".":
+        return []
     code, out, _ = git(repo, "for-each-ref", "--format=%(upstream)", f"refs/heads/{branch}")
-    name = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else None
-    kept = name is not None and code == 0 and out.strip() == f"refs/remotes/{remote}/{name}"
-    return remote, ref, f"{remote}/{name}" if kept else None
+    found = []
+    for ref in dict.fromkeys(settings(repo, f"branch.{branch}.merge")):
+        name = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else None
+        kept = name is not None and code == 0 and out.strip() == f"refs/remotes/{remote}/{name}"
+        found.append((remote, ref, f"{remote}/{name}" if kept else None))
+    return found
 
 
 def hidden(text, address):
@@ -654,19 +686,33 @@ def pushes_elsewhere(repo, remote):
     return [url for url in dict.fromkeys(to[1].split("\n")) if url and url not in at[1].split("\n")]
 
 
+def pushed_at(repo, address):
+    """The address a push to ADDRESS goes to. Git rewrites an address that has no push address of its own by the
+    url.<base>.pushInsteadOf settings: the longest of their values that ADDRESS starts with is replaced by its
+    base. A push to a remote with a name is rewritten by git itself, in what `git remote get-url --push` prints."""
+    code, out, _ = git(repo, "config", "--get-regexp", "-z", r"^url\..*\.pushinsteadof$")
+    start, base = "", ""
+    for entry in out.split("\0") if code == 0 else []:
+        key, _, value = entry.partition("\n")
+        if value and address.startswith(value) and len(value) > len(start):
+            start, base = value, key[len("url."):-len(".pushinsteadof")]
+    return base + address[len(start):] if start else address
+
+
 def sweep(repo):
     """Delete the refs of this script's own that a run left behind when it was stopped before it could. Each is
     named after the process that made it, so one whose process is gone has no reader. A ref of a run that is
-    still going, beside this one, is left alone."""
+    still going, beside this one, is left alone, and so is a ref of that very name, which no run of this script
+    made. Every `base` run starts with this, whether it will fetch into such a ref or not."""
     if os.name != "posix":   # elsewhere signal 0 is no question: it is sent
         return
-    code, out, _ = git(repo, "for-each-ref", "--format=%(refname)", OWN_REFS)
+    code, out, _ = git(repo, "for-each-ref", "--format=%(refname)", f"{OWN_REFS}/")
     for ref in out.split("\n") if code == 0 else []:
         made_by = re.match(rf"{OWN_REFS}/(\d+)-", ref)
         try:
             if made_by:
                 os.kill(int(made_by.group(1)), 0)   # signal 0 asks whether the process is there, and sends nothing
-        except ProcessLookupError:
+        except (ProcessLookupError, OverflowError):   # no process has a number too large to be one
             made_by = None
         except OSError:   # it is there, and another user's
             pass
@@ -683,7 +729,6 @@ def fetch_apart(repo, remote, ref, seconds, address=False):
         raise Failed(f"the upstream this checkout has set for the branch, {ref}, is not a ref's full name")
     # Two runs at once in one repository, each for a branch of its own, must not read each other's ref.
     own = f"{OWN_REFS}/{os.getpid()}-{os.urandom(4).hex()}"
-    sweep(repo)
     try:
         try:
             code, err = fetch_refs(repo, remote, [f"+{ref}:{own}"], seconds)
@@ -692,6 +737,10 @@ def fetch_apart(repo, remote, ref, seconds, address=False):
         if code != 0 and re.search(r"couldn't find remote ref ", err):
             return None
         sha = commit_of(repo, own) if code == 0 else None
+        if sha is None and git(repo, "show-ref", "--verify", "--quiet", OWN_REFS)[0] == 0:
+            # Git's own words for this name the remote and a prune, and neither is the matter.
+            raise Failed(f"a ref named {OWN_REFS} is in the way of the ref this run fetches into, and no run of this script "
+                         f"made it, so it is left as it is: git update-ref -d {OWN_REFS} deletes it")
         if sha is None:
             said = hidden(first_line(err), remote) if address else first_line(err)
             raise Failed(f"git fetch of {ref} from {'that address' if address else remote} failed, so what was pushed there could not be read: {said}")
@@ -705,7 +754,9 @@ def refresh(repo, base, others, seconds):
     had for BASE before, the commit it has now or None when BASE's remote no longer has the branch, the ones of
     OTHERS that their remote does not have, {each of OTHERS that could not be asked about: why}). A fetch from
     BASE's remote that fails is a failure of the whole command: a stale base would read as "nothing moved". One
-    from another remote that fails is a note, so that what the base shows is still printed."""
+    from another remote that fails is a note, so that what the base shows is still printed. So is one of OTHERS
+    on BASE's remote that cannot be fetched when BASE itself can: git fetches nothing when one of the branches
+    asked for cannot be stored here, so each is then asked for alone, BASE first."""
     remote = remote_of(repo, base)
     was = commit_of(repo, f"refs/remotes/{base}")
     wanted = {}
@@ -713,16 +764,28 @@ def refresh(repo, base, others, seconds):
         name = remote_of(repo, ref)
         wanted.setdefault(name, []).append(ref[len(name) + 1:])
     lost, unread = [], {}
+
+    def left_out(refs, said):
+        print(f"note\t{plain(said)}")
+        unread.update({ref: said for ref in refs})
+
     for name, branches in wanted.items():
         try:
             missing, got = fetch(repo, name, branches, seconds)
         except Failed as e:
-            if name == remote:
+            if name != remote:
+                left_out([f"{name}/{branch}" for branch in branches], f"{name} could not be fetched from, so the branch's copy there is not compared ({e})")
+                continue
+            if len(branches) == 1 or isinstance(e, TimedOut):
                 raise
-            said = f"{name} could not be fetched from, so the branch's copy there is not compared ({e})"
-            print(f"note\t{plain(said)}")
-            unread.update({f"{name}/{branch}": said for branch in branches})
-            continue
+            missing, got = fetch(repo, name, branches[:1], seconds)   # BASE is the first of them, and its failure is the command's
+            for branch in branches[1:]:
+                try:
+                    gone, came = fetch(repo, name, [branch], seconds)
+                except Failed as alone:
+                    left_out([f"{name}/{branch}"], f"{name}/{branch} could not be fetched, so it is not compared ({alone})")
+                    continue
+                missing, got = missing + gone, got + came
         lost += [f"{name}/{branch}" for branch in missing]
         print(f"fetched\t{plain(name)}\t{', '.join(plain(branch) for branch in got) or 'nothing: it has none of the branches asked for'}")
     if base in lost:
@@ -733,36 +796,51 @@ def refresh(repo, base, others, seconds):
 
 
 def copies(repo, branch, base):
-    """(known, asked, apart). ASKED are the remote branches that may be BRANCH's own copy: its upstream, a branch
-    of its name on the remote its pushes are set to go to, one of its name that this checkout knows on any
-    remote, and one of its name on BASE's remote, known here or not. KNOWN are the ones of them that this
-    checkout has a record of, so that one of those missing from its remote was deleted there. APART are the
-    places with no remote branch to fetch into, each (the remote or address, the ref there, how to name the two,
-    whether the remote is an address, whether it is the upstream). BASE is never a copy."""
+    """(known, asked, apart). ASKED are the remote branches that may be BRANCH's own copy: each ref it is set to
+    merge from, a branch of its name on the remote git would push it to, the branch a push setting of that
+    remote renames it to, one of its name that this checkout knows on any remote, and one of its name on BASE's
+    remote, known here or not. KNOWN are the ones of them that this checkout has a record of, so that one of
+    those missing from its remote was deleted there. APART are the places with no remote branch to fetch into,
+    each (the remote or address, the ref there, how to name the two, whether the remote is an address, whether
+    it is an upstream). BASE is never a copy."""
     remotes = remotes_of(repo)
     found, also, apart = [], [], []
-    upstream = upstream_of(repo, branch)
-    if upstream and upstream[2]:
-        found.append(upstream[2])
+    upstreams = upstreams_of(repo, branch)
+    found += [copy for _, _, copy in upstreams if copy]
     for remote in remotes:
         if commit_of(repo, f"refs/remotes/{remote}/{branch}"):
             found.append(f"{remote}/{branch}")
-    # Where a push goes is read from the two settings that name a remote for it. Git's own %(push) is empty under
-    # its default push.default, and for a remote that is an address or is set to fetch one branch only.
-    to = setting(repo, f"branch.{branch}.pushRemote") or setting(repo, "remote.pushDefault")
-    if to in remotes:
-        also.append(f"{to}/{branch}")
+    # Where a push goes. Git names the remote when a setting does (branch.BRANCH.pushRemote, or else
+    # remote.pushDefault, or else the branch's own remote). With none of them it pushes to the one remote there is,
+    # or else to origin. It names the ref there only when a push setting of that remote (remote.NAME.push) renames
+    # the branch. Its %(push) is not asked: that is empty under git's default push.default, and for a remote that
+    # is an address or is set to fetch one branch only.
+    code, out, _ = git(repo, "for-each-ref", "--format=%(push:remotename)%00%(push:remoteref)", f"refs/heads/{branch}")
+    named, renamed = (out.rstrip("\n").split("\0") + [""])[:2] if code == 0 else ("", "")
+    goes = named or (remotes[0] if len(remotes) == 1 else "origin")
+    if goes in remotes:
+        also.append(f"{goes}/{branch}")
+        if renamed.startswith("refs/heads/") and valid_branch(renamed[len("refs/heads/"):]):
+            copy = f"{goes}/{renamed[len('refs/heads/'):]}"
+            (found if commit_of(repo, f"refs/remotes/{copy}") else also).append(copy)
     known = [ref for ref in dict.fromkeys(found) if ref != base]
     asked = [ref for ref in dict.fromkeys(known + also + [f"{remote_of(repo, base)}/{branch}"]) if ref != base]
-    if upstream and not upstream[2]:
-        remote, ref = upstream[:2]
+    for remote, ref, copy in upstreams:
+        if copy:
+            continue
         name = f"{remote}/{ref[len('refs/heads/'):]}" if remote in remotes and ref.startswith("refs/heads/") else None
         if name is None or (name != base and name not in asked):
             # An address may hold a password, so it is not printed.
             label = f"{plain(remote)} {plain(ref)}" if remote in remotes else f"{plain(ref)} at the address {branch} has as its remote"
             apart.append((remote, ref, label, remote not in remotes, True))
+        elif name != base and name not in known:
+            # Asked for by its name already. The branch's own settings say it was there, so that missing from its
+            # remote it is gone, though this checkout kept no record of it (a clone of one branch, a shallow one).
+            known.append(name)
+    # An address that a push setting names, and that is no remote's name, is read where a push to it would go.
+    to = setting(repo, f"branch.{branch}.pushRemote") or setting(repo, "remote.pushDefault")
     if to and to != "." and to not in remotes and (to, f"refs/heads/{branch}") not in [place[:2] for place in apart]:
-        apart.append((to, f"refs/heads/{branch}", f"refs/heads/{plain(branch)} at the address {branch} is set to be pushed to", True, False))
+        apart.append((pushed_at(repo, to), f"refs/heads/{branch}", f"refs/heads/{plain(branch)} at the address {branch} is set to be pushed to", True, False))
     return known, asked, apart
 
 
@@ -800,11 +878,16 @@ def since_given(repo, since):
     """The commit --since names, when it names one and not a time, read before the fetch so that a wrong one is
     refused before anything is fetched. None for a time, and for a commit's id that this checkout does not have
     yet, which the fetch may bring. A remote's branch is refused, by its own name (origin/main, @{upstream}) or
-    with something after it (origin/main~2): every fetch moves it, this command's and any earlier run's, so it
-    would name what the last fetch brought, and nothing could have moved since that."""
+    with something after it (origin/main~2, @{upstream}^0, origin/main@{1}): every fetch moves it, this command's
+    and any earlier run's, so it would name what the last fetch brought, and nothing could have moved since
+    that. Git names no ref for such a value taken whole, so every start of it that could be a name by itself is
+    asked about as well: the part before each ~, ^, :, and @{."""
     if since is None or parse_time(since, date_alone=True) is not None:
         return None
-    for name in dict.fromkeys((since, re.split(r"[~^:]|@\{", since)[0])):
+    names = [since]
+    for mark in re.finditer(r"[~^:]|@\{", since):
+        names.append(since[:mark.start()])
+    for name in dict.fromkeys(names):
         code, out, _ = git(repo, "rev-parse", "--symbolic-full-name", name) if name and not name.startswith("-") else (1, "", "")
         if code == 0 and out.strip().startswith("refs/remotes/"):
             raise Failed(f"usage: --since {since} names a remote's branch, which every fetch moves, this command's own included: after one run "
@@ -891,8 +974,9 @@ def named(files):
     return ", ".join(plain(f) for f in files[:NAMED]) + (f", and {len(files) - NAMED} more" if len(files) > NAMED else "")
 
 
-def split_arguments(args, flags):
-    """(the plain arguments, {flag: value}) where each flag takes one value and is given once."""
+def split_arguments(args, flags, dash=""):
+    """(the plain arguments, {flag: value}) where each flag takes one value and is given once. DASH is what to say
+    of an argument that starts with a dash and is no flag, when the command takes names that may start with one."""
     words, got, rest = [], {}, list(args)
     while rest:
         word = rest.pop(0)
@@ -903,7 +987,7 @@ def split_arguments(args, flags):
                 raise Failed(f"usage: one {word}")
             got[word] = rest.pop(0)
         elif word.startswith("-"):
-            raise Failed(f"usage: unknown argument {word}")
+            raise Failed(f"usage: unknown argument {word}" + dash.format(word))
         else:
             words.append(word)
     return words, got
@@ -949,6 +1033,7 @@ def cmd_base(args):
     repo, base, branch = words
     seconds = fetch_seconds(got)
     repository(repo)
+    sweep(repo)
     head = branch_head(repo, branch)
     given = since_given(repo, got.get("--since"))
     known, asked, apart = copies(repo, branch, base)
@@ -1009,25 +1094,30 @@ def cmd_base(args):
             found.append(f"{extra} commit(s) on {what or label} that {branch} lacks")
 
     for ref in asked:
-        if ref in unread or (ref in lost and ref not in known):
+        if ref in unread:
             continue
-        if ref not in lost:
+        remote, fetched = remote_of(repo, ref), ref not in lost
+        if fetched:
             compare(ref, commit_of(repo, f"refs/remotes/{ref}"))
-            continue
-        # Missing where this checkout fetches from. It is gone only if the place this checkout pushes to lacks it too.
-        remote, sha, failed = remote_of(repo, ref), None, None
-        for url in pushes_elsewhere(repo, remote):
+        # A remote that is pushed to at another address than it is fetched from holds the branch in two places, and
+        # a push of someone else's lands at the one pushed to. So each such address is read as well, whether the
+        # fetch found the branch or not, and whether this checkout has a record of it or not.
+        addresses, read, failed = pushes_elsewhere(repo, remote), 0, 0
+        for n, url in enumerate(addresses, 1):
+            where = f"{ref} at " + ("the address" if len(addresses) == 1 else f"address {n} of the {len(addresses)}") + " this checkout pushes to"
             try:
-                sha = sha or fetch_apart(repo, url, f"refs/heads/{ref[len(remote) + 1:]}", seconds, address=True)
+                sha = fetch_apart(repo, url, f"refs/heads/{ref[len(remote) + 1:]}", seconds, address=True)
             except Failed as e:
-                failed = e
-        if sha:
-            compare(f"{ref} at the address this checkout pushes to", sha)
-        elif failed:
-            said = f"{ref} is not at the address this checkout fetches from, and the address it pushes to could not be read ({plain(str(failed))})"
-            print(f"note\t{said}")
-            unsure.append(said)
-        else:
+                failed += 1
+                said = ("" if fetched else f"{ref} is not at the address this checkout fetches from, and ") + f"{where} could not be read ({plain(str(e))})"
+                print(f"note\t{said}")
+                unsure.append(said)
+                continue
+            if sha:
+                read += 1
+                compare(where, sha)
+        # Gone only when no place has it: not where this checkout fetches from, and at no address it pushes to.
+        if ref in known and not fetched and not read and not failed:
             print(f"note\t{ref} is gone from its remote: the branch was deleted there, as a merged pull request's often is")
             found.append(f"{ref} is gone from its remote")
     for remote, ref, label, address, upstream in apart:
@@ -1084,8 +1174,58 @@ def holds(repo, commit, path):
     return git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{commit}:{path}")[0] == 0
 
 
+def spec(path):
+    """One path of the repository as git is to take it: from the top of the checkout, and letter for letter."""
+    return ":(top)" if path == "." else f":(top,literal){path}"   # git matches a literal . to nothing
+
+
+def links_in(repo, commit, paths):
+    """[(a link among PATHS in the commit, the text it holds)]. Git keeps a link as a file whose content is where
+    it points, so the commit's own tree answers, and nothing in the checkout is read. The tree is compared with
+    the empty one, because that comparison takes the same PATHS as the one of the two commits does."""
+    code, empty, err = git(repo, "hash-object", "-t", "tree", "--stdin", feed="")
+    if code == 0:
+        code, out, err = git(repo, "diff-tree", "-r", "--no-renames", "--raw", "--no-abbrev", "-z", empty.strip(), commit, "--", *paths)
+    if code != 0:
+        raise Failed(f"git could not list the links in {commit[:12]} of {repo}: {first_line(err)}")
+    found, tokens = [], out.split("\0")
+    for entry, name in zip(tokens[0::2], tokens[1::2]):
+        fields = entry.split()
+        if len(fields) == 5 and fields[1] == "120000":
+            code, text, err = git(repo, "cat-file", "blob", fields[3])
+            if code != 0:
+                raise Failed(f"git could not read the link {plain(name)} in {commit[:12]} of {repo}: {first_line(err)}")
+            found.append((name, text))
+    return found
+
+
+def followed(repo, commits, paths):
+    """(PATHS and each place inside the repository that a link among them leads to, [(link, that place)], [(link,
+    its text) for a link that leads outside the repository]). A link among the instruction files is one more
+    name for what it points at, so a change to that is a change to the instructions. A link is followed as either
+    of COMMITS holds it, and so is a link found where one leads. Where it leads is worked out from its text
+    alone, read from the link's own folder: a folder on the way that is itself a link is not looked up."""
+    paths, leads, outside, seen, new = list(paths), [], [], set(), list(paths)
+    while new:
+        places = []
+        for commit in commits:
+            for link, text in links_in(repo, commit, new):
+                if (link, text) in seen:
+                    continue
+                seen.add((link, text))
+                place = posixpath.normpath(posixpath.join(posixpath.dirname(link), text)) if text and not text.startswith("/") else ".."
+                if place == ".." or place.startswith("../"):
+                    outside.append((link, text))
+                else:
+                    leads.append((link, place))
+                    places.append(spec(place))
+        new = [place for place in dict.fromkeys(places) if place not in paths]
+        paths += new
+    return tuple(paths), leads, outside
+
+
 def cmd_rules(args):
-    words, got = split_arguments(args, ("--since", "--fetch-timeout"))
+    words, got = split_arguments(args, ("--since", "--fetch-timeout"), " (a PATH that starts with a dash is given as ./{})")
     if len(words) < 2 or "--since" not in got:
         raise Failed("usage: rules REPO BASE --since COMMIT-or-TIME [--fetch-timeout SECONDS] [PATH...]")
     repo, base, *more = words
@@ -1093,7 +1233,7 @@ def cmd_rules(args):
     repository(repo)
     # A path the caller names is taken as it is written, from the top of the checkout.
     more = [own_path(repo, path) for path in more]
-    paths = RULES + tuple(":(top)" if path == "." else f":(top,literal){path}" for path in more)   # git matches a literal . to nothing
+    paths = RULES + tuple(spec(path) for path in more)
     given = since_given(repo, got["--since"])
     was, base_sha, _, _ = refresh(repo, base, [], seconds)
     if base_sha is None:
@@ -1109,6 +1249,15 @@ def cmd_rules(args):
               "the repository, in its own case), or the base never held it (a file the branch itself adds, or one that is not committed)")
     if not on(repo, start, base_sha):
         print(f"note\t{start[:12]} is not on {base}: {base} was rewritten since, or that commit was never on it")
+    paths, leads, outside = followed(repo, (start, base_sha), paths)
+    for link, place in leads[:SHOWN]:
+        print(f"note\t{plain(link)} is a link to {plain(place)}, which is compared as well")
+    if len(leads) > SHOWN:
+        print(f"note\t{len(leads) - SHOWN} more link(s) are followed to what they point at, and are not listed")
+    for link, text in outside[:SHOWN]:
+        print(f"note\t{plain(link)} is a link to {plain(text)}, outside the repository: what is there is not on {base}, and is not compared")
+    if len(outside) > SHOWN:
+        print(f"note\t{len(outside) - SHOWN} more link(s) point outside the repository, and are not listed")
     differ = changes(repo, start, base_sha, paths)
     commits = landings(repo, [base_sha, "^" + start], paths)
     for entry in commits:

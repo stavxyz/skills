@@ -244,11 +244,15 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   the session was away, starts a real session in it (`run`, with the skill or without),
     │                      #   and checks that it reported before touching anything (run it after changing the
     │                      #   skill's SKILL.md); test-probe-catch-up-scenario.sh tests that probe;
-    │                      #   probe-push-format.sh DIR prints what git's %(push) names under each push.default, and
+    │                      #   probe-push-format.sh DIR prints what git says of where a push of a branch goes (%(push),
+    │                      #   its remote and its ref, and a dry run) under each push.default, with a setting that names
+    │                      #   a remote, with none, and with a push setting that renames the branch, and
     │                      #   probe-recipe-depth.sh DIR tries SKILL.md's copy of the base from a full, a shallow, and a
     │                      #   blobless checkout (both offline: run them after a git update, since the design rests on
-    │                      #   what they print); mutate-catch-up-check.py WORKTREE OUT writes six copies of the script,
-    │                      #   each with one fault a review found the tests did not notice, for the tests to be run on
+    │                      #   what they print); mutate-catch-up-check.py WORKTREE OUT --run JOBS writes a copy of the
+    │                      #   script for each of its mutations (a fault a review found the tests did not notice, or
+    │                      #   one fix undone), runs the tests on each, and says which were caught (run it after
+    │                      #   changing catch-up-check.py or its tests); test-mutate-catch-up-check.sh tests that script
     ├── reboot-ready/      # automated tests for census.sh
     └── wrap-up/           # automated tests for close-check.py (run them after an update of the operating system
                            #   too: they compare how the script spells a folder's name with what this machine's

@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# test-mutate-catch-up-check.sh: tests tests/catch-up/mutate-catch-up-check.py.
+#
+# Usage: tests/catch-up/test-mutate-catch-up-check.sh
+# Exit 0 if every case passes. The suites it has the script run are stand-ins
+# of a few lines, so it takes seconds: the real suite is run on the real trees
+# by `mutate-catch-up-check.py WORKTREE OUT --run JOBS`. It writes only under
+# a scratch folder of the system temp folder, which is left there.
+
+set -uo pipefail
+export PYTHONDONTWRITEBYTECODE=1
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+M="$ROOT/tests/catch-up/mutate-catch-up-check.py"
+REAL="$ROOT/skills/catch-up/catch-up-check.py"
+pass=0; fail=0
+is() { if [[ "$2" == "$3" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 (want [$3], got [$2])"; fi; }
+has() { if grep -qE -- "$3" <<<"$2"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 (no line matches [$3] in:"; echo "$2" | sed 's/^/    /'; echo "  )"; fi; }
+S="$(mktemp -d "${TMPDIR:-/tmp}/mutate-catch-up-test.XXXXXX")" && S="$(cd "$S" && pwd -P)" || exit 3
+MANY="$(grep -cE '^    "[0-9]+-[a-z0-9-]+": \($' "$M")"   # the mutations the script holds
+
+# A stand-in worktree: the real script, and a suite of a few lines whose answer the case decides.
+worktree() { # worktree NAME SUITE-BODY
+  mkdir -p "$S/$1/skills/catch-up" "$S/$1/tests/catch-up"
+  cp "$REAL" "$ROOT/skills/catch-up/SKILL.md" "$S/$1/skills/catch-up/"; printf 'readme\n' > "$S/$1/README.md"
+  printf '#!/usr/bin/env bash\nTREE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"\n%s\n' "$2" > "$S/$1/tests/catch-up/test-catch-up-check.sh"; }
+listing() { find "$1" -type f -exec shasum {} + | sort; }
+mutate() { python3 "$M" "$@"; }
+
+is "the script holds mutations to count" "$((MANY > 6))" 1
+
+# --- arguments that are wrong: exit 2, and nothing written
+worktree plain 'echo "1 passed, 0 failed"'
+mkdir "$S/none"
+for wrong in "" "$S/plain" "$S/plain $S/none extra" "$S/plain $S/none --run" "$S/plain $S/none --run 0" "$S/plain $S/none --run x" "$S/plain $S/none --run 2 --suite-seconds 0" "$S/plain $S/none --nope"; do
+  # shellcheck disable=SC2086  # the words of one case
+  o="$(mutate $wrong 2>&1)"; is "arguments [$wrong]: exit" "$?" 2
+  has "arguments [$wrong]: the usage line" "$o" "^usage: python3 tests/catch-up/mutate-catch-up-check.py WORKTREE OUT \[--run JOBS \[--suite-seconds N\]\]$"
+done
+is "arguments that are wrong: nothing is written" "$(find "$S/none" -mindepth 1 | wc -l | tr -d ' ')" 0
+
+# --- the trees it writes
+mkdir "$S/trees"
+o="$(mutate "$S/plain" "$S/trees")"; is "trees: exit" "$?" 0
+is "trees: one line for each mutation" "$(wc -l <<<"$o" | tr -d ' ')" "$MANY"
+is "trees: each line is a folder under OUT" "$(while read -r tree; do [[ -d "$tree" && "$tree" == "$S/trees/"* ]] || echo "$tree"; done <<<"$o")" ""
+is "trees: nothing else is under OUT, and no unchanged tree without --run" "$(find "$S/trees" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" "$MANY"
+changed=0; same=0
+for tree in "$S/trees"/*; do
+  cmp -s "$tree/skills/catch-up/catch-up-check.py" "$REAL" || changed=$((changed + 1))
+  cmp -s "$tree/skills/catch-up/SKILL.md" "$S/plain/skills/catch-up/SKILL.md" && cmp -s "$tree/README.md" "$S/plain/README.md" &&
+    cmp -s "$tree/tests/catch-up/test-catch-up-check.sh" "$S/plain/tests/catch-up/test-catch-up-check.sh" && same=$((same + 1))
+done
+is "trees: every tree's script differs from the worktree's" "$changed" "$MANY"
+is "trees: every tree's other three files are the worktree's" "$same" "$MANY"
+is "trees: a tree holds its four files and nothing else" "$(find "$S/trees" -type f | wc -l | tr -d ' ')" "$((MANY * 4))"
+is "trees: no two trees hold the same script" "$(for tree in "$S/trees"/*; do shasum < "$tree/skills/catch-up/catch-up-check.py"; done | sort -u | wc -l | tr -d ' ')" "$MANY"
+is "trees: the worktree is as it was" "$(cmp -s "$S/plain/skills/catch-up/catch-up-check.py" "$REAL" && find "$S/plain" -type f | wc -l | tr -d ' ')" 4
+
+# --- an OUT that holds a tree of the same name: refused, and nothing changed
+before="$(listing "$S/trees")"
+o="$(mutate "$S/plain" "$S/trees" 2>&1)"; is "a second run into the same OUT: exit" "$?" 2
+has "a second run into the same OUT: what it says" "$o" "^mutate-catch-up-check: .*/trees already holds 1-search-drops-earlier-pages, .*\. Nothing is overwritten: give an OUT that holds none of them$"
+is "a second run into the same OUT: one line, and no traceback" "$(wc -l <<<"$o" | tr -d ' ')" 1
+is "a second run into the same OUT: nothing changed" "$(listing "$S/trees")" "$before"
+mkdir "$S/one"; mkdir "$S/one/0-unchanged"
+o="$(mutate "$S/plain" "$S/one" 2>&1)"; is "an OUT that holds the unchanged tree's name only, without --run: exit" "$?" 0
+mkdir "$S/one2"; mkdir "$S/one2/0-unchanged"
+o="$(mutate "$S/plain" "$S/one2" --run 2 2>&1)"; is "an OUT that holds the unchanged tree's name, with --run: exit" "$?" 2
+is "an OUT that holds the unchanged tree's name, with --run: nothing is written" "$(find "$S/one2" -mindepth 1 | wc -l | tr -d ' ')" 1
+
+# --- a script that a mutation no longer applies to: refused before anything is written
+worktree drifted 'echo "1 passed, 0 failed"'
+grep -vF 'except (ProcessLookupError, OverflowError):' "$REAL" > "$S/drifted/skills/catch-up/catch-up-check.py"
+mkdir "$S/drift-out"
+o="$(mutate "$S/drifted" "$S/drift-out" 2>&1)"; is "a mutation that no longer applies: exit" "$?" 2
+has "a mutation that no longer applies: what it says" "$o" "^mutate-catch-up-check: the line that [0-9]+-process-number-too-large-not-caught changes is in the script 0 times, and not once: the mutation no longer applies as it is written$"
+is "a mutation that no longer applies: nothing is written" "$(find "$S/drift-out" -mindepth 1 | wc -l | tr -d ' ')" 0
+
+# --- --run: a suite that fails exactly when the script was changed
+worktree honest 'echo "$TMPDIR" > "$TREE/tmpdir.txt"
+if cmp -s "$TREE/skills/catch-up/catch-up-check.py" "$REFERENCE"; then echo "3 passed, 0 failed"; else echo "FAIL: a case"; echo "2 passed, 1 failed"; exit 1; fi'
+mkdir "$S/honest-out"
+o="$(REFERENCE="$REAL" mutate "$S/honest" "$S/honest-out" --run 4)"; is "--run, a suite that notices every change: exit" "$?" 0
+has "--run, a suite that notices every change: the unchanged tree passes, first" "$(head -n 1 <<<"$o")" "^PASSES	0-unchanged	3 passed, 0 failed$"
+is "--run, a suite that notices every change: every mutation is caught" "$(grep -cE '^CAUGHT	[0-9]+-[a-z0-9-]+	2 passed, 1 failed$' <<<"$o")" "$MANY"
+is "--run, a suite that notices every change: verdict" "$(tail -n 1 <<<"$o")" "VERDICT: the unchanged suite passes, and all $MANY mutations are caught"
+is "--run: the lines are in the mutations' order" "$(sed -n 's/^[A-Z]*	\([0-9]*\)-.*/\1/p' <<<"$o" | tr '\n' ' ')" "$(seq 0 "$MANY" | tr '\n' ' ')"
+is "--run: a suite's scratch folder is its tree's own" "$(cat "$S/honest-out/0-unchanged/tmpdir.txt")" "$S/honest-out/0-unchanged/tmp"
+is "--run: a suite's output is kept in its tree" "$(cat "$S/honest-out/1-search-drops-earlier-pages/suite.out")" "FAIL: a case
+2 passed, 1 failed"
+
+# --- --run: suites that notice nothing, fail always, or do not end on their line of counts
+mkdir "$S/blind-out"
+o="$(mutate "$S/plain" "$S/blind-out" --run 4)"; is "--run, a suite that notices nothing: exit" "$?" 1
+is "--run, a suite that notices nothing: every mutation is missed" "$(grep -cE '^MISSED	[0-9]+-[a-z0-9-]+	1 passed, 0 failed$' <<<"$o")" "$MANY"
+is "--run, a suite that notices nothing: verdict" "$(tail -n 1 <<<"$o")" "VERDICT: $MANY of $((MANY + 1)) tree(s) did not answer as they must"
+worktree red 'echo "0 passed, 4 failed"; exit 1'
+mkdir "$S/red-out"
+o="$(mutate "$S/red" "$S/red-out" --run 4)"; is "--run, a suite that fails with no change: exit" "$?" 1
+has "--run, a suite that fails with no change: the unchanged tree says so" "$o" "^FAILS	0-unchanged	0 passed, 4 failed$"
+is "--run, a suite that fails with no change: verdict" "$(tail -n 1 <<<"$o")" "VERDICT: 1 of $((MANY + 1)) tree(s) did not answer as they must"
+worktree crash 'echo "line 3: syntax error"; exit 2'
+mkdir "$S/crash-out"
+o="$(mutate "$S/crash" "$S/crash-out" --run 4)"; is "--run, a suite that ends without its counts: exit" "$?" 1
+is "--run, a suite that ends without its counts: no tree is caught, and none passes" "$(grep -cE '^BROKEN	[0-9]+-[a-z0-9-]+	exit 2, last line: line 3: syntax error$' <<<"$o")" "$((MANY + 1))"
+worktree liar 'echo "5 passed, 0 failed"; exit 1'
+mkdir "$S/liar-out"
+o="$(mutate "$S/liar" "$S/liar-out" --run 4)"; is "--run, a suite whose exit and counts disagree: exit" "$?" 1
+is "--run, a suite whose exit and counts disagree: nothing is read from it" "$(grep -cE '^BROKEN	[0-9]+-[a-z0-9-]+	exit 1, last line: 5 passed, 0 failed$' <<<"$o")" "$((MANY + 1))"
+worktree empty 'exit 0'
+mkdir "$S/empty-out"
+o="$(mutate "$S/empty" "$S/empty-out" --run 4)"; is "--run, a suite that prints nothing and exits 0: exit" "$?" 1
+is "--run, a suite that prints nothing and exits 0: not a pass" "$(grep -cE '^BROKEN	' <<<"$o")" "$((MANY + 1))"
+
+# --- --run: a suite that gives no answer is stopped, with what it started
+# What it starts carries the tree's path in its command line, so that one left running is found by that.
+worktree hung 'python3 -c "import time; time.sleep(300)" "$TREE/started" & wait'
+mkdir "$S/hung-out"
+o="$(mutate "$S/hung" "$S/hung-out" --run "$((MANY + 1))" --suite-seconds 2)"; is "--run, a suite that gives no answer: exit" "$?" 1
+is "--run, a suite that gives no answer: every tree says so" "$(grep -cE '^HUNG	[0-9]+-[a-z0-9-]+	no answer in 2 seconds$' <<<"$o")" "$((MANY + 1))"
+sleep 1
+is "--run, a suite that gives no answer: nothing it started is left" "$(pgrep -f "$S/hung-out" | wc -l | tr -d ' ')" 0
+
+echo "$pass passed, $fail failed"
+[[ "$fail" -eq 0 ]]

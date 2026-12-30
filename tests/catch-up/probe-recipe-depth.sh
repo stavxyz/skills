@@ -6,7 +6,8 @@
 # Usage: bash probe-recipe-depth.sh /some/scratch/folder
 set -uo pipefail
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-D="$(mktemp -d "${1:?usage: probe-recipe-depth.sh DIR}/recipe-depth.XXXXXX")"
+# The usage message ends only the command substitution it is in, so the exit is what stops the script.
+D="$(mktemp -d "${1:?usage: probe-recipe-depth.sh DIR}/recipe-depth.XXXXXX")" || exit 3
 gg() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
 git init -q --bare "$D/r.git"; git -C "$D/r.git" symbolic-ref HEAD refs/heads/main; git -C "$D/r.git" config uploadpack.allowFilter true
 git init -q "$D/o"; git -C "$D/o" symbolic-ref HEAD refs/heads/main; git -C "$D/o" remote add origin "$D/r.git"

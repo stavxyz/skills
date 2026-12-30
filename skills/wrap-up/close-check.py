@@ -109,9 +109,10 @@ Usage:
       an indented code block and show the lines after it. A comment that
       opens after a list marker (`- <!--`) is not taken for one, and a box
       inside it is listed. A box behind a byte-order mark at the start of a
-      line is listed, though GitHub shows it as a checkbox only on the first
-      line of a description. A fence or a comment behind such a mark is one
-      only on that first line, as GitHub reads it (asked on 2026-12-29).
+      line is listed, though GitHub shows it as a checkbox only behind a
+      single mark on the first line of a description. A fence or a comment
+      behind a mark opens only there too, and a fence behind one closes
+      only there, as GitHub reads them (asked on 2026-12-30).
       Exit 0 when there are none, 1 when some are owed.
   close-check.py ledger FILE...
       Unticked boxes, and lines marked carried, parked, open, later,
@@ -230,11 +231,13 @@ UNTICKED = re.compile(rf"^[ \t]*{MARKER} \[ \] (.*)$")
 TICKED = re.compile(rf"^[ \t]*{MARKER} \[[xX]\] ")
 # A byte-order mark at the start of a line, as at the start of a file or where two files were
 # joined, would hide the box that starts the line. GitHub's Markdown API (POST /markdown in
-# gfm mode, asked on 2026-12-29) drops one mark at the start of a text and reads every other
-# as text: a box behind one is shown as text and not as a checkbox, and a fence or a comment
-# behind one is neither opened nor closed. `boxes` lists such a box all the same, since a box
-# listed for nothing costs a look, and opens and closes a fence or a comment only where that
-# API does. (That a description's own page is rendered the same way is unverified.)
+# gfm mode, asked on 2026-12-29 and 2026-12-30) drops one mark at the start of a text and
+# reads every other as text: a box behind one is shown as text and not as a checkbox, a fence
+# behind one is neither opened nor closed, and a comment behind one is not opened. (A comment
+# that is open ends at `-->` anywhere in a line, behind a mark or not.) `boxes` lists such a
+# box all the same, since a box listed for nothing costs a look, and opens and closes a fence
+# or a comment only where that API does. (That a description's own page is rendered the same
+# way is unverified.)
 BOM = "\ufeff"
 # A backtick fence's opening line holds no further backtick: "```a``` text" is a code span.
 FENCE_OPEN = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})")
@@ -295,11 +298,11 @@ class Scratch(tempfile.TemporaryDirectory):
     folder is removed there. `stopped` raises inside a removal, which leaves the rest of
     the folder, so the rest is removed here. A further signal does nothing by then.
 
-    Two moments are left to Python, which removes the folder as it ends and, where its
-    warnings are shown, prints a ResourceWarning: a signal handled after the folder is made
-    and before the block that uses it is entered, and one handled as the removal starts,
-    before Python has dropped its note of the folder (Python 3.9.6 and 3.14.6, as run on
-    2026-12-29)."""
+    At two moments Python still prints a ResourceWarning as it ends, where its warnings are
+    shown: a signal handled after the folder is made and before the block that uses it is
+    entered, and one handled as the removal starts, before Python has dropped its note of
+    the folder (Python 3.9.6 and 3.14.6, as run on 2026-12-29). At the first, Python also
+    removes the folder as it ends. At the second, the folder has been removed here."""
 
     def __init__(self):
         held = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)

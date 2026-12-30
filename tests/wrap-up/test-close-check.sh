@@ -1127,6 +1127,10 @@ J
 {"state":"OPEN","body":"\ufeff<!--\n- [ ] hidden\n-->\n- [ ] after a comment opened behind the mark\n"}
 J
   ;;
+  22) cat <<'J'
+{"state":"OPEN","body":"<!--\n- [ ] in a comment\n\ufeff-->\n- [ ] after a comment closed behind a mark\n"}
+J
+  ;;
   *) echo "no such pull request" >&2; exit 1 ;;
 esac
 GH
@@ -1158,12 +1162,13 @@ o="$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 14)"
 is "boxes, a description whose lines end in a carriage return alone: the open boxes after a ticked one are listed, the one inside a fence is not, and no carriage return is printed" "$? $(tr '\n\r' '|!' <<<"$o")" "1 unticked	#14 (open)	shipped, after a carriage return that stands alone|unticked	#14 (open)	and after the fence|VERDICT: 2 unticked box(es)|"
 # A box's text is printed with a ? for a control character, because a terminal obeys an escape sequence, and with its tabs.
 is "boxes: a control character in a box's text is printed as ?, and a tab as it is" "$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 15 | head -n 1)" "unticked	#15 (open)	ship ?[2K?[1Git	by hand ?? done"
-# A byte-order mark at the start of a line is no part of the line, and hides no box.
+# A box behind a byte-order mark at the start of any line is listed.
 is "boxes: a box on a line that starts with a byte-order mark is listed" "$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 16 | tr '\n' '|')" "unticked	#16 (open)	at the start of the description|unticked	#16 (open)	where a second text was joined on|VERDICT: 2 unticked box(es)|"
 # A fence or a comment behind a mark is one only on the first line of the description, where GitHub's Markdown API drops the mark
 # (asked on 2026-12-29). On a later line it reads the mark as text: the line opens nothing, and closes no fence, so the box after
 # it is shown (#17, #18), and a fence it does not close goes on (#19). Behind the mark on the first line both open (#20, #21).
-is "boxes: a fence or a comment behind a byte-order mark opens, and a fence closes, only where GitHub reads the line as one" "$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 17 18 19 20 21 | tr '\n' '|')" "unticked	#17 (open)	behind a marked fence line|unticked	#18 (open)	behind a marked comment line|unticked	#18 (open)	after it|unticked	#19 (open)	after the fence|unticked	#20 (open)	after a fence opened behind the mark|unticked	#21 (open)	after a comment opened behind the mark|VERDICT: 6 unticked box(es)|"
+# A comment that is open ends at `-->` anywhere in a line, behind a mark or not (#22).
+is "boxes: a fence or a comment behind a byte-order mark opens, and a fence closes, only where GitHub reads the line as one" "$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 17 18 19 20 21 22 | tr '\n' '|')" "unticked	#17 (open)	behind a marked fence line|unticked	#18 (open)	behind a marked comment line|unticked	#18 (open)	after it|unticked	#19 (open)	after the fence|unticked	#20 (open)	after a fence opened behind the mark|unticked	#21 (open)	after a comment opened behind the mark|unticked	#22 (open)	after a comment closed behind a mark|VERDICT: 7 unticked box(es)|"
 PATH="$S/bin:$PATH" python3 "$C" boxes o/r 99 >/dev/null 2>&1; is "a pull request gh cannot read: exit" "$?" 3
 o="$(PATH="$S/bin:$PATH" python3 "$C" boxes o/r 10 2>/dev/null)"; is "an answer from gh that is not JSON: exit" "$?" 3; has "an answer from gh that is not JSON: a verdict line" "$o" "^VERDICT: error"
 
@@ -1383,9 +1388,11 @@ is "the probe: an option it does not know is a usage error, with --list too" "$?
 # probe-processes-names.py asks the same of fifty names, under two Pythons and in two locales, and is run by hand. Its first three
 # names are asked here, so that it stays able to run: U+001C, U+001C and a t, and a caret and a tab. The last two are printed alike.
 if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
-  o="$(python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 3 "$S/probe-names" 2>&1)"; rc=$?
-  alive=0; while read -r p; do kill -0 "$p" 2>/dev/null && alive=$((alive + 1)); done < "$S/probe-names/PIDS"
-  is "the probe of odd folder names, on its first three: nothing is missed or unexpected, the pair lsof prints alike is counted as stated, / finds all six processes, and none is left running" "$rc $(tail -n 3 <<<"$o" | cut -f3- | tr '\n' '|') $(wc -l < "$S/probe-names/PIDS" | tr -d ' ') $alive" "0 0 missed, 0 unexpected, 4 listed as the usage text states|asked for /: 0 of 6 missed|VERDICT: clean| 6 0"
+  # The output goes to a file, here and wherever a case counts what the probe left running: a process left running would hold a
+  # pipe open, and the count would wait until it had ended.
+  python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 3 "$S/probe-names" > "$S/probe-names.out" 2>&1; rc=$?
+  alive=0; while read -r p; do if kill -0 "$p" 2>/dev/null; then alive=$((alive + 1)); kill "$p" 2>/dev/null; fi; done < "$S/probe-names/PIDS"
+  is "the probe of odd folder names, on its first three: nothing is missed or unexpected, the pair lsof prints alike is counted as stated, / finds all six processes, and none is left running" "$rc $(tail -n 3 "$S/probe-names.out" | cut -f3- | tr '\n' '|') $(wc -l < "$S/probe-names/PIDS" | tr -d ' ') $alive" "0 0 missed, 0 unexpected, 4 listed as the usage text states|asked for /: 0 of 6 missed|VERDICT: clean| 6 0"
   o="$(python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/work" 2>&1)"; rc=$?
   is "the probe refuses a folder that is there, and makes nothing in it" "$rc $o $([[ -e "$S/work/PIDS" ]] && echo written || echo untouched)" "3 VERDICT: error (cannot make $S/work: File exists) untouched"
   # A signal that arrives while the probe starts a process waits until that process is on the probe's list, so that it is stopped
@@ -1425,15 +1432,15 @@ def patched(sig, how):
 signal.signal = patched
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")'
-  o="$(python3 -c "$ending" "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/probe-ending" 2>&1)"; rc=$?
+  python3 -c "$ending" "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/probe-ending" > "$S/probe-ending.out" 2>&1; rc=$?
   left=0; while read -r p; do if kill -0 "$p" 2>/dev/null; then left=$((left + 1)); kill "$p" 2>/dev/null; fi; done < "$S/probe-ending/PIDS"
-  is "the probe, sent TERM as it begins to stop its processes: it stops them all, and its verdict stands" "$rc $(tail -n 1 <<<"$o") $left" "0 VERDICT: clean 0"
+  is "the probe, sent TERM as it begins to stop its processes: it stops them all, and its verdict stands" "$rc $(tail -n 1 "$S/probe-ending.out") $left" "0 VERDICT: clean 0"
   # OUTDIR given in another case than the filesystem holds it in, where the filesystem takes one case for the other: a listing that
   # the usage text states is told by the folder's own name, and is still counted as stated. The seventh name is one of that pair.
   mkdir "$S/ProbeCase"
   if [[ -d "$S/probecase" ]]; then
     o="$(python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 7 "$S/probecase/out" 2>&1)"; rc=$?
-    is "the probe, given OUTDIR in another case: a listing the usage text states is counted as stated, and none is unexpected" "$rc $(tail -n 1 <<<"$o") $(grep -cE '	0 missed, 0 unexpected, [1-9][0-9]* listed as the usage text states$' <<<"$o")" "0 VERDICT: clean 1"
+    is "the probe, given OUTDIR in another case: a listing the usage text states is counted as stated, and none is unexpected" "$rc $(tail -n 1 <<<"$o") $(grep -c '	0 missed, 0 unexpected, 10 listed as the usage text states$' <<<"$o")" "0 VERDICT: clean 1"
   else echo "not run: 1 case of the probe, for want of a filesystem that takes one case for the other"; fi
   # The probe's own answers, by three stand-ins for close-check.py. One lists nothing: every process is MISSED. One lists every
   # process for every folder, and calls all names alike in an `as_lsof` of its own: the probe goes by what lsof prints, so only the
@@ -1445,9 +1452,25 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
   o="$(PROBE_PIDS="$S/probe-all/PIDS" python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$S/lists-all.py" --quick --only 3 "$S/probe-all" 2>&1)"; rc=$?
   is "the probe, of a script that lists every process for every folder: only the pair lsof prints alike is counted as stated" "$rc $(grep -c '^UNEXPECTED' <<<"$o") $(tail -n 3 <<<"$o" | cut -f3- | tr '\n' '|')" "1 8 0 missed, 8 unexpected, 4 listed as the usage text states|asked for /: 0 of 6 missed|VERDICT: 8 wrong|"
   printf '%s\n' 'import os, signal, subprocess, time' 'with open(os.environ["PROBE_PIDS"]) as f:' '    pid = f.read().split()[0]' 'os.kill(int(pid), signal.SIGKILL)' 'for _ in range(100):   # until the system has it as ended' '    if subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()[:1] in ("Z", ""):' '        break' '    time.sleep(0.1)' 'print("VERDICT: clean")' > "$S/ends-one.py"
-  o="$(PROBE_PIDS="$S/probe-ended/PIDS" python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$S/ends-one.py" --quick --only 1 "$S/probe-ended" 2>&1)"; rc=$?
-  alive=0; while read -r p; do kill -0 "$p" 2>/dev/null && alive=$((alive + 1)); done < "$S/probe-ended/PIDS"
-  is "the probe, when a process it started has ended: it says so, counts no miss, and leaves none running" "$rc $(grep -c '^MISSED' <<<"$o") $o $alive" "3 0 VERDICT: error (pid $(head -n 1 "$S/probe-ended/PIDS"), which the probe started, has ended, as each does after fifteen minutes: start the probe again, and with --only or --quick if it cannot finish in that time) 0"
+  PROBE_PIDS="$S/probe-ended/PIDS" python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$S/ends-one.py" --quick --only 1 "$S/probe-ended" > "$S/probe-ended.out" 2>&1; rc=$?
+  alive=0; while read -r p; do if kill -0 "$p" 2>/dev/null; then alive=$((alive + 1)); kill "$p" 2>/dev/null; fi; done < "$S/probe-ended/PIDS"
+  is "the probe, when a process it started has ended: it says so, counts no miss, and leaves none running" "$rc $(grep -c '^MISSED' "$S/probe-ended.out") $(cat "$S/probe-ended.out") $alive" "3 0 VERDICT: error (pid $(head -n 1 "$S/probe-ended/PIDS"), which the probe started, has ended, as each does after fifteen minutes: start the probe again, and with --only or --quick if it cannot finish in that time) 0"
+  # Where there is no /usr/bin/python3, or no en_US.UTF-8 locale, the probe says that it did not ask there, and makes no pass that
+  # would be another pass a second time. The stand-in hides both from the probe. It is started in the C locale, so that the locale
+  # the probe goes back to is not the one hidden.
+  lacking='import locale, os, runpy, sys
+exists, setlocale = os.path.exists, locale.setlocale
+def no_system_python(path):
+    return False if path == "/usr/bin/python3" else exists(path)
+def no_locale(category, name=None):
+    if name == "en_US.UTF-8":
+        raise locale.Error("unsupported locale setting")
+    return setlocale(category, name)
+os.path.exists, locale.setlocale = no_system_python, no_locale
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")'
+  LC_ALL=C python3 -c "$lacking" "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --only 1 "$S/probe-lacking" > "$S/probe-lacking.out" 2>&1; rc=$?
+  is "the probe, where there is no /usr/bin/python3 and no en_US.UTF-8 locale: it says what it did not ask, and makes one pass" "$rc $(grep -c '^not asked	/usr/bin/python3	there is none$' "$S/probe-lacking.out") $(grep -c '^not asked	en_US.UTF-8	the system has no such locale$' "$S/probe-lacking.out") $(grep -c ' missed, .* unexpected, ' "$S/probe-lacking.out") $(tail -n 1 "$S/probe-lacking.out")" "0 1 1 1 VERDICT: clean"
 fi
 # Every byte a name can hold below 0x80, in one folder's name: lsof prints most of them in another form, and the folder is spelled as
 # lsof prints a name before the two are compared, so a byte spelled another way than lsof prints it would leave the process unfound.

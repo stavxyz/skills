@@ -395,6 +395,7 @@ MUTATIONS = [
     ('boxes: a byte-order mark at the start of a line is read as part of the line, and hides a box that starts it', 'UNTICKED.match(line.lstrip(BOM))', 'UNTICKED.match(line)'),
     ('boxes: the byte-order mark at the start of the description is read as text, and the fence behind it, which GitHub opens, hides nothing', '        if number == 0 and line.startswith(BOM):\n            line = line[1:]\n', ''),
     ('boxes: a byte-order mark is dropped from the start of every line, and a fence behind one opens where GitHub opens none and hides the box after it', 'if number == 0 and line.startswith(BOM):', 'if line.startswith(BOM):'),
+    ('boxes: a comment is not closed by a line that starts with a byte-order mark, and hides the box after it', '            comment = "-->" not in line\n', '            comment = "-->" not in line or line.startswith(BOM)\n'),
     ('every command: the first git command, which asks git for the names of its own variables, is asked in the language the caller reads', ',\n                                  "LANGUAGE": GIT_ENV["LANGUAGE"]})', '})'),
     ('processes: a control character in a command line is printed as it is', '\\t{printable(command[:200])}', '\\t{command[:200]}'),
 ]

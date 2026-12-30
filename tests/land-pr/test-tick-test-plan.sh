@@ -243,6 +243,24 @@ no_box "a box inside an HTML comment is not a box" \
 tick_one "a box after an HTML comment is still a box" \
   '## Test plan\n\n<!--\n- [ ] Hidden box\n-->\n- [ ] Shown box\n' \
   '## Test plan\n\n<!--\n- [ ] Hidden box\n-->\n- [x] Shown box\n  - ok\n' --box "Shown" --evidence ok
+tick_one "a comment marker inside a code span hides nothing" \
+  '## Test plan\n\nThe scanner reads `<!--` in a body.\n\n- [ ] Shown box\n' \
+  '## Test plan\n\nThe scanner reads `<!--` in a body.\n\n- [x] Shown box\n  - ok\n' --box "Shown" --evidence ok
+tick_one "a bare comment marker inside a sentence hides nothing" \
+  '## Test plan\n\nA stray <!-- in a sentence.\n\n- [ ] Shown box\n' \
+  '## Test plan\n\nA stray <!-- in a sentence.\n\n- [x] Shown box\n  - ok\n' --box "Shown" --evidence ok
+tick_one "a comment marker after a list marker, never closed, hides nothing" \
+  '## Test plan\n\n- <!-- a note with no end\n- [ ] Shown box\n' \
+  '## Test plan\n\n- <!-- a note with no end\n- [x] Shown box\n  - ok\n' --box "Shown" --evidence ok
+no_box "a box inside an indented HTML comment is not a box" \
+  '## Test plan\n\n- An item\n    <!--\n    - [ ] Hidden box\n    -->\n- [ ] Shown box\n' --box "Hidden" --evidence ok
+no_box "a comment that opens a tab in hides its box" \
+  '## Test plan\n\n- An item\n\t<!--\n\t- [ ] Hidden box\n\t-->\n- [ ] Shown box\n' --box "Hidden" --evidence ok
+no_box "a comment that opens eight spaces in, where Markdown would read an indented code block, still hides its box" \
+  '## Test plan\n\nA paragraph.\n\n        <!--\n- [ ] Hidden box\n        -->\n- [ ] Shown box\n' --box "Hidden" --evidence ok
+tick_one "a code span of three backticks that starts a line opens no fence" \
+  '## Test plan\n\n```a``` is a code span, not a fence.\n\n- [ ] Shown box\n' \
+  '## Test plan\n\n```a``` is a code span, not a fence.\n\n- [x] Shown box\n  - ok\n' --box "Shown" --evidence ok
 no_box "a heading inside an HTML comment does not open a section" \
   '## Pre\n\n<!--\n## Hidden\n-->\n- [ ] Check\n' --under "Hidden" --box "Check" --evidence ok
 no_box "a box inside an indented fence is not a box" \

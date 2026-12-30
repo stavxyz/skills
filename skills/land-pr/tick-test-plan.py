@@ -22,7 +22,11 @@ boxes below a heading whose text contains the given text are candidates, up
 to the next heading of the same or a higher level. A heading is one to six
 hashes followed by whitespace or the end of the line. Lines inside fenced
 code blocks (at any indentation, closed only by a line of fence characters)
-and inside HTML comments are neither boxes nor headings.
+and inside HTML comments are neither boxes nor headings. A comment counts
+when it opens a line, indented or not: one that opens after a list marker,
+or inside a sentence or a code span, hides nothing. One that opens four or
+more spaces in counts too, where Markdown may read an indented code block
+and show the lines after it.
 
 Without --note-only the box must be unticked; it is ticked, and the evidence
 is added as a nested item aligned with the box's text (two spaces past a
@@ -72,8 +76,16 @@ BOX_RE = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)]) \[([ xX])\] (.*)$")
 # One to six hashes, then whitespace or the end of the line. A closing run of
 # hashes counts only after whitespace, so the # in "C#" stays in the text.
 HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
-FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+# A backtick fence's opening line holds no further backtick: "```a``` text" is a code span.
+FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})")
 FENCE_CLOSE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
+# A comment hides the lines after it only as a block, which opens a line,
+# indented or not: a comment nested in a list item is indented like an
+# indented code block, and the two are not told apart. One mentioned inside a
+# sentence or a code span, or opened after a list marker on the same line,
+# hides nothing: a box that can be matched inside a comment costs less than
+# every box hidden after a marker that opened none.
+COMMENT_OPEN_RE = re.compile(r"^[ \t]*<!--")
 
 
 class Refused(Exception):
@@ -143,8 +155,8 @@ def scan(lines):
             headings.append((i, len(h.group(1)), h.group(2) or ""))
         elif b:
             boxes.append({"index": i, "indent": b.group(1), "marker": b.group(2), "mark": b.group(3), "text": b.group(4)})
-        opened = content.rfind("<!--")
-        if opened != -1 and "-->" not in content[opened:]:
+        m = COMMENT_OPEN_RE.match(content)
+        if m and "-->" not in content[m.end():]:
             comment = i
     return boxes, headings, region
 

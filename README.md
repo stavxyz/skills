@@ -1,6 +1,6 @@
 # stavxyz/skills
 
-A small [Claude Code](https://claude.com/claude-code) plugin marketplace with four skills you run, and one that three of them use:
+A small [Claude Code](https://claude.com/claude-code) plugin marketplace with five skills you run, and one that three of them use:
 
 | Skill | Command | What it does |
 | --- | --- | --- |
@@ -8,6 +8,7 @@ A small [Claude Code](https://claude.com/claude-code) plugin marketplace with fo
 | **polish-pr** | `/stavxyz:polish-pr <PR#>` | Rebases a feature PR (it never rewrites a shared branch such as `dev`), runs two independent code reviews in parallel, addresses **every** finding at every severity in-PR, updates docs, runs a test plan, pushes, and hands a blessed PR to `land-pr` to merge (`--no-land` stops before the merge). |
 | **land-pr** | `/stavxyz:land-pr <PR#> [<PR#> ...]` | Takes one or more PRs from open to verified: runs polish-pr on each, merges on the exact commit that was blessed, checks the change where it runs, tells the other Claude Code sessions on the project, and starts the next piece of work. |
 | **reboot-ready** | `/stavxyz:reboot-ready` | Pre-reboot sweep: censuses running Claude Code sessions, dirty worktrees, and unpushed branches, parks dirty checkouts as zero-touch rescue refs, and writes a resume manifest to `~/.claude/reboot-manifest.md` + `.json`. |
+| **wrap-up** | `/stavxyz:wrap-up` | Makes a chat safe to close, or consolidates several into one: finishes the work that is too fragile to hand over, hands the rest to live peer sessions item by item (ownership moves only on an answer), brings pull requests, issues, docs and memory up to date, cleans up what the session created, and reports whether it is safe to close. It merges, deploys and deletes nothing it was not already allowed to. |
 | **run-in-subagent** | none: Claude invokes it | Runs `land-pr`, `polish-pr`, or `validate` in a subagent that may dispatch reviewers, when one of them was started with `/subtask`. |
 
 ## Install
@@ -17,7 +18,7 @@ A small [Claude Code](https://claude.com/claude-code) plugin marketplace with fo
 /plugin install stavxyz@skills
 ```
 
-The first command registers this repo as a marketplace named `skills`; the second installs the `stavxyz` plugin from it. Plugin skills are namespaced by the plugin name, so after installing they're invoked as `/stavxyz:validate`, `/stavxyz:polish-pr`, `/stavxyz:land-pr`, and `/stavxyz:reboot-ready`.
+The first command registers this repo as a marketplace named `skills`; the second installs the `stavxyz` plugin from it. Plugin skills are namespaced by the plugin name, so after installing they're invoked as `/stavxyz:validate`, `/stavxyz:polish-pr`, `/stavxyz:land-pr`, `/stavxyz:reboot-ready`, and `/stavxyz:wrap-up`.
 
 To update later:
 
@@ -100,7 +101,22 @@ For each PR, one at a time, because every merge moves the base under the PRs tha
 
 Then, once for the run: leftovers are fixed in a follow-up PR or folded into an existing issue, and a new issue is filed only for something that needs your decision, waits on something that has not happened, or needs its own spec. The other Claude Code sessions working on the same project get one message each with the merge commit, what is verified, and what touches their files (this uses `ListAgents` and `SendMessage`; without `ListAgents` the peers come from the handover described below or from `claude agents --json`, and with no peer session the step is skipped and reported). The run then picks the next piece of work that collides with nobody's files and starts it, and the closing report gives issues opened and closed as two counts.
 
-`land-pr` requires `polish-pr`, and so inherits its two prerequisites.
+`land-pr` requires `polish-pr`, and so inherits its two prerequisites. `--no-next` ends a run once the peers are told, without starting the next piece of work; `wrap-up` uses it.
+
+### `/stavxyz:wrap-up`
+
+Makes a chat safe to close: when it finishes, nothing the session did exists only in its transcript or on its disk. It also consolidates several sessions into one, with the session that stays as the receiver.
+
+1. **Reads what is true now**, from the session's notes and from freshly fetched repositories, not from the conversation's memory of them.
+2. **Lists everything open**: unanswered requests and promises, pull requests and their unticked test-plan boxes, issues, unpushed and uncommitted work, running processes, temp files, settings changed for a test, and peers that were asked to wait.
+3. **Finishes here what is risky to hand over** (half-changed shared state, a last review round, evidence that exists only in this session), and hands the rest to live peer sessions item by item. An item changes owner only when the receiver answers that it has taken it.
+4. **Brings the record up to date**: pull requests, issues, docs, memory, and any checking script worth keeping.
+5. **Cleans up what the session created**, and nothing it cannot show to be its own.
+6. **Reports** whether it is safe to close, who has what, and what needs you.
+
+`close-check.py` answers the parts a command can answer, each with a `VERDICT:` line: work that is only on this disk, whether a file that git was told not to look at was edited, branches that are safe to remove, unticked test-plan boxes, open lines in a ledger, untracked files shaped like secrets (a list to read, never a clean bill), and leftover processes. It deletes, pushes, and fetches nothing; its `stop` subcommand ends one process, and only if the pid still has the start time that was listed.
+
+Wrapping up is not a permission to merge, deploy, or release anything. Run it from the main conversation: it cannot run in a `/subtask` fork or a subagent.
 
 ### Starting a skill in the background
 
@@ -131,9 +147,10 @@ ln -s "$PWD/skills/skills/validate"  ~/.claude/skills/validate
 ln -s "$PWD/skills/skills/polish-pr" ~/.claude/skills/polish-pr
 ln -s "$PWD/skills/skills/land-pr"   ~/.claude/skills/land-pr
 ln -s "$PWD/skills/skills/run-in-subagent" ~/.claude/skills/run-in-subagent
+ln -s "$PWD/skills/skills/wrap-up" ~/.claude/skills/wrap-up
 ```
 
-Installed this way they are **user skills**, which are not namespaced — so you invoke them by bare name (`/validate`, `/polish-pr`, `/land-pr`) rather than the `/stavxyz:` prefix used for the plugin install. `validate` resolves its reviewer templates relative to the installed skill directory, so it works under either install method.
+Installed this way they are **user skills**, which are not namespaced, so you invoke them by bare name (`/validate`, `/polish-pr`, `/land-pr`, `/wrap-up`) rather than the `/stavxyz:` prefix used for the plugin install. `validate` resolves its reviewer templates relative to the installed skill directory, so it works under either install method.
 
 > **Recommended for development.** The symlinks point at your live working tree, so editing a skill and running `/reload-plugins` (or starting a new session) picks the change up instantly — no version bump, no `/plugin marketplace update`. Reserve the versioned plugin/marketplace flow (see [RELEASING.md](RELEASING.md)) for distributing to others.
 
@@ -166,6 +183,9 @@ Installed this way they are **user skills**, which are not namespaced — so you
 │   ├── reboot-ready/
 │   │   ├── SKILL.md
 │   │   └── census.sh
+│   ├── wrap-up/
+│   │   ├── SKILL.md
+│   │   └── close-check.py
 │   └── run-in-subagent/
 │       └── SKILL.md
 └── tests/                 # dev-only, not part of the installed plugin
@@ -195,7 +215,26 @@ Installed this way they are **user skills**, which are not namespaced — so you
     │                      #   stand-in skill, that such a subagent dispatches and reports (run it after changing that text,
     │                      #   after a Claude Code update, and with --plugin <installed copy> after a plugin update)
     ├── skill-bodies/      # no skill body may hold a positional token that argument substitution would replace
-    └── reboot-ready/      # automated tests for census.sh
+    ├── reboot-ready/      # automated tests for census.sh
+    └── wrap-up/           # automated tests for close-check.py (run them after an update of the operating system
+                           #   too: they compare how the script spells a folder's name with what this machine's
+                           #   lsof prints); mutate-close-check.py, which breaks the script
+                           #   one behaviour at a time and checks that the tests notice (one run of the tests
+                           #   for each mutation, so start it in the background; run both after any change to
+                           #   the script or its tests; a test that a signal stopped is KILLED, which is no
+                           #   result: run that mutation again, and a signal that stops only one command inside
+                           #   a test is not seen); a test that
+                           #   the harness stops its test runs when it is interrupted and tells a stopped test
+                           #   from a failed one; fuzz-branches.py, which builds random branches and bases and
+                           #   checks every `removable` answer against a rule of its own (run it after changing
+                           #   how a branch is compared with its base), with a test that it cannot pass on
+                           #   nothing or on histories it could not build, and `mutate-close-check.py --fuzz`,
+                           #   which breaks it the same way;
+                           #   time-branches.sh, which times `branches` on the kinds of branch that cost it most;
+                           #   and probe-processes-names.py, which starts a process in each of fifty oddly named
+                           #   folders and checks that `processes` finds every one (run it after changing how
+                           #   `processes` compares a working directory, and after an update of the operating
+                           #   system or of lsof)
 ```
 
 Contributing: enable the release guard once per clone with

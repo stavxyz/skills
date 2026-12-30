@@ -688,9 +688,12 @@ has "rules, the base was rewritten: a note says what this checkout had of it" "$
 o="$(python3 "$C" 2>&1)"; has "the usage text names base" "$o" "catch-up-check.py base REPO BASE BRANCH"; has "the usage text names rules" "$o" "catch-up-check.py rules REPO BASE --since"
 has "the usage text names pr" "$o" "catch-up-check.py pr OWNER/REPO NUMBER --since TIME"; has "the usage text names related" "$o" "catch-up-check.py related OWNER/REPO NUMBER --since TIME \[PATH\.\.\.\]"
 o="$(tr -s ' \n' ' ' <<<"$o")"
-has "the usage text lists the place a push goes to among what base fetches" "$o" "a branch named like BRANCH on the remote git would push it to \(branch\.BRANCH\.pushRemote, or else remote\.pushDefault, or else BRANCH's own remote, or else the one remote there is, or else origin, whatever push\.default is\), the branch that a push setting of that remote \(remote\.NAME\.push\) renames it to"
+has "the usage text lists the place a push goes to among what base fetches" "$o" "a branch named like BRANCH on the remote git would push it to \(branch\.BRANCH\.pushRemote, or else remote\.pushDefault, or else BRANCH's own remote, or else the one remote there is, or else origin, whatever push\.default is\), each branch that a push setting of that remote \(remote\.NAME\.push\) sends it to under another name"
+has "the usage text says which forms of a push setting are read, and what one that cannot be read gives" "$o" "A push setting is read when it names BRANCH by its full name or its short one, by HEAD when REPO has BRANCH checked out, or by a pattern with one \*\. One that names what to push in another way \(topic~1\) cannot be read: it is a .note., and exit 3 only when nothing else was found"
+has "the usage text says that an address a push goes to is read as it is written" "$o" "An address that a push goes to is read as it is written, and not as a url\.<base>\.insteadOf setting rewrites a fetch from it"
 has "the usage text says that each address a remote is pushed to is read" "$o" "the copy at each address it is pushed to is read as well, since a push of someone else's lands there, and a copy is gone only when no address has it"
-has "the usage text says that what a link points at is compared" "$o" "A link among them is compared as the link it is, and what it points at is compared as well, when that is inside the repository"
+has "the usage text says that what a link leads to is compared" "$o" "A link among them is compared as the link it is, and what it leads to is compared as well, when a commit holds that"
+has "the usage text says that where a link leads is worked out in the commits" "$o" "Where a link leads is worked out in each of the two commits, through any folder on the way that is itself a link, and never from the files in the checkout"
 has "the usage text says that a remote's branch is refused as the starting point, and why" "$o" "A remote's branch \(origin/main\) is refused as the starting point: every fetch moves that name"
 
 # --- rules: a PATH that is a link, one under a linked folder, a submodule, one the base removed, and one that only this checkout holds
@@ -777,12 +780,13 @@ is "two runs at once, the one whose upstream someone pushed to: exit" "$?" 1
 is "two runs at once: it reads its own upstream, whatever the other fetched in between" "$(verdict "$o")" "VERDICT: 1 commit(s) on two's upstream that two lacks"
 is "two runs at once: the other went by in between, and read its own" "$(tail -n 2 "$S/m/both.out" | tr '\n' '|')" "$(still one)|exit 0|"
 is "two runs at once: neither leaves a ref of its own" "$(git -C "$S/m/both" for-each-ref refs/catch-up-check | wc -l | tr -d ' ')" 0
-# A run that was stopped leaves the ref it fetched into. The next run that fetches so deletes it, and leaves the ref of a run that is still going.
+# A run that was stopped leaves the ref it fetched into. The next run of base deletes it, and leaves the ref of a run that is still going, and
+# every ref there that is not named as a run names its own (a process number, a dash, and eight hex digits): no run of this script made those.
 ended="$(bash -c 'echo $$')"
-for left in upstream "$ended-0a0a0a0a" "$$-0b0b0b0b"; do git -C "$S/m/both" update-ref "refs/catch-up-check/$left" one; done
+for left in keepme "$ended-0a0a0a0" "$ended-0a0a0a0a" "$$-0b0b0b0b"; do git -C "$S/m/both" update-ref "refs/catch-up-check/$left" one; done
 python3 "$C" base "$S/m/both" origin/main one >/dev/null
-is "a ref that a stopped run left is deleted, and the ref of a run that is still going is not" "$(git -C "$S/m/both" for-each-ref --format='%(refname)' refs/catch-up-check | tr '\n' ' ')" "refs/catch-up-check/$$-0b0b0b0b "
-git -C "$S/m/both" update-ref -d "refs/catch-up-check/$$-0b0b0b0b"
+is "a ref that a stopped run left is deleted, and the ref of a run that is still going and the refs no run made are not" "$(git -C "$S/m/both" for-each-ref --format='%(refname)' refs/catch-up-check | sort | tr '\n' ' ')" "$(printf 'refs/catch-up-check/%s\n' keepme "$ended-0a0a0a0" "$$-0b0b0b0b" | sort | tr '\n' ' ')"
+for left in keepme "$ended-0a0a0a0" "$$-0b0b0b0b"; do git -C "$S/m/both" update-ref -d "refs/catch-up-check/$left"; done
 # A copy of the branch that cannot be read, and nothing else moved: it cannot tell. Once the base moves, that is what it says.
 mine4 "$S/m/gone"; git -C "$S/m/gone" config branch.topic.remote "$S/m/deleted-fork.git"; git -C "$S/m/gone" config branch.topic.merge refs/heads/topic
 mine4 "$S/m/far"; git -C "$S/m/far" remote add fork "$S/m/nowhere.git"; git -C "$S/m/far" config branch.topic.pushRemote fork; git -C "$S/m/far" config push.default current
@@ -1462,6 +1466,16 @@ is "an upstream that this checkout has no record of, deleted on the remote: it i
 mine5 tagged; g -C "$S/n/tagged" push -q origin tagged:refs/tags/v1; git -C "$S/n/tagged" config branch.tagged.remote origin; git -C "$S/n/tagged" config branch.tagged.merge refs/tags/v1
 theirs tagged "$NR" refs/tags/v1
 o="$(nb tagged)"; is "someone moved the tag a branch has as its upstream: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on tagged's upstream that tagged lacks"
+git -C "$S/n/tagged" config --add branch.tagged.merge refs/tags/v1
+o="$(nb tagged)"; is "a ref to merge from that is set twice is read once" "$(grep -c '^pushed	' <<<"$o")" 1
+# The folder the run's own refs go in cannot be written: what is read through one cannot be read, and the run says so.
+# (The one who can write anywhere is not stopped by the folder's mode, so the case is not run as that one.)
+if [[ "$(id -u)" -ne 0 ]]; then
+  mkdir -p "$S/n/tagged/.git/refs/catch-up-check"; chmod 555 "$S/n/tagged/.git/refs/catch-up-check"
+  o="$(nb tagged 2>/dev/null)"; is "a folder for the run's own refs that cannot be written: it cannot tell" "$?" 3
+  has "a folder for the run's own refs that cannot be written: a note says what could not be read" "$o" "^note	tagged's upstream, origin refs/tags/v1, could not be read \(git fetch of refs/tags/v1 from origin failed, so what was pushed there could not be read: "
+  chmod 755 "$S/n/tagged/.git/refs/catch-up-check"
+fi
 # A branch set to merge from two: git's upstream is the first, and someone may have pushed to either.
 mine5 oct; g -C "$S/n/oct" push -q origin oct:one oct:two; git -C "$S/n/oct" fetch -q
 git -C "$S/n/oct" config branch.oct.remote origin; git -C "$S/n/oct" config --add branch.oct.merge refs/heads/one; git -C "$S/n/oct" config --add branch.oct.merge refs/heads/two
@@ -1470,7 +1484,7 @@ theirs oct "$NR" refs/heads/one
 o="$(nb oct)"; is "someone pushed to the first of the two a branch is set to merge from: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/one that oct lacks"
 has "the second of the two is read as well" "$o" "^pushed	origin refs/heads/two	0	commit\(s\) there that oct lacks$"
 # A leftover ref of this script's kind with a number too large to be a process: the run deletes it and goes on.
-git -C "$S/n/oct" update-ref refs/catch-up-check/99999999999999999999999-ab HEAD
+git -C "$S/n/oct" update-ref refs/catch-up-check/99999999999999999999999-abcdef12 HEAD
 o="$(nb oct)"; is "a leftover ref with a number too large to be a process: the run goes on" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/one that oct lacks"
 is "a leftover ref with a number too large to be a process: it is deleted" "$(git -C "$S/n/oct" for-each-ref refs/catch-up-check | wc -l | tr -d ' ')" 0
 # A ref of the very name this script keeps its own under is in the way of them. No run of this script made it, so it is
@@ -1560,6 +1574,117 @@ is "an address that pushes are set to go to, rewritten for a push: git pushes to
 o="$(nb re)"; is "someone pushed to the place an address is rewritten to for a push: exit" "$?" 1
 is "someone pushed to the place an address is rewritten to for a push: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on the address re is set to be pushed to that re lacks"
 is "an address rewritten for a push: neither address is printed" "$(grep -cF -e "$S/n/written.git" -e "$S/n/real-fork.git" <<<"$o")" 0
+# A push setting of the remote, in each form git pushes the branch by: its short name, its full one, HEAD while it is
+# checked out, one * on each side, and a place with no refs/ before it. Git's own %(push:remoteref) names the place
+# for some of the forms only, so the script reads the settings.
+mine5 form; theirs form "$NR" refs/heads/me/form; named=""
+for value in 'form:me/form' 'form:refs/heads/me/form' 'heads/form:me/form' 'refs/heads/form:me/form' '+refs/heads/form:refs/heads/me/form' 'HEAD:refs/heads/me/form' '@:me/form' 'refs/heads/f*m:refs/heads/me/f*m'; do
+  git -C "$S/n/form" config --replace-all remote.origin.push "$value"
+  is "a push setting $value: git would push the branch to the other name" "$(g -C "$S/n/form" push --dry-run --porcelain 2>/dev/null | grep -c ':refs/heads/me/form	')" 1
+  named+="[$(git -C "$S/n/form" for-each-ref --format='%(push:remoteref)' refs/heads/form)]"
+  o="$(nb form)"; is "a push setting $value: the copy under the other name is read" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/me/form that form lacks"
+done
+is "git names the place a push setting gives only when the setting spells the branch out in full" "$named" "[][][][me/form][refs/heads/me/form][][][refs/heads/me/form]"
+# HEAD in a push setting is the branch only while the checkout is on it.
+git -C "$S/n/form" config --replace-all remote.origin.push 'HEAD:refs/heads/me/form'; git -C "$S/n/form" checkout -q --detach
+o="$(nb form)"; is "a push setting that names HEAD, in a checkout that is on no branch: the other name is not asked for" "$(verdict "$o")" "$(still form)"
+git -C "$S/n/form" checkout -q form
+# A place outside refs/heads/ is no branch: what a review system takes under refs/for/ is not asked for as a branch of that name.
+git -C "$S/n/form" config --replace-all remote.origin.push 'refs/heads/*:refs/for/*'; theirs form "$NR" refs/heads/refs/for/form
+o="$(nb form)"; is "a push setting that sends the branch outside refs/heads/: no branch is asked for by that place's name" "$(verdict "$o")" "$(still form)"
+# A setting that names what to push by something after a name is one the script cannot read, and it says so.
+git -C "$S/n/form" config --replace-all remote.origin.push 'form~0:refs/heads/me/form'
+o="$(nb form 2>/dev/null)"; is "a push setting that cannot be read, and nothing else moved: it cannot tell" "$?" 3
+has "a push setting that cannot be read: a note names it" "$o" "^note	a push setting of the remote form is pushed to is one this script cannot read \(form~0:refs/heads/me/form\), so a copy of form that it writes under another name is not compared$"
+git -C "$S/n/form" config --add remote.origin.push 'form:me/form'
+o="$(nb form)"; is "a push setting that cannot be read, beside one that can and a copy that is ahead: exit" "$?" 1
+is "a push setting that cannot be read, beside one that can: what was found is the verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/me/form that form lacks"
+# Two push settings fit the branch: git pushes by both, and each place is read.
+mine5 duo; git -C "$S/n/duo" config --add remote.origin.push 'refs/heads/duo:refs/heads/duo-a'; git -C "$S/n/duo" config --add remote.origin.push 'duo:duo-b'
+g -C "$S/n/duo" push -q origin; theirs duo "$NR" refs/heads/duo-b
+is "two push settings that fit the branch: git names the first place only" "$(git -C "$S/n/duo" for-each-ref --format='%(push:remoteref)' refs/heads/duo)" "refs/heads/duo-a"
+o="$(nb duo)"; is "someone pushed to the second of two places a branch is pushed to: exit" "$?" 1
+has "two places a branch is pushed to: the first is compared" "$o" "^pushed	origin/duo-a	0	commit\(s\) there that duo lacks$"
+is "two places a branch is pushed to: the second is compared too, and is the verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/duo-b that duo lacks"
+# A mirror: a fetch of the remote's address is rewritten to the mirror (url.<mirror>.insteadOf), and a push goes to the
+# repository itself (url.<itself>.pushInsteadOf). Someone's push is at the repository, and the mirror does not have it yet.
+git clone -q --mirror "$NR" "$S/n/mirror.git"; mine5 mir
+git -C "$S/n/mir" config "url.$S/n/mirror.git.insteadOf" "$NR"; git -C "$S/n/mir" config "url.$NR.pushInsteadOf" "$NR"
+is "a mirror: git fetches from the mirror and pushes to the repository" "$(git -C "$S/n/mir" remote get-url origin) $(git -C "$S/n/mir" remote get-url --push origin)" "$S/n/mirror.git $NR"
+theirs mir "$NR" refs/heads/mir
+o="$(nb mir)"; is "someone pushed to the repository a mirror copies, and the mirror lacks the branch: exit" "$?" 1
+is "someone pushed to the repository a mirror copies: the repository is read, and not the mirror a second time" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/mir at the address this checkout pushes to that mir lacks"
+is "a mirror: neither address is printed" "$(grep -cF -e "$S/n/mirror.git" -e "$NR" <<<"$o")" 0
+# The same for an address that pushes of the branch are set to go to, and that is no remote's name.
+git clone -q --mirror "$S/n/fork.git" "$S/n/fork-mirror.git"; mine5 mir2; git -C "$S/n/mir2" config branch.mir2.pushRemote "$S/n/fork.git"
+git -C "$S/n/mir2" config "url.$S/n/fork-mirror.git.insteadOf" "$S/n/fork.git"; git -C "$S/n/mir2" config "url.$S/n/fork.git.pushInsteadOf" "$S/n/fork.git"
+theirs mir2 "$S/n/fork.git" refs/heads/mir2
+is "an address that pushes go to, which a fetch would read a mirror for: git pushes to the address itself" "$(g -C "$S/n/mir2" push --dry-run --porcelain 2>&1 | sed -n 's/^To //p')" "$S/n/fork.git"
+o="$(nb mir2)"; is "someone pushed to an address that pushes go to, which a fetch would read a mirror for: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on the address mir2 is set to be pushed to that mir2 lacks"
+# With no pushInsteadOf setting that fits, git rewrites a push to an address by insteadOf, and that place is read.
+mine5 mir3; git -C "$S/n/mir3" config branch.mir3.pushRemote "short:fork"; git -C "$S/n/mir3" config "url.$S/n/fork.git.insteadOf" "short:fork"
+theirs mir3 "$S/n/fork.git" refs/heads/mir3
+is "an address that pushes go to, rewritten by insteadOf alone: git pushes to the place it is rewritten to" "$(g -C "$S/n/mir3" push --dry-run --porcelain 2>&1 | sed -n 's/^To //p')" "$S/n/fork.git"
+o="$(nb mir3)"; is "someone pushed to the place insteadOf rewrites a push address to: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on the address mir3 is set to be pushed to that mir3 lacks"
+# And when the address is the branch's own remote, with the branch's name there as its upstream: the one ref is read
+# where a fetch of the address goes, as its upstream, and where a push to the address goes.
+mine5 mir4; g -C "$S/n/mir4" push -q "$S/n/fork.git" mir4; git -C "$S/n/fork-mirror.git" fetch -q "$S/n/fork.git" '+refs/heads/mir4:refs/heads/mir4'
+git -C "$S/n/mir4" config branch.mir4.remote "$S/n/fork.git"; git -C "$S/n/mir4" config branch.mir4.merge refs/heads/mir4
+git -C "$S/n/mir4" config "url.$S/n/fork-mirror.git.insteadOf" "$S/n/fork.git"; git -C "$S/n/mir4" config "url.$S/n/fork.git.pushInsteadOf" "$S/n/fork.git"
+theirs mir4 "$S/n/fork.git" refs/heads/mir4
+o="$(nb mir4)"; is "someone pushed to the upstream at an address, which a fetch reads a mirror for: exit" "$?" 1
+has "an upstream at an address, which a fetch reads a mirror for: the mirror's copy is level" "$o" "^pushed	refs/heads/mir4 at the address mir4 has as its remote	0	commit\(s\) there that mir4 lacks$"
+is "an upstream at an address, which a fetch reads a mirror for: where a push goes is read too, and is the verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on mir4's upstream, where a push to its address goes, that mir4 lacks"
+is "an upstream at an address, which a fetch reads a mirror for: no address is printed" "$(grep -cF -e "$S/n/fork.git" -e "$S/n/fork-mirror.git" <<<"$o")" 0
+# A branch whose own remote is an address: with no other setting, that is where git pushes it, under its own name.
+mine5 addr; g -C "$S/n/addr" push -q "$S/n/fork.git" addr:addr-other
+git -C "$S/n/addr" config branch.addr.remote "$S/n/fork.git"; git -C "$S/n/addr" config branch.addr.merge refs/heads/addr-other; git -C "$S/n/addr" config push.default current
+theirs addr "$S/n/fork.git" refs/heads/addr
+is "a branch whose own remote is an address: git names the address as where a push goes" "$(git -C "$S/n/addr" for-each-ref --format='%(push:remotename)' refs/heads/addr)" "$S/n/fork.git"
+o="$(nb addr)"; is "someone pushed to the branch's name at the address it has as its remote: exit" "$?" 1
+has "a branch whose own remote is an address: its upstream there is compared" "$o" "^pushed	refs/heads/addr-other at the address addr has as its remote	0	commit\(s\) there that addr lacks$"
+is "someone pushed to the branch's name at the address it has as its remote: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on the address addr is set to be pushed to that addr lacks"
+# The one ref at the one address, as the branch's upstream and as where a push of it goes, is read once.
+git -C "$S/n/addr" config branch.addr.merge refs/heads/addr
+o="$(nb addr)"; is "an address that is the upstream and where a push goes: it is read once" "$(grep -c '^pushed	' <<<"$o")" 1
+is "an address that is the upstream and where a push goes: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on addr's upstream that addr lacks"
+# An upstream that this checkout keeps no copy of is read by its own name, at each address the remote is pushed to as well.
+mine5 up; git -C "$S/n/up" remote set-branches origin main; git -C "$S/n/up" config remote.origin.pushurl "$S/n/push1.git"
+git -C "$S/n/up" config branch.up.remote origin; git -C "$S/n/up" config branch.up.merge refs/heads/up-other; theirs up "$S/n/push1.git" refs/heads/up-other
+o="$(nb up)"; is "an upstream with no copy here, which only the address pushed to holds, and someone pushed there: exit" "$?" 1
+is "an upstream with no copy here, at the address pushed to: it is compared, and nothing calls it gone" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin refs/heads/up-other at the address this checkout pushes to that up lacks"
+git -C "$S/n/push1.git" update-ref -d refs/heads/up-other
+o="$(nb up)"; is "an upstream with no copy here that no address holds: it is gone" "$(verdict "$o")" "VERDICT: up's upstream is gone from its remote"
+git -C "$S/n/up" config remote.origin.pushurl "$S/n/no-such.git"
+o="$(nb up 2>/dev/null)"; is "an upstream with no copy here, and an address pushed to that cannot be read: it cannot tell" "$?" 3
+hasnt "an upstream with no copy here, and an address pushed to that cannot be read: nothing calls it gone" "$o" "is gone"
+# A remote with two url values: git fetches from the first and pushes to each, so the second is an address pushed to.
+git init -q --bare "$S/n/second.git"; mine5 urls; git -C "$S/n/urls" config --add remote.origin.url "$S/n/second.git"; g -C "$S/n/urls" push -q origin urls
+is "a remote with two url values: git pushed the branch to both" "$(git -C "$NR" rev-parse refs/heads/urls) $(git -C "$S/n/second.git" rev-parse refs/heads/urls)" "$(git -C "$S/n/urls" rev-parse urls) $(git -C "$S/n/urls" rev-parse urls)"
+theirs urls "$S/n/second.git" refs/heads/urls
+is "a remote with two url values: a fetch reads the first, and does not see a push to the second" "$(git -C "$S/n/urls" fetch -q origin && git -C "$S/n/urls" rev-list --count urls..origin/urls)" 0
+o="$(nb urls)"; is "someone pushed to the second of a remote's two url values: exit" "$?" 1
+has "a remote with two url values: the first, which a fetch reads, is level" "$o" "^pushed	origin/urls	0	commit\(s\) there that urls lacks$"
+is "someone pushed to the second of a remote's two url values: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/urls at the address this checkout pushes to that urls lacks"
+# An address with a name and a password in it, at a port nothing listens on: git prints the address with those two
+# taken out, and neither form is printed. The host's name alone can still be in what git says of the connection.
+mine5 creds; git -C "$S/n/creds" config branch.creds.pushRemote 'http://alice:S3cret@127.0.0.1:9/hidden-path.git'
+o="$(python3 "$C" base "$S/n/creds" origin/main creds --fetch-timeout 20 2>&1)"; is "an address with a password that cannot be reached: it cannot tell" "$?" 3
+has "an address with a password that cannot be reached: a note says what could not be read" "$o" "^note	refs/heads/creds at the address creds is set to be pushed to could not be read \("
+is "an address with a password: its name, its password, and its path are not printed" "$(grep -cE 'alice|S3cret|hidden-path' <<<"$o")" 0
+# A branch set to merge from two, the second of which has no copy here: the verdict says which upstream it means.
+mine5 pair; g -C "$S/n/pair" push -q origin pair:pair-one pair:pair-two; git -C "$S/n/pair" fetch -q
+git -C "$S/n/pair" config branch.pair.remote origin; git -C "$S/n/pair" config --add branch.pair.merge refs/heads/pair-one; git -C "$S/n/pair" config --add branch.pair.merge refs/heads/pair-two
+theirs pair "$NR" refs/heads/pair-two
+o="$(nb pair)"; is "someone pushed to the second of two a branch is set to merge from: the verdict names it" "$(verdict "$o")" "VERDICT: 1 commit(s) on pair's upstream, origin refs/heads/pair-two, that pair lacks"
+git -C "$NR" update-ref -d refs/heads/pair-two
+o="$(nb pair)"; is "the second of two a branch is set to merge from is deleted: the verdict names it" "$(verdict "$o")" "VERDICT: pair's upstream, origin refs/heads/pair-two, is gone from its remote"
+# One copy cannot be stored here, so each branch is asked for alone, and another copy is gone from the remote: it is found gone.
+mine5 fall; git -C "$S/n/fall" update-ref refs/remotes/origin/fall/old HEAD; g -C "$S/n/fall" push -q "$NR" fall:fall
+git -C "$S/n/fall" update-ref refs/remotes/origin/fall-up HEAD; git -C "$S/n/fall" config branch.fall.remote origin; git -C "$S/n/fall" config branch.fall.merge refs/heads/fall-up
+o="$(nb fall 2>/dev/null)"; is "a copy that cannot be stored here beside one that is gone from the remote: exit" "$?" 1
+is "a copy that cannot be stored here beside one that is gone from the remote: the one that is gone is the verdict" "$(verdict "$o")" "VERDICT: origin/fall-up is gone from its remote"
+has "a copy that cannot be stored here beside one that is gone from the remote: a note names the first" "$o" "^note	origin/fall could not be fetched, so it is not compared "
 # A copy of the branch that git cannot store here, because a branch under its name is in the way: the base is fetched alone.
 mine5 clash; git -C "$S/n/clash" update-ref refs/remotes/origin/clash/old HEAD; g -C "$S/n/clash" push -q "$NR" clash:clash
 o="$(nb clash 2>/dev/null)"; is "a copy that cannot be stored here, and nothing else moved: it cannot tell" "$?" 3
@@ -1596,6 +1721,8 @@ has "rules, a PATH that is a submodule whose commit changed is to be read again"
 has "rules, a PATH that starts with a dash, given with ./ before it, is that file" "$o" "^reread	-dash.md$"
 o="$(nr --since "$N1" -dash.md 2>/dev/null)"; is "rules, a PATH that starts with a dash, given bare: exit" "$?" 3
 is "rules, a PATH that starts with a dash, given bare: the message says how to give it" "$(verdict "$o")" "VERDICT: error (usage: unknown argument -dash.md (a PATH that starts with a dash is given as ./-dash.md))"
+o="$(nr --since "$N1" -- 2>/dev/null)"; is "rules, two dashes alone are a PATH like any other that starts with a dash: exit" "$?" 3
+is "rules, two dashes alone: the message says how to give it" "$(verdict "$o")" "VERDICT: error (usage: unknown argument -- (a PATH that starts with a dash is given as ./--))"
 o="$(nr --since "$N2" RULES.md loop-a)"; is "rules, nothing differs behind any link, and two links point at each other: exit" "$?" 0
 is "rules, nothing differs behind any link: verdict" "$(verdict "$o")" "VERDICT: the repository's instructions on origin/main are as they were"
 has "rules, two links that point at each other: each is followed once" "$o" "^note	loop-b is a link to loop-a, which is compared as well$"
@@ -1623,12 +1750,61 @@ WHO="Someone Else" commit "$NO" 2026-12-11T10:00:00Z "the link is gone, and its 
 o="$(nr --since "$N4")"; is "rules, a link the base no longer holds, and the file it led to changed: exit" "$?" 1
 has "rules, a link the base no longer holds: the link is removed" "$o" "^removed	.github/rules$"
 has "rules, a link the base no longer holds: the file it led to is to be read again" "$o" "^reread	docs/rules/r.md$"
+# Where a link leads is worked out in the commit, part by part: through a folder that is a link, into a submodule, to
+# nothing, by a full path into this checkout, and round two folders that are links to each other. The many links of
+# the case above are taken away first: twenty of a kind are listed, and these are to be among them.
+git -C "$NO" rm -q '.github/in*' '.github/out*'
+printf 'p\n' > "$NO/plain.md"; ln -s docs/rules "$NO/hops"; ln -s hops/r.md "$NO/via.md"; ln -s sub/s.txt "$NO/into.md"; ln -s no/such.md "$NO/dangling.md"
+ln -s "$S/n/both/plain.md" "$NO/full.md"; ln -s round-b "$NO/round-a"; ln -s round-a "$NO/round-b"; ln -s round-a/f.md "$NO/spin.md"
+WHO="Someone Else" commit "$NO" 2026-12-12T10:00:00Z "links of more kinds"; g -C "$NO" push -q origin main; N5="$(git -C "$NO" rev-parse HEAD)"
+printf 'r, a third time\n' > "$NO/docs/rules/r.md"; printf 'p, changed\n' > "$NO/plain.md"
+printf 's, again\n' > "$NO/sub/s.txt"; commit "$NO/sub" 2026-12-12T11:00:00Z "sub moved again"
+WHO="Someone Else" commit "$NO" 2026-12-12T12:00:00Z "what the links lead to changed"; g -C "$NO" push -q origin main; N6="$(git -C "$NO" rev-parse HEAD)"
+o="$(nr --since "$N5" via.md into.md dangling.md full.md spin.md)"; is "rules, links of more kinds, and what three of them lead to changed: exit" "$?" 1
+has "rules, a link through a folder that is a link: the file it leads to is to be read again" "$o" "^reread	docs/rules/r.md$"
+has "rules, a link through a folder that is a link: the note names where it leads" "$o" "^note	via.md is a link to docs/rules/r.md, which is compared as well$"
+has "rules, a link into a submodule whose commit moved: the submodule is to be read again" "$o" "^reread	sub$"
+has "rules, a link into a submodule: the note says what is compared and what is not" "$o" "^note	into.md is a link into the submodule sub, of which the commit it is at is compared, and what is in it is not$"
+has "rules, a link by a full path into this checkout: the file is to be read again" "$o" "^reread	plain.md$"
+has "rules, a link by a full path into this checkout: the note names the file" "$o" "^note	full.md is a link to plain.md, which is compared as well$"
+has "rules, a link to nothing: the note says it is not compared" "$o" "^note	dangling.md is a link to no/such.md, which neither commit holds \(a file that is not committed, or a link that leads nowhere\): it is not compared$"
+has "rules, a link through two folders that are links to each other: it ends, and is not compared" "$o" "^note	spin.md is a link to round-[ab]/f.md, which neither commit holds "
+hasnt "rules, a link that is not compared is not said to be" "$o" "^note	(dangling|spin).md .*compared as well"
+o="$(python3 "$C" rules "$S/n/oct" origin/main --since "$N5" full.md)"
+has "rules, a link by a full path into another checkout points outside this one" "$o" "^note	full.md is a link to $S/n/both/plain.md, outside the repository: what is there is not on origin/main, and is not compared$"
+hasnt "rules, a link by a full path into another checkout: no file of this one is compared for it" "$o" "^reread	plain.md$"
+# Nothing differs behind a link to nothing: nothing changed, and the note still says what was not compared.
+o="$(nr --since "$N6" dangling.md)"; is "rules, a link to nothing, and nothing differs: exit" "$?" 0
+has "rules, a link to nothing, and nothing differs: the note says it is not compared" "$o" "^note	dangling.md is a link to no/such.md, which neither commit holds "
+# The base adds the file a link led to: the link leads there in one of the two commits, and the file is compared.
+mkdir "$NO/no"; printf 'now here\n' > "$NO/no/such.md"
+WHO="Someone Else" commit "$NO" 2026-12-13T10:00:00Z "the file a link led to is added"; g -C "$NO" push -q origin main; N7="$(git -C "$NO" rev-parse HEAD)"
+o="$(nr --since "$N6" dangling.md)"; is "rules, the base adds the file a link led to: exit" "$?" 1
+has "rules, the base adds the file a link led to: it is to be read" "$o" "^reread	no/such.md$"
+has "rules, the base adds the file a link led to: the note names it" "$o" "^note	dangling.md is a link to no/such.md, which is compared as well$"
+# A link with no text at all, which git can hold and a checkout cannot: it leads nowhere, and the note says so. (The next
+# commit of everything in the folder takes it away again, since the folder never held it.)
+N8="$(git -C "$NO" rev-parse HEAD)"
+git -C "$NO" update-index --add --cacheinfo "120000,$(git -C "$NO" hash-object -w --stdin </dev/null),empty.md"
+GIT_AUTHOR_DATE=2026-12-15T10:00:00Z GIT_COMMITTER_DATE=2026-12-15T10:00:00Z g -C "$NO" commit -q -m "a link with no text"; g -C "$NO" push -q origin main
+o="$(nr --since "$N8" empty.md)"
+has "rules, a link with no text: the note says it leads nowhere" "$o" "^note	empty.md is a link to nothing at all, which neither commit holds "
+# More links of those two kinds than are listed.
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21; do ln -s ../sub/s.txt "$NO/.github/mod$n"; ln -s "gone/$n" "$NO/.github/none$n"; done
+WHO="Someone Else" commit "$NO" 2026-12-14T10:00:00Z "many more links"; g -C "$NO" push -q origin main
+o="$(nr --since "$N7")"
+is "rules, more links into a submodule than are listed: twenty are named" "$(grep -c ' is a link into the submodule sub, ' <<<"$o")" 20
+has "rules, more links into a submodule than are listed: the rest are counted" "$o" "^note	1 more link\(s\) lead into a submodule, and are not listed$"
+is "rules, more links to nothing than are listed: twenty are named" "$(grep -c ', which neither commit holds ' <<<"$o")" 20
+has "rules, more links to nothing than are listed: the rest are counted" "$o" "^note	1 more link\(s\) lead to what neither commit holds, and are not listed$"
 # --- what SKILL.md and the README say
 skill="$(tr -s ' \n' ' ' < "$ROOT/skills/catch-up/SKILL.md")"
 has "SKILL.md: on the short path, pr is run for each piece that has a pull request or an issue" "$skill" "Away under 24 hours:.* run Step 3's .base. for each branch, and its .pr. for each piece that has a pull request or an issue"
 has "SKILL.md: on the short path, a note of gap that a branch or a notes file changed means go on" "$skill" "Away under 24 hours:.* If one exits 1 or 3, or .gap. printed such a note, go on\."
 has "SKILL.md: on the short path, the one line is the report, and the last message of the turn" "$skill" "Away under 24 hours:.* That line is this path's report, and Step 5's rule about the last message holds for it: if the turn then goes on with the work, its last message is that line again, followed by \*\*Since the report:\*\* and what was done\."
-has "SKILL.md: a link that rules could not follow is read where it is" "$skill" "A .note. from .rules. that a link points outside the repository names rules it could not compare: read that file where it is\."
+has "SKILL.md: a link that rules did not compare is read where it is" "$skill" "A .note. from .rules. that a link is not compared \(it points outside the repository, or leads to a file that neither commit holds\), or that it leads into a submodule, names rules the script could not compare: read that file where it is\."
+has "SKILL.md: links that are counted and not listed, and a ref in the way, are not checked, and the ref is not deleted" "$skill" "A .note. that counts links it does not list, and a .note. from .base. that a ref named .refs/catch-up-check. is in the way, each go under \"Not checked\": the second names a command that deletes the ref, which is not run before the report\."
+has "SKILL.md: the one write is the fetch, with the refs of the script's own" "$skill" "The one write is the .git fetch. that the check script runs, with the refs of its own that it fetches into and deletes again\."
 has "SKILL.md: --since is a time or a commit's id, and never the base's name" "$skill" "never the name .<remote>/<base>.: the first command's fetch moves it"
 has "SKILL.md: the copy of the base wants the checkout's absolute path" "$skill" ".<repo>. is the checkout's absolute path"
 has "SKILL.md: a copy of the base that cannot be made is not checked" "$skill" "If the copy cannot be made.* goes under \"Not checked\""

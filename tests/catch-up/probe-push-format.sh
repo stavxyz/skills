@@ -3,8 +3,10 @@
 # branch as %(push), %(push:remotename), and %(push:remoteref), and where `git push --dry-run` goes. The setups: a
 # second remote named by branch.<name>.pushRemote or by remote.pushDefault, under each push.default; an address in
 # place of that remote; no push setting at all, with one remote, with two of which one is named origin, with two of
-# which neither is, and with a remote of the branch's own; and a push setting of the remote that renames the branch
-# (remote.<name>.push), with the remote set to fetch every branch and one branch only.
+# which neither is, and with a remote of the branch's own; a push setting of the remote that renames the branch
+# (remote.<name>.push), with the remote set to fetch every branch and one branch only; each form such a setting can
+# name the branch in, and two settings that fit, with the refs a push writes; and an address that
+# url.<base>.insteadOf rewrites, fetched as it is, by a made-up name, and beside a setting that rewrites it to itself.
 # It makes one new folder under DIR, reaches no network, and leaves the folder there.
 # Usage: bash probe-push-format.sh /some/scratch/folder
 set -uo pipefail
@@ -48,3 +50,26 @@ checkout ren; git -C "$D/ren" config remote.origin.push 'refs/heads/*:refs/heads
 git -C "$D/ren" remote set-branches origin main; show ren "the same, and origin is set to fetch main only"
 git -C "$D/ren" remote rename origin upstream 2>/dev/null; show ren "the same, and the one remote is named upstream"
 git -C "$D/ren" config remote.upstream.push 'refs/heads/topic:refs/for/main'; show ren "remote.upstream.push names a ref outside refs/heads"
+# The forms a push setting can name the branch in, and two settings that fit it. The second line of each row is the
+# refs that `git push` writes on the remote: %(push:remoteref) names one of them for some of the forms only.
+checkout form
+writes() { printf '%-62s a push writes: %s\n' "" "$(g -C "$D/form" push --dry-run --porcelain 2>&1 | awk -F'\t' 'NF >= 3 { sub(/^[^:]*:/, "", $2); printf "%s ", $2 }')"; }
+for value in 'topic:me/topic' 'topic:refs/heads/me/topic' 'heads/topic:me/topic' 'refs/heads/topic:me/topic' 'HEAD:refs/heads/me/topic' '@:me/topic' 'refs/heads/t*c:refs/heads/me/t*c'; do
+  git -C "$D/form" config --replace-all remote.origin.push "$value"; show form "remote.origin.push=$value"; writes
+done
+git -C "$D/form" config --replace-all remote.origin.push 'refs/heads/topic:refs/heads/a'; git -C "$D/form" config --add remote.origin.push 'topic:b'
+show form "two push settings that fit the branch"; writes
+# An address that url.<base>.insteadOf rewrites to a mirror. The mirror is one commit behind the repository, so what a
+# fetch brought says which of the two it read.
+git clone -q --mirror "$D/r.git" "$D/mirror.git"; checkout rw; was="$(git -C "$D/rw" rev-parse origin/main)"
+echo b > "$D/o/b"; g -C "$D/o" add -A; g -C "$D/o" commit -qm later; g -C "$D/o" push -q origin main
+git -C "$D/rw" config "url.$D/mirror.git.insteadOf" "$D/r.git"
+reads() { # reads LABEL COMMAND...: which place the fetch that COMMAND makes read
+  local label="$1" place="fails"; shift
+  if "$@" >/dev/null 2>&1; then
+    place="the place insteadOf rewrites the address to"; [[ "$(git -C "$D/rw" rev-list --count "$was..FETCH_HEAD")" == 1 ]] && place="the address as it is written"
+  fi
+  printf '%-62s reads %s\n' "$label" "$place"; }
+reads "git fetch <the address>" git -C "$D/rw" fetch -q "$D/r.git" main
+reads "git fetch <a made-up name> that one setting rewrites to it" env GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=url.$D/r.git.insteadOf" GIT_CONFIG_VALUE_0=made-up-name: git -C "$D/rw" fetch -q made-up-name: main
+reads "git fetch <the address>, and a setting rewrites it to itself" env GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=url.$D/r.git.insteadOf" "GIT_CONFIG_VALUE_0=$D/r.git" git -C "$D/rw" fetch -q "$D/r.git" main

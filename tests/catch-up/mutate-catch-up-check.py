@@ -6,19 +6,24 @@ tests/catch-up/test-catch-up-check.sh must fail.
 
 With --run, a tree with no change is written as well, each tree's suite is run, JOBS of them at a time, and a line is
 printed for each: CAUGHT (with the suite's last line), MISSED (the suite passed), BROKEN (the suite did not end on its
-line of counts, or its exit did not agree with that line, so nothing can be read from it), or HUNG (no answer in N
-seconds, 1800 unless given: the suite takes four minutes alone; it is stopped with what it started). The exit is 0
-only when the unchanged tree passes and every other one is CAUGHT. A suite's output is kept as suite.out in its tree,
-and its scratch repositories under tmp/ there.
+line of counts, its exit did not agree with that line, or no case passed, so nothing can be read from it), or HUNG (no
+answer in N seconds, 1800 unless given: the suite takes four minutes alone; it is stopped with every process it started
+and theirs in turn, as ps lists them at that moment). The exit is 0 only when the unchanged tree passes and every
+other one is CAUGHT. A suite's output is kept as suite.out in its tree, and its scratch repositories under tmp/ there.
+A run that is itself stopped (SIGTERM, or SIGINT as Ctrl-C sends it) stops the suites in flight in the same way, and
+exits with 128 plus the signal's number.
 
 OUT must not hold a tree of the same name yet: nothing is overwritten, and nothing outside OUT is written. Exit 2 for
-that, for a mutation that no longer applies to the script, and for arguments that are wrong: nothing is written then.
+that, for a WORKTREE that lacks one of the four files a tree is made of, for a mutation that no longer applies to the
+script, and for arguments that are wrong: nothing is written then.
 
 Usage: python3 tests/catch-up/mutate-catch-up-check.py WORKTREE OUT [--run JOBS [--suite-seconds N]]
 """
-import argparse, concurrent.futures, os, re, shutil, signal, subprocess, sys
+import argparse, concurrent.futures, os, re, shutil, signal, subprocess, sys, threading
 
 UNCHANGED = "0-unchanged"
+SCRIPT = "skills/catch-up/catch-up-check.py"
+COPIED = ("skills/catch-up/SKILL.md", "README.md", "tests/catch-up/test-catch-up-check.sh")   # what the suite reads beside the script
 MUTATIONS = {
     # What an earlier review found the suite did not notice
     "1-search-drops-earlier-pages": (
@@ -60,8 +65,8 @@ MUTATIONS = {
         '''    goes = named or (remotes[0] if len(remotes) == 1 else "origin")''',
         '''    goes = named or "origin"'''),
     "9-renamed-ref-not-asked": (
-        '''            copy = f"{goes}/{renamed[len('refs/heads/'):]}"''',
-        '''            copy = f"{goes}/{branch}"'''),
+        '''        names, unread = pushed_as(repo, goes, branch)''',
+        '''        names, unread = [], pushed_as(repo, goes, branch)[1]'''),
     "10-renamed-copy-never-known": (
         '''            (found if commit_of(repo, f"refs/remotes/{copy}") else also).append(copy)''',
         '''            also.append(copy)'''),
@@ -72,18 +77,18 @@ MUTATIONS = {
         '''    for ref in dict.fromkeys(settings(repo, f"branch.{branch}.merge")):''',
         '''    for ref in settings(repo, f"branch.{branch}.merge")[:1]:'''),
     "13-push-address-not-rewritten": (
-        '''        apart.append((pushed_at(repo, to), f"refs/heads/{branch}",''',
-        '''        apart.append((to, f"refs/heads/{branch}",'''),
+        '''fetch_apart(repo, pushed_at(repo, remote) if final else remote, ref,''',
+        '''fetch_apart(repo, remote, ref,'''),
     "14-shortest-rewrite-wins": (
         '''        if value and address.startswith(value) and len(value) > len(start):''',
         '''        if value and address.startswith(value) and (not start or len(value) < len(start)):'''),
     # A remote pushed to at another address than it is fetched from
     "15-push-addresses-skipped-when-the-fetch-found-the-branch": (
-        '''        addresses, read, failed = pushes_elsewhere(repo, remote), 0, 0''',
-        '''        addresses, read, failed = ([] if fetched else pushes_elsewhere(repo, remote)), 0, 0'''),
+        '''        addresses, read, failed = pushes_elsewhere(repo, remote, address), 0, 0''',
+        '''        addresses, read, failed = ([] if fetched else pushes_elsewhere(repo, remote, address)), 0, 0'''),
     "16-first-push-address-only": (
-        '''        addresses, read, failed = pushes_elsewhere(repo, remote), 0, 0''',
-        '''        addresses, read, failed = pushes_elsewhere(repo, remote)[:1], 0, 0'''),
+        '''        addresses, read, failed = pushes_elsewhere(repo, remote, address), 0, 0''',
+        '''        addresses, read, failed = pushes_elsewhere(repo, remote, address)[:1], 0, 0'''),
     "17-gone-though-an-address-could-not-be-read": (
         '''        if ref in known and not fetched and not read and not failed:''',
         '''        if ref in known and not fetched and not read:'''),
@@ -118,46 +123,128 @@ MUTATIONS = {
 ''',
         '''    repository(repo)
 '''),
-    "26-ref-of-the-folders-own-name-swept": (
-        '''"--format=%(refname)", f"{OWN_REFS}/")''',
-        '''"--format=%(refname)", OWN_REFS)'''),
-    "27-ref-in-the-way-not-named": (
+    "26-ref-in-the-way-not-named": (
         '''        if sha is None and git(repo, "show-ref", "--verify", "--quiet", OWN_REFS)[0] == 0:''',
         '''        if sha is None and git(repo, "show-ref", "--verify", "--quiet", OWN_REFS)[0] == 2:'''),
     # Links among the instruction files
-    "28-place-a-link-leads-to-not-compared": (
-        '''                    places.append(spec(place))''',
-        '''                    pass'''),
-    "29-link-to-a-link-not-followed": (
+    "27-place-a-link-leads-to-not-compared": (
+        '''                places.append(spec(place))''',
+        '''                pass'''),
+    "28-link-to-a-link-not-followed": (
         '''        paths += new
-    return tuple(paths), leads, outside''',
+    return tuple(paths), leads, modules, outside, nowhere''',
         '''        paths += new
         new = []
-    return tuple(paths), leads, outside'''),
-    "30-absolute-link-read-as-inside": (
-        '''if text and not text.startswith("/") else ".."''',
-        '''if text and not text.startswith("/") else text'''),
-    "31-link-read-from-the-top": (
-        '''posixpath.normpath(posixpath.join(posixpath.dirname(link), text))''',
-        '''posixpath.normpath(text)'''),
-    "32-links-of-the-base-only": (
+    return tuple(paths), leads, modules, outside, nowhere'''),
+    "29-absolute-link-read-as-inside": (
+        '''        if not text.startswith("/"):
+            return at, [part''',
+        '''        if text:
+            return at, [part'''),
+    "30-link-read-from-the-top": (
+        '''    begun = way(text, [part for part in posixpath.dirname(link).split("/") if part]) if text else None''',
+        '''    begun = way(text, []) if text else None'''),
+    "31-links-of-the-base-only": (
         '''        for commit in commits:
             for link, text in links_in(repo, commit, new):''',
         '''        for commit in commits[1:]:
             for link, text in links_in(repo, commit, new):'''),
-    "33-links-of-the-start-only": (
+    "32-links-of-the-start-only": (
         '''        for commit in commits:
             for link, text in links_in(repo, commit, new):''',
         '''        for commit in commits[:1]:
             for link, text in links_in(repo, commit, new):'''),
-    "34-every-followed-link-listed": (
-        '''    for link, place in leads[:SHOWN]:''',
-        '''    for link, place in leads:'''),
-    "35-every-outside-link-listed": (
-        '''    for link, text in outside[:SHOWN]:''',
-        '''    for link, text in outside:'''),
+    "33-every-link-of-a-kind-listed": (
+        '''        for link, place in links[:SHOWN]:''',
+        '''        for link, place in links:'''),
+    "34-linked-folder-on-the-way-not-followed": (
+        '''        elif mode == "120000" and todo:''',
+        '''        elif mode == "120000" and todo and links < 0:'''),
+    "35-submodule-on-the-way-not-seen": (
+        '''        if mode == "160000":
+            return "module", path''',
+        '''        if mode == "160000" and not todo:
+            return "module", path'''),
+    "36-link-to-nothing-said-to-be-compared": (
+        '''if way[0] in ("held", "module")))''',
+        '''if way[0] in ("held", "module", "nowhere")))'''),
+    "37-full-path-into-the-checkout-called-outside": (
+        '''        try:   # a full path leads inside when it leads into this checkout
+            return [], [part for part in own_path(repo, text).split("/") if part != "."]
+        except Failed:
+            return None''',
+        '''        return None'''),
+    "38-link-followed-as-the-first-commit-alone-holds-it": (
+        '''for way in ways if way[0] in''',
+        '''for way in ways[:1] if way[0] in'''),
+    # What a fifth review found: an address a push goes to, the push settings in every form, an upstream at the
+    # addresses pushed to, and the run's own refs
+    "39-push-address-read-as-a-fetch-is-rewritten": (
+        '''                sha = fetch_apart(repo, url, ref, seconds, address=True, final=True)''',
+        '''                sha = fetch_apart(repo, url, ref, seconds, address=True, final=False)'''),
+    "40-push-address-not-rewritten-by-pushinsteadof": (
+        '''    return aliased(repo, address, "pushinsteadof") or aliased(repo, address, "insteadof") or address''',
+        '''    return aliased(repo, address, "insteadof") or address'''),
+    "41-push-address-not-rewritten-by-insteadof": (
+        '''    return aliased(repo, address, "pushinsteadof") or aliased(repo, address, "insteadof") or address''',
+        '''    return aliased(repo, address, "pushinsteadof") or address'''),
+    "42-push-setting-by-a-short-name-not-read": (
+        '''    forms = {full, f"heads/{branch}", branch} | (''',
+        '''    forms = {full} | ('''),
+    "43-head-in-a-push-setting-read-on-any-checkout": (
+        '''({"HEAD", "@"} if code == 0 and out.strip() == full else set())''',
+        '''{"HEAD", "@"}'''),
+    "44-first-push-setting-only": (
+        '''            names.append(name)
+    return list(dict.fromkeys(names)), unread''',
+        '''            names.append(name)
+            break
+    return list(dict.fromkeys(names)), unread'''),
+    "45-place-outside-refs-heads-asked-as-a-branch": (
+        '''else None if dst.startswith("refs/") or dst in ("HEAD", "@") else dst''',
+        '''else dst'''),
+    "46-push-setting-that-cannot-be-read-passed-over": (
+        '''            unread.append(value)
+            continue''',
+        '''            continue'''),
+    "47-address-that-is-the-branch-own-remote-not-asked": (
+        '''    if named and named != "." and named not in remotes and (named,''',
+        '''    named = setting(repo, f"branch.{branch}.pushRemote") or setting(repo, "remote.pushDefault")
+    if named and named != "." and named not in remotes and (named,'''),
+    "48-address-read-twice-when-it-is-the-upstream": (
+        '''and named not in remotes and (named, f"refs/heads/{branch}") not in [place[:2] for place in apart]:''',
+        '''and named not in remotes:'''),
+    "49-upstream-with-no-copy-not-read-where-pushes-go": (
+        '''        read, failed = elsewhere(remote, ref, label, sha is not None, address) if upstream else (0, 0)''',
+        '''        read, failed = 0, 0'''),
+    "50-upstream-gone-though-an-address-pushed-to-has-it": (
+        '''        if upstream and sha is None and not read and not failed:''',
+        '''        if upstream and sha is None:'''),
+    "51-upstream-at-an-address-not-read-where-a-push-goes": (
+        '''    if address:
+        return [url for url in [pushed_at(repo, remote)] if url != (aliased(repo, remote, "insteadof") or remote)]''',
+        '''    if address:
+        return []'''),
+    "52-ref-that-no-run-made-swept": (
+        '''        if not made_by:   # a run names its ref in that one way, so no run made this one
+            continue''',
+        '''        if not made_by:   # a run names its ref in that one way, so no run made this one
+            git(repo, "update-ref", "-d", ref)
+            continue'''),
+    "53-ref-to-merge-from-set-twice-read-twice": (
+        '''    for ref in dict.fromkeys(settings(repo, f"branch.{branch}.merge")):''',
+        '''    for ref in settings(repo, f"branch.{branch}.merge"):'''),
+    "54-copy-gone-when-asked-for-alone-not-noticed": (
+        '''                missing, got = missing + gone, got + came''',
+        '''                missing, got = missing, got + came'''),
+    "55-second-url-of-a-remote-not-read": (
+        '''git(repo, "remote", "get-url", remote)''',
+        '''git(repo, "remote", "get-url", "--all", remote)'''),
+    "56-upstream-of-several-not-named": (
+        '''    several = len(set(settings(repo, f"branch.{branch}.merge"))) > 1''',
+        '''    several = False'''),
     # Arguments
-    "36-dash-hint-dropped": (
+    "57-dash-hint-dropped": (
         '''            raise Failed(f"usage: unknown argument {word}" + dash.format(word))''',
         '''            raise Failed(f"usage: unknown argument {word}")'''),
 }
@@ -166,35 +253,91 @@ MUTATIONS = {
 def write(root, out, name, script):
     tree = f"{out}/{name}"
     os.makedirs(f"{tree}/skills/catch-up"); os.makedirs(f"{tree}/tests/catch-up")
-    with open(f"{tree}/skills/catch-up/catch-up-check.py", "w") as f:
+    with open(f"{tree}/{SCRIPT}", "w") as f:
         f.write(script)
-    shutil.copy(f"{root}/skills/catch-up/SKILL.md", f"{tree}/skills/catch-up/SKILL.md")
-    shutil.copy(f"{root}/README.md", f"{tree}/README.md")
-    shutil.copy(f"{root}/tests/catch-up/test-catch-up-check.sh", f"{tree}/tests/catch-up/test-catch-up-check.sh")
+    for file in COPIED:
+        shutil.copy(f"{root}/{file}", f"{tree}/{file}")
     return tree
+
+
+def started_by(pid):
+    """The processes PID started, and theirs in turn, as ps lists them now."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+    except OSError:
+        return []
+    children = {}
+    for line in out.split("\n"):
+        pair = line.split()
+        if len(pair) == 2 and pair[0].isdigit() and pair[1].isdigit():
+            children.setdefault(int(pair[1]), []).append(int(pair[0]))
+    found, todo = [], [pid]
+    while todo:
+        new = children.get(todo.pop(), [])
+        found += new
+        todo += new
+    return found
+
+
+def stop(pid, how):
+    try:
+        how(pid, signal.SIGKILL)
+    except OSError:   # it ended by itself
+        pass
+
+
+def halt(p):
+    """Stop one suite with every process it started. The script starts each fetch in a group of its own, which a
+    signal to the suite's group does not reach. So the suite is held where it is, what it started is listed, and each
+    of those is stopped by its number."""
+    try:
+        os.killpg(p.pid, signal.SIGSTOP)
+    except OSError:
+        pass
+    started = started_by(p.pid)
+    stop(p.pid, os.killpg)
+    for pid in [p.pid] + started:
+        stop(pid, os.kill)
+
+
+IN_FLIGHT, STARTING, STOPPED = set(), threading.Lock(), []   # the suites that are running; held while one starts; filled when the run is stopped
+
+
+def stopped(signum, _):
+    """The run itself is stopped: no further suite starts, and the ones in flight are stopped with what they started."""
+    with STARTING:
+        STOPPED.append(signum)
+        for p in list(IN_FLIGHT):
+            halt(p)
+    sys.stdout.flush()
+    os._exit(128 + signum)   # the threads that wait on those suites are not waited for
 
 
 def run(tree, seconds):
     """(what happened, the suite's last line) for the suite of one tree."""
     os.makedirs(f"{tree}/tmp")
     with open(f"{tree}/suite.out", "w") as log:
-        # Its own process group, so that what it started is stopped with it.
-        p = subprocess.Popen(["bash", f"{tree}/tests/catch-up/test-catch-up-check.sh"], stdin=subprocess.DEVNULL, stdout=log,
-                             stderr=subprocess.STDOUT, start_new_session=True,
-                             env={**os.environ, "TMPDIR": f"{tree}/tmp", "PYTHONDONTWRITEBYTECODE": "1"})
+        with STARTING:
+            if STOPPED:
+                return "STOPPED", "the run was stopped before this suite began"
+            # Its own process group, so that what it started is stopped with it.
+            p = subprocess.Popen(["bash", f"{tree}/tests/catch-up/test-catch-up-check.sh"], stdin=subprocess.DEVNULL, stdout=log,
+                                 stderr=subprocess.STDOUT, start_new_session=True,
+                                 env={**os.environ, "TMPDIR": f"{tree}/tmp", "PYTHONDONTWRITEBYTECODE": "1"})
+            IN_FLIGHT.add(p)
         try:
             code = p.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except OSError:
-                p.kill()
+            halt(p)
             p.wait()
             return "HUNG", f"no answer in {seconds} seconds"
+        finally:
+            IN_FLIGHT.discard(p)
     with open(f"{tree}/suite.out", errors="replace") as f:
         last = (f.read().strip().split("\n") or [""])[-1]
     counted = re.fullmatch(r"(\d+) passed, (\d+) failed", last)
-    if not counted or (code == 0) != (counted.group(2) == "0"):
+    # A suite in which no case passed was not run on the change: it broke before its first case, or it tests nothing.
+    if not counted or (code == 0) != (counted.group(2) == "0") or counted.group(1) == "0":
         return "BROKEN", f"exit {code}, last line: {last[:200]}"
     return ("PASSED" if code == 0 else "FAILED"), last
 
@@ -212,7 +355,11 @@ def main(args):
     parser.add_argument("--suite-seconds", type=at_least_one, default=1800)
     given = parser.parse_args(args)   # exit 2 with the usage line when they are wrong
     root, out, jobs = given.root, given.out, given.run
-    with open(f"{root}/skills/catch-up/catch-up-check.py") as f:
+    absent = [file for file in (SCRIPT, *COPIED) if not os.path.isfile(f"{root}/{file}")]
+    if absent:
+        print(f"mutate-catch-up-check: {root} has no {', '.join(absent)}. WORKTREE is a checkout of this repository", file=sys.stderr)
+        return 2
+    with open(f"{root}/{SCRIPT}") as f:
         script = f.read()
     for name, (old, _) in MUTATIONS.items():
         if script.count(old) != 1:
@@ -230,6 +377,7 @@ def main(args):
         print("\n".join(trees.values()))
         return 0
     wrong = 0
+    signal.signal(signal.SIGTERM, stopped); signal.signal(signal.SIGINT, stopped)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         for name, (what, last) in zip(names, pool.map(lambda tree: run(tree, given.suite_seconds), trees.values())):
             if name == UNCHANGED:

@@ -37,6 +37,11 @@ for wrong in "" "$S/plain" "$S/plain $S/none extra" "$S/plain $S/none --run" "$S
   has "arguments [$wrong]: the usage line" "$o" "^usage: python3 tests/catch-up/mutate-catch-up-check.py WORKTREE OUT \[--run JOBS \[--suite-seconds N\]\]$"
 done
 is "arguments that are wrong: nothing is written" "$(find "$S/none" -mindepth 1 | wc -l | tr -d ' ')" 0
+# A WORKTREE that lacks a file a tree is made of
+worktree lacking 'echo "1 passed, 0 failed"'; rm "$S/lacking/README.md" "$S/lacking/skills/catch-up/catch-up-check.py"
+o="$(mutate "$S/lacking" "$S/none" 2>&1)"; is "a WORKTREE that lacks two of the four files: exit" "$?" 2
+is "a WORKTREE that lacks two of the four files: what it says, in one line" "$o" "mutate-catch-up-check: $S/lacking has no skills/catch-up/catch-up-check.py, README.md. WORKTREE is a checkout of this repository"
+is "a WORKTREE that lacks two of the four files: nothing is written" "$(find "$S/none" -mindepth 1 | wc -l | tr -d ' ')" 0
 
 # --- the trees it writes
 mkdir "$S/trees"
@@ -94,11 +99,20 @@ mkdir "$S/blind-out"
 o="$(mutate "$S/plain" "$S/blind-out" --run 4)"; is "--run, a suite that notices nothing: exit" "$?" 1
 is "--run, a suite that notices nothing: every mutation is missed" "$(grep -cE '^MISSED	[0-9]+-[a-z0-9-]+	1 passed, 0 failed$' <<<"$o")" "$MANY"
 is "--run, a suite that notices nothing: verdict" "$(tail -n 1 <<<"$o")" "VERDICT: $MANY of $((MANY + 1)) tree(s) did not answer as they must"
-worktree red 'echo "0 passed, 4 failed"; exit 1'
+worktree red 'echo "1 passed, 4 failed"; exit 1'
 mkdir "$S/red-out"
 o="$(mutate "$S/red" "$S/red-out" --run 4)"; is "--run, a suite that fails with no change: exit" "$?" 1
-has "--run, a suite that fails with no change: the unchanged tree says so" "$o" "^FAILS	0-unchanged	0 passed, 4 failed$"
+has "--run, a suite that fails with no change: the unchanged tree says so" "$o" "^FAILS	0-unchanged	1 passed, 4 failed$"
 is "--run, a suite that fails with no change: verdict" "$(tail -n 1 <<<"$o")" "VERDICT: 1 of $((MANY + 1)) tree(s) did not answer as they must"
+# A suite in which no case passed was not run on the change: a mutation is not caught by it, and the unchanged tree does not pass by it.
+worktree allred 'echo "0 passed, 4 failed"; exit 1'
+mkdir "$S/allred-out"
+o="$(mutate "$S/allred" "$S/allred-out" --run 4)"; is "--run, a suite that fails every case: exit" "$?" 1
+is "--run, a suite that fails every case: no mutation is caught by it" "$(grep -cE '^BROKEN	[0-9]+-[a-z0-9-]+	exit 1, last line: 0 passed, 4 failed$' <<<"$o")" "$((MANY + 1))"
+worktree nocase 'echo "0 passed, 0 failed"'
+mkdir "$S/nocase-out"
+o="$(mutate "$S/nocase" "$S/nocase-out" --run 4)"; is "--run, a suite with no case: exit" "$?" 1
+is "--run, a suite with no case: the unchanged tree does not pass by it" "$(grep -cE '^BROKEN	[0-9]+-[a-z0-9-]+	exit 0, last line: 0 passed, 0 failed$' <<<"$o")" "$((MANY + 1))"
 worktree crash 'echo "line 3: syntax error"; exit 2'
 mkdir "$S/crash-out"
 o="$(mutate "$S/crash" "$S/crash-out" --run 4)"; is "--run, a suite that ends without its counts: exit" "$?" 1
@@ -114,12 +128,26 @@ is "--run, a suite that prints nothing and exits 0: not a pass" "$(grep -cE '^BR
 
 # --- --run: a suite that gives no answer is stopped, with what it started
 # What it starts carries the tree's path in its command line, so that one left running is found by that.
-worktree hung 'python3 -c "import time; time.sleep(300)" "$TREE/started" & wait'
+# The script under test starts its fetches in a group of their own, so the stand-in starts one process in the suite's
+# group and one outside it. Each carries its tree's path, by which it is looked for afterwards.
+worktree hung 'python3 -c "import time; time.sleep(300)" "$TREE/started" &
+python3 -c "import subprocess, sys; subprocess.Popen([sys.executable, \"-c\", \"import time; time.sleep(300)\", sys.argv[1]], start_new_session=True).wait()" "$TREE/apart"'
 mkdir "$S/hung-out"
 o="$(mutate "$S/hung" "$S/hung-out" --run "$((MANY + 1))" --suite-seconds 2)"; is "--run, a suite that gives no answer: exit" "$?" 1
 is "--run, a suite that gives no answer: every tree says so" "$(grep -cE '^HUNG	[0-9]+-[a-z0-9-]+	no answer in 2 seconds$' <<<"$o")" "$((MANY + 1))"
 sleep 1
-is "--run, a suite that gives no answer: nothing it started is left" "$(pgrep -f "$S/hung-out" | wc -l | tr -d ' ')" 0
+is "--run, a suite that gives no answer: nothing it started is left, in its group or out of it" "$(pgrep -f "$S/hung-out" | wc -l | tr -d ' ')" 0
+
+# --- --run: the run itself is stopped, and the suites in flight are stopped with it
+mkdir "$S/term-out"
+python3 "$M" "$S/hung" "$S/term-out" --run 2 > "$S/term.out" 2>&1 & run=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+  [[ "$(pgrep -f "$S/term-out/[^ ]*/apart" | wc -l | tr -d ' ')" -ge 4 ]] && break; sleep 0.2
+done
+is "--run, stopped by a signal: two suites were in flight, each with the two processes it started outside its group" "$(pgrep -f "$S/term-out/[^ ]*/apart" | wc -l | tr -d ' ')" 4
+kill -TERM "$run"; wait "$run"; is "--run, stopped by a signal: it exits with 128 plus the signal's number" "$?" 143
+sleep 1
+is "--run, stopped by a signal: nothing its suites started is left, in their group or out of it" "$(pgrep -f "$S/term-out" | wc -l | tr -d ' ')" 0
 
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

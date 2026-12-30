@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""probe-ledger-boxes-text.py: do `ledger` and `boxes` read every open item, whatever ends a line and however the text is stored?
+
+Usage: tests/wrap-up/probe-ledger-boxes-text.py [--script PATH] OUTDIR
+
+It makes OUTDIR, which must not exist, and in it files for `ledger` and pull request
+descriptions for `boxes`: lines that end in each of the three ways and in mixtures, a
+byte-order mark at the start of a file and of a later line, files saved as UTF-16 and UTF-32,
+a stray NUL byte, every control character, and bytes that are not UTF-8. `boxes` reads the
+descriptions through a stand-in `gh` in OUTDIR/bin, so no remote is contacted. Each file and
+description is asked under /usr/bin/python3 and under the Python running the probe, and a
+`not asked` line is printed where there is no /usr/bin/python3.
+
+  WRONG  what was listed is not what the file or description holds open; the count in the
+         verdict is not the number of lines printed; a control character other than a tab
+         was printed; the exit code is not the one the usage text gives; or a file that
+         holds a NUL byte was read, or another file was refused.
+
+Exit 0 when nothing was wrong, 1 when something was, and 3 when it could not run. It starts
+no process that outlives it and removes nothing: OUTDIR stays to be read. All of it took
+14 seconds on 2026-12-30, on a 10-core Mac at a load average of 91.
+
+Run it after changing `cmd_ledger`, `unticked_boxes`, `printable`, or `plain` in
+close-check.py.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MARK = "\ufeff"
+ENDS = {"lf": "\n", "crlf": "\r\n", "cr": "\r"}
+CONTROLS = "".join(chr(c) for c in [*range(1, 0x20), *range(0x7f, 0xa0)] if chr(c) not in "\n\r\t")
+REFUSED = "refused"     # `ledger` must refuse the file, with exit 3
+UNJUDGED = "unjudged"   # what is listed is not judged: the count, the exit code, and the control characters are
+
+
+class CouldNot(Exception):
+    """The probe could not run."""
+
+
+def ledger_files():
+    """{name: (the file's bytes, the open lines it holds in order)}."""
+    files = {}
+    for a, first in ENDS.items():
+        for b, second in ENDS.items():
+            files[f"ticked-then-open-{a}-{b}"] = (
+                f"- [x] built{first}- [ ] shipped{second}TODO rotate{first}- [X] done later{second}plain{first}".encode(),
+                ["- [ ] shipped", "TODO rotate"])
+    in_utf16 = "- [x] built\n- [ ] shipped\nTODO rotate\n"
+    files.update({
+        "mark-first-box": ((MARK + "- [ ] first\n- [x] second\n").encode(), ["- [ ] first"]),
+        "mark-first-box-cr": ((MARK + "- [ ] first\r- [x] second\r").encode(), ["- [ ] first"]),
+        "mark-first-ticked-marked": ((MARK + "- [x] done, was blocked\n- [ ] open\n").encode(), ["- [ ] open"]),
+        "mark-later-after-lf": (("- [x] a\n" + MARK + "- [ ] after a mark on a later line\n").encode(), ["- [ ] after a mark on a later line"]),
+        "mark-later-after-cr": (("- [x] a\r" + MARK + "- [ ] after a mark on a later line\r").encode(), ["- [ ] after a mark on a later line"]),
+        "mark-later-ticked-marked": (("- [ ] a\n" + MARK + "- [x] done, was blocked\n").encode(), ["- [ ] a"]),
+        "mark-twice-at-start": ((MARK + MARK + "- [ ] first\n").encode(), ["- [ ] first"]),
+        "only-mark": (MARK.encode(), []),
+        "empty": (b"", []),
+        "only-newline": (b"\n", []),
+        "utf16-le-mark": (b"\xff\xfe" + in_utf16.encode("utf-16-le"), REFUSED),
+        "utf16-be-mark": (b"\xfe\xff" + in_utf16.encode("utf-16-be"), REFUSED),
+        "utf16-le-no-mark": (in_utf16.encode("utf-16-le"), REFUSED),
+        "utf16-be-no-mark": (in_utf16.encode("utf-16-be"), REFUSED),
+        "utf16-le-mark-crlf": (b"\xff\xfe" + in_utf16.replace("\n", "\r\n").encode("utf-16-le"), REFUSED),
+        "utf32-mark": (in_utf16.encode("utf-32"), REFUSED),
+        "utf16-only-mark": (b"\xff\xfe", []),   # no NUL byte, and nothing open
+        "utf8-one-nul": (b"- [ ] open\n- [x] a\x00b\n", REFUSED),
+        "every-control-in-one-box": (("- [ ] a" + CONTROLS + "z\tkept\n").encode(), ["- [ ] a" + "?" * len(CONTROLS) + "z\tkept"]),
+        "escape-sequences": (b"- [ ] esc \x1b[2K\x1b[1Ghidden \xc2\x9b2K \x08\x08 end\n", ["- [ ] esc ?[2K?[1Ghidden ?2K ?? end"]),
+        "bytes-not-utf8": (b"- [ ] raw \x9b2K \x85 end\n", UNJUDGED),
+        "latin1": ("- [ ] caf\u00e9 open\n".encode("latin-1"), UNJUDGED),
+        "form-feed-and-vertical-tab-end-no-line": (
+            b"- [x] a\x0c- [ ] after a form feed\n- [x] b\x0b- [ ] after a vertical tab\n- [ ] real\n", ["- [ ] real"]),
+        "u0085-and-u2028-end-no-line": ("- [x] a\u0085- [ ] after U+0085\n- [x] b\u2028- [ ] after U+2028\n- [ ] real\n".encode(), ["- [ ] real"]),
+        "open-then-cr-then-ticked": (b"- [ ] open\r- [x] ticked todo\r\n- [x] t\r\r\r- [ ] late\n", ["- [ ] open", "- [ ] late"]),
+        "lf-then-cr": (b"- [x] a\n\r- [ ] b\n\r", ["- [ ] b"]),
+        "no-end-after-the-last-line": (b"- [x] a\r- [ ] b", ["- [ ] b"]),
+    })
+    return files
+
+
+def descriptions():
+    """{name: (a pull request's description, the texts of its unticked boxes in order)}."""
+    bodies = {}
+    for a, first in ENDS.items():
+        for b, second in ENDS.items():
+            bodies[f"ticked-then-open-{a}-{b}"] = (f"- [x] built{first}- [ ] shipped{second}- [X] done{first}- [ ] second{second}", ["shipped", "second"])
+    bodies.update({
+        "fence-cr": ("- [x] built\r- [ ] shipped\r```\r- [ ] inside a fence\r```\r- [ ] after the fence\r", ["shipped", "after the fence"]),
+        "fence-mixed-ends": ("```\r\n- [ ] in\r```\n- [ ] out\r~~~\n- [ ] in2\r\n~~~\r- [ ] out2", ["out", "out2"]),
+        "comment-cr": ("<!--\r- [ ] hidden\r-->\r- [ ] shown\r", ["shown"]),
+        "comment-on-one-line-cr": ("<!-- note -->\r- [ ] shown\r", ["shown"]),
+        "no-end-after-the-last-line": ("- [x] a\r- [ ] b", ["b"]),
+        "lf-then-cr": ("- [x] a\n\r- [ ] b\n\r", ["b"]),
+        "cr-cr-lf": ("- [x] a\r\r\n- [ ] b\r\r\n", ["b"]),
+        "form-feed-ends-no-line": ("- [x] a\f- [ ] after a form feed\n- [ ] real\n", ["real"]),
+        "vertical-tab-u0085-u2028-end-no-line": ("- [x] a\v- [ ] x\n- [x] b\u0085- [ ] y\n- [x] c\u2028- [ ] z\n- [ ] real\n", ["real"]),
+        "mark-at-start": (MARK + "- [ ] first\n- [x] second\n", ["first"]),
+        "mark-on-a-later-line": ("- [x] a\n" + MARK + "- [ ] after a mark on a later line\n", ["after a mark on a later line"]),
+        # A fence or a comment behind a mark is one only on the first line, as GitHub reads it (probe-boxes-github.py asks it).
+        "mark-then-fence-at-start": (MARK + "```\n- [ ] inside\n```\n- [ ] after\n", ["after"]),
+        "mark-then-comment-at-start": (MARK + "<!--\n- [ ] hidden\n-->\n- [ ] shown\n", ["shown"]),
+        "mark-then-fence-later": ("para\n\n" + MARK + "```\n- [ ] shown\n```\n- [ ] in code\n", ["shown"]),
+        "mark-then-comment-later": ("para\n\n" + MARK + "<!--\n- [ ] shown\n-->\n- [ ] after it\n", ["shown", "after it"]),
+        "fence-not-closed-by-a-marked-line": ("```\n- [ ] inside\n" + MARK + "```\n- [ ] still inside\n```\n- [ ] after the fence\n", ["after the fence"]),
+        "two-marks-then-fence-at-start": (MARK + MARK + "```\n- [ ] shown\n```\n- [ ] in code\n", ["shown"]),
+        "every-control-in-one-box": ("- [ ] a" + CONTROLS + "z\tkept\n", ["a" + "?" * len(CONTROLS) + "z\tkept"]),
+        "nul": ("- [ ] a\x00b\n", ["a?b"]),
+        "escape-sequences": ("- [ ] ship \x1b[2K\x1b[1Git \x9b2K\n", ["ship ?[2K?[1Git ?2K"]),
+        "empty": ("", []),
+        "only-cr": ("\r\r\r", []),
+        "half-a-surrogate-pair": ("- [ ] a\ud800b\n", UNJUDGED),
+    })
+    return bodies
+
+
+def ask(python, script, out, args):
+    """One run of the script, with the stand-in gh first on PATH."""
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GH_CANNED": os.path.join(out, "pr"),
+           "PATH": os.path.join(out, "bin") + os.pathsep + os.environ.get("PATH", "")}
+    return subprocess.run([python, script, *args], capture_output=True, env=env)
+
+
+def faults(done, want, column, exits):
+    """What is wrong with one answer, each as a few words. column is the tab-separated column
+    at which a row's text starts, and exits maps a number of rows to the exit code wanted."""
+    lines = done.stdout.decode("utf-8", "replace").split("\n")[:-1]
+    verdict, rows = (lines[-1] if lines else ""), lines[:-1]
+    if want is REFUSED:
+        return [] if done.returncode == 3 and "NUL byte" in verdict else [f"not refused: exit {done.returncode}, {verdict!r}"]
+    found = []
+    if done.returncode == 3:
+        return [f"refused: {verdict!r}"]
+    listed = [row.split("\t", column)[-1] for row in rows]
+    if want is not UNJUDGED and listed != want:
+        found.append(f"listed {listed!r}, and it holds {want!r}")
+    number = re.search(r"\d+", verdict)
+    count = int(number.group()) if number else 0 if verdict == "VERDICT: clean" else None
+    if count != len(rows):
+        found.append(f"the verdict is {verdict!r}, and {len(rows)} line(s) were printed")
+    if done.returncode != exits(len(rows)):
+        found.append(f"exit {done.returncode} with {len(rows)} line(s) printed")
+    controls = sorted({hex(ord(c)) for c in "\n".join(lines) if (ord(c) < 0x20 and c not in "\t\n") or 0x7f <= ord(c) <= 0x9f})
+    if controls:
+        found.append(f"control characters printed: {', '.join(controls)}")
+    return found
+
+
+def main(argv):
+    script = os.path.normpath(os.path.join(HERE, "..", "..", "skills", "wrap-up", "close-check.py"))
+    rest, args = [], argv[1:]
+    while args:
+        arg = args.pop(0)
+        if arg == "--script" and args:
+            script = args.pop(0)
+        elif arg.startswith("-"):
+            rest = [None, None]
+            break
+        else:
+            rest.append(arg)
+    if len(rest) != 1:
+        sys.stderr.write(__doc__.split("\n\n")[1] + "\n")
+        return 3
+    if not os.path.isfile(script):
+        raise CouldNot(f"no script at {script}")
+    try:
+        os.makedirs(rest[0])   # refuses a folder that is there: nothing of anyone else's is written into
+    except OSError as e:
+        raise CouldNot(f"cannot make {rest[0]}: {e.strerror}")
+    out = os.path.realpath(rest[0])
+    files, bodies = ledger_files(), descriptions()
+    for folder in ("bin", "led", "pr"):
+        os.mkdir(os.path.join(out, folder))
+    with open(os.path.join(out, "bin", "gh"), "w") as f:
+        f.write('#!/bin/sh\n# A stand-in for `gh pr view N --json body,state`: it prints the answer kept for N.\ncat "$GH_CANNED/$3.json"\n')
+    os.chmod(os.path.join(out, "bin", "gh"), 0o755)
+    for name, (data, _) in files.items():
+        with open(os.path.join(out, "led", name + ".md"), "wb") as f:
+            f.write(data)
+    for number, (body, _) in enumerate(bodies.values(), 1):
+        with open(os.path.join(out, "pr", f"{number}.json"), "w") as f:
+            json.dump({"state": "OPEN", "body": body}, f)
+    pythons = [sys.executable]
+    if os.path.exists("/usr/bin/python3"):
+        pythons = sorted({"/usr/bin/python3", sys.executable})
+    else:
+        print("not asked\t/usr/bin/python3\tthere is none")
+    wrong = 0
+    for python in pythons:
+        good = 0
+        for name, (_, want) in files.items():
+            found = faults(ask(python, script, out, ["ledger", os.path.join(out, "led", name + ".md")]), want, 1, lambda rows: 0)
+            if found:
+                print(f"WRONG\t{python}\tledger {name}\t{'; '.join(found)}")
+            good += not found
+        print(f"{python}\tledger\t{good} of {len(files)} files as wanted")
+        wrong += len(files) - good
+        good = 0
+        for number, (name, (_, want)) in enumerate(bodies.items(), 1):
+            found = faults(ask(python, script, out, ["boxes", "o/r", str(number)]), want, 2, lambda rows: 1 if rows else 0)
+            if found:
+                print(f"WRONG\t{python}\tboxes {name}\t{'; '.join(found)}")
+            good += not found
+        print(f"{python}\tboxes\t{good} of {len(bodies)} descriptions as wanted")
+        wrong += len(bodies) - good
+        # A refused file ends the command: the lines of the files before it are printed, and the file after it is not read.
+        named = [os.path.join(out, "led", name + ".md") for name in ("ticked-then-open-cr-cr", "utf16-le-mark", "mark-first-box")]
+        done = ask(python, script, out, ["ledger", *named])
+        lines = done.stdout.decode("utf-8", "replace").split("\n")[:-1]
+        if done.returncode != 3 or len(lines) != 3 or named[1] not in lines[-1] or any(named[2] in line for line in lines):
+            wrong += 1
+            print(f"WRONG\t{python}\tledger, three files with a refused one between\texit {done.returncode}, {lines!r}")
+    print(f"VERDICT: {'clean' if not wrong else f'{wrong} wrong'}")
+    return 1 if wrong else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except CouldNot as e:
+        print(f"VERDICT: error ({e})")
+        sys.exit(3)

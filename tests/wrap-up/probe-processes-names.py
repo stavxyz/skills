@@ -72,6 +72,42 @@ def stopped(signum, _frame):
         raise SystemExit(128 + signum)
 
 
+def handle_stops():
+    """Has HUP, INT, and TERM end the probe as an exit. One the caller has ignored stays ignored."""
+    for sig in STOPS:
+        if signal.getsignal(sig) is not signal.SIG_IGN:
+            signal.signal(sig, stopped)
+
+
+def start(where, started, pids):
+    """Starts a `sleep` in the folder where, and has it on the list started and its pid in the
+    open file pids before a signal that arrived meanwhile ends the probe. Returns the process."""
+    STARTING.append(where)
+    try:
+        process = subprocess.Popen(["/bin/sleep", "900"], cwd=where)
+        started.append(process)
+        pids.write(f"{process.pid}\n")
+        pids.flush()
+    finally:
+        STARTING.clear()
+    if WAITING:
+        raise SystemExit(128 + WAITING[0])
+    return process
+
+
+def stop(started):
+    """Stops every process on the list, each by its pid. From its first statement a signal
+    only waits: an exit raised here would leave the processes running. (One handled after the
+    block before has ended and before that statement still gets through.)"""
+    STARTING.append(None)
+    for sig in STOPS:
+        signal.signal(sig, signal.SIG_IGN)   # a second signal must not end this halfway
+    for process in started:
+        process.kill()
+    for process in started:
+        process.wait()
+
+
 def listed(python, script, folder, lang):
     """The pids `processes` lists for folder."""
     done = subprocess.run([python, script, "processes", folder], capture_output=True,
@@ -164,25 +200,14 @@ def main(argv):
         raise CouldNot(f"cannot make {rest[0]}: {e.strerror}")
     out = os.path.realpath(rest[0])
     started, inside, direct = [], {}, {}
-    for sig in STOPS:
-        if signal.getsignal(sig) is not signal.SIG_IGN:   # one the caller has ignored stays ignored
-            signal.signal(sig, stopped)
+    handle_stops()
     try:
         with open(os.path.join(out, "PIDS"), "w") as pids:
             for number, name in enumerate(names):
                 folder = os.path.join(out, name)
                 for where in (folder, os.path.join(folder, f"in{number}")):
                     os.mkdir(where)
-                    STARTING.append(where)
-                    try:
-                        process = subprocess.Popen(["/bin/sleep", "900"], cwd=where)
-                        started.append(process)
-                        pids.write(f"{process.pid}\n")
-                        pids.flush()
-                    finally:
-                        STARTING.clear()
-                    if WAITING:
-                        raise SystemExit(128 + WAITING[0])
+                    process = start(where, started, pids)
                     inside.setdefault(name, set()).add(process.pid)
                     direct.setdefault(name, process.pid)   # the first of the two is in the named folder itself
         by_pid = {process.pid: process for process in started}
@@ -231,16 +256,7 @@ def main(argv):
     except OSError as e:
         raise CouldNot(f"{e.strerror}: {ascii(e.filename)}")
     finally:
-        # From here a signal only waits: an exit raised in this block would leave the processes
-        # running. (One handled after the block above has ended and before this statement
-        # still gets through.)
-        STARTING.append(None)
-        for sig in STOPS:
-            signal.signal(sig, signal.SIG_IGN)   # a second signal must not end this halfway
-        for process in started:
-            process.kill()
-        for process in started:
-            process.wait()
+        stop(started)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# test-probes.sh: tests five probes of close-check.py that are run by hand:
+# probe-ledger-boxes-text.py, probe-scratch-signals.py, probe-git-language.py,
+# probe-processes-links.py, and probe-boxes-github.py. (probe-processes-names.py
+# has its cases in test-close-check.sh.)
+#
+# Usage: tests/wrap-up/test-probes.sh
+# Exit 0 if every case passes. A probe that says `clean` whatever it is given
+# proves nothing, so each probe is run on the script as it is, where it must
+# say `clean`, and on a copy of the script broken in one way the probe is there
+# to see, or on a stand-in for the script, where it must say what is wrong. Each
+# must also print its usage line for arguments it cannot take, refuse a folder
+# that is there, and make nothing when the script it is given is not there. The
+# links probe is sent TERM and must leave none of its processes running. A case
+# that needs what the system lacks (lsof with no /proc, /System/Volumes/Data, a
+# git that prints German) is not run, and a `not run:` line says so. It reaches
+# no network: the probe that asks GitHub is given the renderings kept in
+# rendered-by-github. Scratch folders are left under the system temp folder.
+
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+C="$ROOT/skills/wrap-up/close-check.py"
+D="$ROOT/tests/wrap-up"
+export PYTHONDONTWRITEBYTECODE=1
+T="$(mktemp -d "${TMPDIR:-/tmp}/probes-test.XXXXXX")" && T="$(cd "$T" && pwd -P)"
+pass=0; fail=0
+is() { if [[ "$2" == "$3" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 (want [$3], got [$2])"; fi; }
+has() { if grep -qE -- "$3" <<<"$2"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 (no line matches [$3] in:"; echo "$2" | tail -n 6 | cut -c1-300 | sed 's/^/    /'; echo "  )"; fi; }
+hasnt() { if grep -qE -- "$3" <<<"$2"; then fail=$((fail + 1)); echo "FAIL: $1 (a line matches [$3])"; else pass=$((pass + 1)); fi; }
+verdict() { tail -n 1 <<<"$1"; }
+alive() { local n=0 p; while read -r p; do kill -0 "$p" 2>/dev/null && n=$((n + 1)); done < "$1"; echo "$n"; }
+# A copy of the script, at $1, with the one piece of its text $2 replaced by $3. The piece must be there exactly once: a copy that is
+# not broken would have its probe say `clean`, and the case would fail for a reason that is hard to find.
+broken() { python3 - "$C" "$1" "$2" "$3" <<'EOF'
+import sys
+text = open(sys.argv[1]).read()
+if text.count(sys.argv[3]) != 1:
+    sys.exit(f"test-probes.sh: {sys.argv[3]!r} is in close-check.py {text.count(sys.argv[3])} times, and the test needs it once")
+open(sys.argv[2], "w").write(text.replace(sys.argv[3], sys.argv[4]))
+EOF
+}
+
+# --- arguments, and what each probe makes when it cannot run
+for probe in probe-ledger-boxes-text.py probe-scratch-signals.py probe-git-language.py probe-processes-links.py probe-boxes-github.py; do
+  kept=(); if [[ "$probe" == probe-boxes-github.py ]]; then kept=(--rendered "$D/rendered-by-github"); fi   # it asks GitHub without
+  o="$(python3 "$D/$probe" 2>&1)"; is "$probe with no folder: exit" "$?" 3
+  has "$probe with no folder: the usage line" "$o" "^Usage: tests/wrap-up/$probe "
+  o="$(python3 "$D/$probe" --bogus "$T/never-$probe" 2>&1)"
+  is "$probe with an option it does not know: exit 3, and nothing made" "$? $([[ -e "$T/never-$probe" ]] && echo made || echo none)" "3 none"
+  mkdir "$T/there-$probe"
+  o="$(python3 "$D/$probe" ${kept[@]+"${kept[@]}"} "$T/there-$probe" 2>&1)"
+  is "$probe refuses a folder that is there, and makes nothing in it" "$? $o $(find "$T/there-$probe" -mindepth 1 | wc -l | tr -d ' ')" "3 VERDICT: error (cannot make $T/there-$probe: File exists) 0"
+  o="$(python3 "$D/$probe" ${kept[@]+"${kept[@]}"} --script "$T/no-such.py" "$T/never-$probe" 2>&1)"
+  is "$probe with a script that is not there: exit 3, and nothing made" "$? $o $([[ -e "$T/never-$probe" ]] && echo made || echo none)" "3 VERDICT: error (no script at $T/no-such.py) none"
+done
+
+# --- probe-ledger-boxes-text.py
+o="$(python3 "$D/probe-ledger-boxes-text.py" "$T/text" 2>&1)"; is "the text probe, of the script as it is: clean" "$? $(verdict "$o")" "0 VERDICT: clean"
+has "the text probe asked ledger of its files" "$o" "	ledger	[1-9][0-9]* of [1-9][0-9]* files as wanted$"
+has "the text probe asked boxes of its descriptions" "$o" "	boxes	[1-9][0-9]* of [1-9][0-9]* descriptions as wanted$"
+# A script that passes over no byte-order mark: the boxes behind a mark are not listed.
+broken "$T/no-mark.py" 'BOM = "\ufeff"' 'BOM = "~"'
+o="$(python3 "$D/probe-ledger-boxes-text.py" --script "$T/no-mark.py" "$T/text-no-mark" 2>&1)"; rc=$?
+has "the text probe, of a script that passes over no byte-order mark: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
+has "the text probe names the file whose box was not listed" "$o" "^WRONG	.*	ledger mark-first-box	listed \[\], and it holds "
+has "the text probe names the description whose box was not listed" "$o" "^WRONG	.*	boxes mark-at-start	listed \[\], and it holds "
+# A script that prints an escape sequence as it is.
+broken "$T/raw.py" 'def printable(text):' 'def printable(text):
+    return text
+def filtered(text):'
+o="$(python3 "$D/probe-ledger-boxes-text.py" --script "$T/raw.py" "$T/text-raw" 2>&1)"; rc=$?
+has "the text probe, of a script that prints a control character as it is: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
+has "the text probe names the control characters printed" "$o" "^WRONG	.*	ledger escape-sequences	.*control characters printed: 0x1b, 0x8, 0x9b$"
+
+# --- probe-scratch-signals.py
+o="$(python3 "$D/probe-scratch-signals.py" --quick "$T/signals" 2>&1)"; is "the signals probe, of the script as it is: clean" "$? $(verdict "$o")" "0 VERDICT: clean"
+has "the signals probe ran every moment under three settings of Python's warnings, and counted the stated warnings" "$o" "	24 runs, 0 odd, 4 with the warning that \`Scratch\` states$"
+# A script that leaves the rest of its temporary folder when a signal arrives while the folder is removed.
+broken "$T/leaves.py" '            shutil.rmtree(self.name, ignore_errors=True)' '            pass'
+o="$(python3 "$D/probe-scratch-signals.py" --quick --script "$T/leaves.py" "$T/signals-leaves" 2>&1)"; rc=$?
+has "the signals probe, of a script that leaves the rest of the folder: odd" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* odd$"
+has "the signals probe names the moment and what was left" "$o" "^ODD	.*	no flag	SIGTERM	as the folder itself is removed	left \['tmp[^']*'\]$"
+# A stand-in in which no moment comes: the probe says that it could not run, and does not say clean.
+printf '%s\n' 'print("VERDICT: clean")' > "$T/no-folder.py"
+o="$(python3 "$D/probe-scratch-signals.py" --quick --script "$T/no-folder.py" "$T/signals-none" 2>&1)"; rc=$?
+has "the signals probe, of a script that makes no temporary folder: it could not run" "$rc $(verdict "$o")" "^3 VERDICT: error \(the moment '.*' never came under "
+
+# --- probe-git-language.py
+o="$(python3 "$D/probe-git-language.py" "$T/language" 2>&1)"; rc=$?
+if [[ "$rc" -eq 3 && "$(verdict "$o")" == "VERDICT: error (this git prints no German"* ]]; then
+  echo "not run: 4 cases of the language probe, for want of a git that prints German"
+else
+  is "the language probe, of the script as it is: clean" "$rc $(verdict "$o")" "0 VERDICT: clean"
+  is "the language probe asked under each of its nine settings" "$(grep -c ' questions, 0 answered otherwise than in C$' <<<"$o")" 9
+  # A script that asks git in the language its caller reads.
+  broken "$T/callers-language.py" '"LANGUAGE": "en"}' '"LANGUAGE": os.environ.get("LANGUAGE", "")}'
+  o="$(python3 "$D/probe-git-language.py" --script "$T/callers-language.py" "$T/language-callers" 2>&1)"; rc=$?
+  has "the language probe, of a script that asks git in the caller's language: differs" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* differ$"
+  has "the language probe names the setting, the question, and git's words" "$o" "^DIFFERS	LANG is German	branches gone origin/main lost	exit 0, and 0 in C: .*Hinweis: "
+fi
+
+# --- probe-processes-links.py
+if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
+  o="$(python3 "$D/probe-processes-links.py" --quick "$T/links" 2>&1)"; rc=$?
+  is "the links probe, of the script as it is: clean, and none of its processes is left running" "$rc $(verdict "$o") $(alive "$T/links/PIDS")" "0 VERDICT: clean 0"
+  has "the links probe asked for its folders and found nothing wrong" "$o" "	C	[1-9][0-9]* folders asked for, [1-9][0-9]* processes: 0 missed, 0 extra$"
+  # A stand-in that lists nothing: every process is missed.
+  printf '%s\n' 'print("VERDICT: clean")' > "$T/lists-none.py"
+  o="$(python3 "$D/probe-processes-links.py" --quick --script "$T/lists-none.py" "$T/links-none" 2>&1)"; rc=$?
+  has "the links probe, of a script that lists nothing: wrong, with each process missed" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
+  has "the links probe names the folder asked for and where the missed process was started" "$o" "^MISSED	.*	C	asked for $T/links-none/link: pid [0-9]+, started in $T/links-none/link2, was not listed$"
+  # A stand-in that lists every process for every folder: a process in another folder is extra.
+  printf '%s\n' 'import os, sys' 'with open(os.environ["PROBE_PIDS"]) as f:' '    print("".join(line.strip() + "\tx\n" for line in f) + "VERDICT: some")' 'sys.exit(1)' > "$T/lists-all.py"
+  o="$(PROBE_PIDS="$T/links-all/PIDS" python3 "$D/probe-processes-links.py" --quick --script "$T/lists-all.py" "$T/links-all" 2>&1)"; rc=$?
+  has "the links probe, of a script that lists every process for every folder: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
+  has "the links probe names a process that is in another folder" "$o" "^EXTRA	.*	C	asked for $T/links-all/other: pid [0-9]+, started in $T/links-all/real, was listed$"
+  hasnt "the links probe counts no process as missed when all are listed" "$o" "^MISSED"
+  # A script that does not ask the system for the name a folder is stored under: a folder given through /System/Volumes/Data is not found.
+  if [[ -d "/System/Volumes/Data$T" ]]; then
+    broken "$T/as-given.py" 'stored = as_stored(real)' 'stored = real'
+    o="$(python3 "$D/probe-processes-links.py" --quick --script "$T/as-given.py" "$T/links-as-given" 2>&1)"; rc=$?
+    has "the links probe, of a script that looks for a folder only as it was given: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
+    has "the links probe names the folder given through /System/Volumes/Data" "$o" "^MISSED	.*	C	asked for /System/Volumes/Data$T/links-as-given/real: "
+  else echo "not run: 2 cases of the links probe, for want of /System/Volumes/Data"; fi
+  # Sent TERM once it has started a process: the exit is 143, no verdict is printed, and none of its processes is left running.
+  python3 "$D/probe-processes-links.py" "$T/links-term" > "$T/links-term.out" 2>&1 & probe=$!
+  tries=0; while [[ ! -s "$T/links-term/PIDS" && $((tries += 1)) -le 300 ]]; do sleep 0.1; done
+  kill -TERM "$probe" 2>/dev/null; wait "$probe"; rc=$?
+  is "the links probe, sent TERM: the exit is 143, no verdict is printed, and none of its processes is left running" "$rc $(grep -c '^VERDICT' "$T/links-term.out") $(alive "$T/links-term/PIDS")" "143 0 0"
+else echo "not run: 10 cases of the links probe, for want of an lsof on a system with no /proc"; fi
+
+# --- probe-boxes-github.py, given the renderings GitHub's Markdown API made on 2026-12-30, so that nothing is contacted
+G="$D/rendered-by-github"
+o="$(python3 "$D/probe-boxes-github.py" --rendered "$G" "$T/github" 2>&1)"; is "the GitHub probe, of the script as it is: clean" "$? $(verdict "$o")" "0 VERDICT: clean"
+has "the GitHub probe read each description, and counted the boxes that the usage text states" "$o" "^14 descriptions, as kept in $G: 0 missed, 0 extra, 3 listed as the usage text states$"
+is "the GitHub probe keeps what it read, and says where it came from" "$(find "$T/github/rendered" -name '*.html' | wc -l | tr -d ' ') $(cat "$T/github/rendered/ASKED")" "14 copied from $G"
+# A script that drops a mark from the start of every line: a fence behind one opens where GitHub opens none, and hides a box.
+broken "$T/every-line.py" 'if number == 0 and line.startswith(BOM):' 'if line.startswith(BOM):'
+o="$(python3 "$D/probe-boxes-github.py" --script "$T/every-line.py" --rendered "$G" "$T/github-every-line" 2>&1)"; rc=$?
+has "the GitHub probe, of a script that drops a mark from every line: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
+has "the GitHub probe names the checkbox GitHub shows and what was listed" "$o" "^MISSED	mark-then-fence-later	GitHub shows an open checkbox 'behind a marked fence line', and \`boxes\` listed \['in what is then code'\]$"
+has "the GitHub probe names a box that GitHub shows as code" "$o" "^EXTRA	mark-then-fence-later	\`boxes\` listed 'in what is then code', and GitHub shows the open checkboxes \['behind a marked fence line'\]$"
+# A script that reads the mark at the start of the description as text: the fence behind it, which GitHub opens, hides nothing.
+broken "$T/no-first.py" '        if number == 0 and line.startswith(BOM):
+            line = line[1:]
+' ''
+o="$(python3 "$D/probe-boxes-github.py" --script "$T/no-first.py" --rendered "$G" "$T/github-no-first" 2>&1)"; rc=$?
+has "the GitHub probe, of a script that reads the first mark as text: wrong, with the box in the fence extra" "$rc $(grep -c "^EXTRA	mark-then-fence-at-start	" <<<"$o")" "^1 1$"
+# A stand-in that lists nothing: every open checkbox is missed.
+printf '%s\n' 'print("VERDICT: clean")' > "$T/boxes-none.py"
+o="$(python3 "$D/probe-boxes-github.py" --script "$T/boxes-none.py" --rendered "$G" "$T/github-none" 2>&1)"; rc=$?
+has "the GitHub probe, of a script that lists nothing: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
+# Renderings that are not all there: the probe could not run, and makes nothing.
+mkdir "$T/half"; cp "$G/no-mark-fence.html" "$T/half/"
+o="$(python3 "$D/probe-boxes-github.py" --rendered "$T/half" "$T/github-half" 2>&1)"
+is "the GitHub probe, given renderings that are not all there: exit 3, and nothing made" "$? $o $([[ -e "$T/github-half" ]] && echo made || echo none)" "3 VERDICT: error ($T/half does not hold a rendering of each text) none"
+
+echo "$pass passed, $fail failed"
+[[ "$fail" -eq 0 ]]

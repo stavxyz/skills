@@ -234,7 +234,21 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   and probe-processes-names.py, which starts a process in each of fifty oddly named
                            #   folders and checks that `processes` finds every one (run it after changing how
                            #   `processes` compares a working directory, and after an update of the operating
-                           #   system or of lsof)
+                           #   system or of lsof); and five more probes that are run by hand, each with a folder
+                           #   of its own to write in, tested by test-probes.sh:
+                           #   probe-processes-links.py (does `processes` find a process whose folder was
+                           #   entered, or is asked for, through a link; run it after the same changes),
+                           #   probe-ledger-boxes-text.py (do `ledger` and `boxes` read every open item,
+                           #   whatever ends a line and however the text is stored; after changing either),
+                           #   probe-boxes-github.py (does `boxes` list every box GitHub shows as an open
+                           #   checkbox where a byte-order mark stands before a box, a fence, or a comment; it
+                           #   sends its own texts to GitHub's Markdown API through gh, or reads the renderings
+                           #   kept in rendered-by-github; after changing how `boxes` reads a description),
+                           #   probe-scratch-signals.py (is the temporary folder of `marked` removed, with the
+                           #   right exit, when a signal arrives at each moment of its life; after changing
+                           #   `Scratch` or the signal handling, and after a Python update), and
+                           #   probe-git-language.py (does the script answer the same when git speaks another
+                           #   language; after adding a git command or a test on git's words)
 ```
 
 Contributing: enable the release guard once per clone with

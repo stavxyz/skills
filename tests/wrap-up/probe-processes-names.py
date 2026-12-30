@@ -158,7 +158,9 @@ def stated(shown, asked, holds):
     the named folders. Judged by close-check.py's own `as_lsof`, a change there that spells
     two names alike would have its extra listings counted as stated. The second pair is told
     by the folder's own name: the path before it is printed as the filesystem holds it, which
-    is not always as OUTDIR was given."""
+    is not always as OUTDIR was given. Under an OUTDIR whose own path lsof prints another way
+    that is wider than the usage text, and `processes` makes no listing that it would wrongly
+    excuse there (probe-names-stated.py asks)."""
     return shown[holds] == shown[asked] or ("^\\" in shown[holds] and os.path.basename(shown[holds]) == asked)
 
 

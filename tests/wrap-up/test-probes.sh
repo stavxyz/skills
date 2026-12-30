@@ -2,8 +2,10 @@
 # test-probes.sh: tests five probes of close-check.py that are run by hand:
 # probe-ledger-boxes-text.py, probe-scratch-signals.py, probe-git-language.py,
 # probe-processes-links.py, and probe-boxes-github.py. (probe-processes-names.py
-# has its cases in test-close-check.sh.) It also tests sweep-probe-signals.py,
-# which sends a signal before each line of a probe that starts processes.
+# has its cases in test-close-check.sh.) It also tests two checks of the probes
+# themselves: sweep-probe-signals.py, which sends a signal before each line of
+# a probe that starts processes, and probe-names-stated.py, which asks the names
+# probe what it counts as stated.
 #
 # Usage: tests/wrap-up/test-probes.sh
 # Exit 0 if every case passes. A probe that says `clean` whatever it is given
@@ -33,13 +35,13 @@ verdict() { tail -n 1 <<<"$1"; }
 # probe whose processes are counted has its output sent to a file: a process left running would hold a pipe open, and a command
 # substitution would wait until it had ended.
 alive() { local n=0 p; while read -r p; do if kill -0 "$p" 2>/dev/null; then n=$((n + 1)); kill "$p" 2>/dev/null; fi; done < "$1"; echo "$n"; }
-# A copy of the script, at $1, with the one piece of its text $2 replaced by $3. The piece must be there exactly once: a copy that is
-# not broken would have its probe say `clean`, and the case would fail for a reason that is hard to find.
-broken() { python3 - "$C" "$1" "$2" "$3" <<'EOF'
-import sys
+# A copy of the script, or of the file $4, at $1, with the one piece of its text $2 replaced by $3. The piece must be there exactly
+# once: a copy that is not broken would have its probe say `clean`, and the case would fail for a reason that is hard to find.
+broken() { python3 - "${4:-$C}" "$1" "$2" "$3" <<'EOF'
+import os, sys
 text = open(sys.argv[1]).read()
 if text.count(sys.argv[3]) != 1:
-    sys.exit(f"test-probes.sh: {sys.argv[3]!r} is in close-check.py {text.count(sys.argv[3])} times, and the test needs it once")
+    sys.exit(f"test-probes.sh: {sys.argv[3]!r} is in {os.path.basename(sys.argv[1])} {text.count(sys.argv[3])} times, and the test needs it once")
 open(sys.argv[2], "w").write(text.replace(sys.argv[3], sys.argv[4]))
 EOF
 }
@@ -199,20 +201,46 @@ if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
   # A copy of the names probe whose handler does not stop the processes: a signal just before the probe stops them leaves them
   # running. The sweep says at which lines, and stops what was left.
   mkdir "$T/copy"
-  python3 - "$D/probe-processes-names.py" "$T/copy/probe-processes-names.py" <<'EOF'
-import sys
-text = open(sys.argv[1]).read()
-old = "        for process in STARTED:\n            process.kill()\n        raise SystemExit(128 + signum)\n"
-if text.count(old) != 1:
-    sys.exit(f"test-probes.sh: the handler's loop is in probe-processes-names.py {text.count(old)} times, and the test needs it once")
-open(sys.argv[2], "w").write(text.replace(old, "        raise SystemExit(128 + signum)\n"))
-EOF
+  broken "$T/copy/probe-processes-names.py" '        for process in STARTED:
+            process.kill()
+        raise SystemExit(128 + signum)' '        raise SystemExit(128 + signum)' "$D/probe-processes-names.py"
   python3 "$W" "$T/sweep-copy" "$T/copy/probe-processes-names.py" --script "$C" --quick --only 1 > "$T/sweep-copy.out" 2>&1; rc=$?
   has "the sweep, of a names probe whose handler stops nothing: wrong" "$rc $(tail -n 1 "$T/sweep-copy.out")" "^1 VERDICT: [1-9][0-9]* wrong$"
   has "the sweep names the line before which the signal left processes running" "$(cat "$T/sweep-copy.out")" "^LEFT	probe-processes-names.py:(main|stop):[0-9]+	exit 143	2 running, and stopped by the sweep: pids [0-9]+, [0-9]+$"
   left=0; for f in "$T"/sweep-copy/run*/PIDS; do left=$((left + $(alive "$f"))); done
   is "the sweep stopped what was left" "$left" 0
 else echo "not run: 4 cases of the sweep, for want of an lsof on a system with no /proc"; fi
+
+# --- probe-names-stated.py, which starts nothing and writes nothing
+M="$D/probe-names-stated.py"
+o="$(python3 "$M" --bogus 2>&1)"; is "the model of stated listings with an option it does not know: exit" "$?" 3
+has "the model of stated listings with an option it does not know: the usage line" "$o" "^Usage: tests/wrap-up/probe-names-stated.py "
+o="$(python3 "$M" --script "$T/no-such.py" 2>&1)"; is "the model of stated listings with a script that is not there: exit 3" "$? $o" "3 VERDICT: error (no file at $T/no-such.py)"
+printf '%s\n' 'NAMES = [' > "$T/no-python.py"
+o="$(python3 "$M" --probe "$T/no-python.py" 2>&1)"; is "the model of stated listings with a probe that is no Python: exit 3" "$? $o" "3 VERDICT: error (cannot load $T/no-python.py: SyntaxError)"
+printf '%s\n' 'NAMES = []' > "$T/no-stated.py"
+o="$(python3 "$M" --probe "$T/no-stated.py" 2>&1)"; is "the model of stated listings with a probe that has no stated: exit 3" "$? $o" "3 VERDICT: error ($T/no-stated.py has no \`stated\`)"
+o="$(python3 "$M" 2>&1)"; is "the model of stated listings, of the probe and the script as they are: clean" "$? $(verdict "$o")" "0 VERDICT: clean"
+has "the model counts the listings of a process in another folder, all stated" "$o" "^an ordinary OUTDIR: 25 listings of a process in another folder, 25 of them stated by the usage text$"
+is "the model asks under four kinds of OUTDIR" "$(grep -c ' listings of a process in another folder, ' <<<"$o")" 4
+# A names probe that calls no listing stated: every listing the usage text states is flagged.
+mkdir "$T/model"
+broken "$T/model/flags-all.py" '    return shown[holds] == shown[asked] or ("^\\" in shown[holds] and os.path.basename(shown[holds]) == asked)' '    return False' "$D/probe-processes-names.py"
+o="$(python3 "$M" --probe "$T/model/flags-all.py" 2>&1)"; rc=$?
+has "the model, of a names probe that calls no listing stated: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
+is "the model flags each stated listing, and nothing else" "$(grep -c '^FLAGGED	an ordinary OUTDIR	' <<<"$o") $(grep -c '^EXCUSED\|^UNSTATED' <<<"$o")" "25 0"
+# A script that lists every process for every folder: each listing the usage text does not state is unstated. Under an ordinary
+# OUTDIR the names probe excuses none of them. Under an OUTDIR whose own path lsof prints another way it excuses the 27 that it tells
+# by the folder's own name, which the model's header states. A names probe that calls every listing stated excuses each of them.
+broken "$T/model/lists-all.py" 'def is_under(cwd, printed, roots):
+' 'def is_under(cwd, printed, roots):
+    return True
+'
+o="$(python3 "$M" --script "$T/model/lists-all.py" 2>&1)"; rc=$?
+is "the model, of a script that lists every process for every folder: each listing not stated is unstated, and the probe excuses none under an ordinary OUTDIR and 27 elsewhere" "$rc $(grep -c '^UNSTATED	an ordinary OUTDIR	' <<<"$o") $(grep -c '^EXCUSED	an ordinary OUTDIR	' <<<"$o") $(grep -c '^EXCUSED' <<<"$o") $(grep -c '^FLAGGED' <<<"$o")" "1 2425 0 27 0"
+broken "$T/model/excuses-all.py" '    return shown[holds] == shown[asked] or ("^\\" in shown[holds] and os.path.basename(shown[holds]) == asked)' '    return True' "$D/probe-processes-names.py"
+o="$(python3 "$M" --script "$T/model/lists-all.py" --probe "$T/model/excuses-all.py" 2>&1)"; rc=$?
+is "the model, of that script and a names probe that calls every listing stated: each is excused" "$rc $(grep -c '^EXCUSED	an ordinary OUTDIR	' <<<"$o")" "1 2425"
 
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

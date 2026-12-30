@@ -234,8 +234,8 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   and probe-processes-names.py, which starts a process in each of fifty oddly named
                            #   folders and checks that `processes` finds every one (run it after changing how
                            #   `processes` compares a working directory, and after an update of the operating
-                           #   system or of lsof); and five more probes and a sweep that are run by hand, each
-                           #   with a folder of its own to write in, tested by test-probes.sh:
+                           #   system or of lsof); and five more probes and two checks of the probes themselves
+                           #   that are run by hand, tested by test-probes.sh:
                            #   probe-processes-links.py (does `processes` find a process whose folder was
                            #   entered, or is asked for, through a link; run it after the same changes),
                            #   probe-ledger-boxes-text.py (do `ledger` and `boxes` read every open item,
@@ -248,11 +248,14 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   right exit, when a signal arrives at each moment of its life; after changing
                            #   `Scratch` or the signal handling, and after a Python update),
                            #   probe-git-language.py (does the script answer the same when git speaks another
-                           #   language; after adding a git command or a test on git's words), and
+                           #   language; after adding a git command or a test on git's words),
                            #   sweep-probe-signals.py (does a probe that starts processes leave one running
                            #   when a signal arrives before any line of it; it runs the names probe or the
                            #   links probe once for each line; after changing how either starts or stops its
-                           #   processes, or handles a signal)
+                           #   processes, or handles a signal), and
+                           #   probe-names-stated.py (does the names probe count a listing as stated exactly
+                           #   where the usage text of `processes` states it; it starts nothing; after
+                           #   changing `stated` or the names in that probe, or how a name from lsof is read)
 ```
 
 Contributing: enable the release guard once per clone with

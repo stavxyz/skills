@@ -2,7 +2,8 @@
 # test-probes.sh: tests five probes of close-check.py that are run by hand:
 # probe-ledger-boxes-text.py, probe-scratch-signals.py, probe-git-language.py,
 # probe-processes-links.py, and probe-boxes-github.py. (probe-processes-names.py
-# has its cases in test-close-check.sh.)
+# has its cases in test-close-check.sh.) It also tests sweep-probe-signals.py,
+# which sends a signal before each line of a probe that starts processes.
 #
 # Usage: tests/wrap-up/test-probes.sh
 # Exit 0 if every case passes. A probe that says `clean` whatever it is given
@@ -28,7 +29,10 @@ is() { if [[ "$2" == "$3" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); 
 has() { if grep -qE -- "$3" <<<"$2"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 (no line matches [$3] in:"; echo "$2" | tail -n 6 | cut -c1-300 | sed 's/^/    /'; echo "  )"; fi; }
 hasnt() { if grep -qE -- "$3" <<<"$2"; then fail=$((fail + 1)); echo "FAIL: $1 (a line matches [$3])"; else pass=$((pass + 1)); fi; }
 verdict() { tail -n 1 <<<"$1"; }
-alive() { local n=0 p; while read -r p; do kill -0 "$p" 2>/dev/null && n=$((n + 1)); done < "$1"; echo "$n"; }
+# How many of the pids in the file $1, which a probe wrote as it started each process, are still running. Each is then stopped. A
+# probe whose processes are counted has its output sent to a file: a process left running would hold a pipe open, and a command
+# substitution would wait until it had ended.
+alive() { local n=0 p; while read -r p; do if kill -0 "$p" 2>/dev/null; then n=$((n + 1)); kill "$p" 2>/dev/null; fi; done < "$1"; echo "$n"; }
 # A copy of the script, at $1, with the one piece of its text $2 replaced by $3. The piece must be there exactly once: a copy that is
 # not broken would have its probe say `clean`, and the case would fail for a reason that is hard to find.
 broken() { python3 - "$C" "$1" "$2" "$3" <<'EOF'
@@ -101,7 +105,7 @@ fi
 
 # --- probe-processes-links.py
 if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
-  o="$(python3 "$D/probe-processes-links.py" --quick "$T/links" 2>&1)"; rc=$?
+  python3 "$D/probe-processes-links.py" --quick "$T/links" > "$T/links.out" 2>&1; rc=$?; o="$(cat "$T/links.out")"
   is "the links probe, of the script as it is: clean, and none of its processes is left running" "$rc $(verdict "$o") $(alive "$T/links/PIDS")" "0 VERDICT: clean 0"
   has "the links probe asked for its folders and found nothing wrong" "$o" "	C	[1-9][0-9]* folders asked for, [1-9][0-9]* processes: 0 missed, 0 extra$"
   # A stand-in that lists nothing: every process is missed.
@@ -132,8 +136,8 @@ else echo "not run: 10 cases of the links probe, for want of an lsof on a system
 # --- probe-boxes-github.py, given the renderings GitHub's Markdown API made on 2026-12-30, so that nothing is contacted
 G="$D/rendered-by-github"
 o="$(python3 "$D/probe-boxes-github.py" --rendered "$G" "$T/github" 2>&1)"; is "the GitHub probe, of the script as it is: clean" "$? $(verdict "$o")" "0 VERDICT: clean"
-has "the GitHub probe read each description, and counted the boxes that the usage text states" "$o" "^14 descriptions, as kept in $G: 0 missed, 0 extra, 3 listed as the usage text states$"
-is "the GitHub probe keeps what it read, and says where it came from" "$(find "$T/github/rendered" -name '*.html' | wc -l | tr -d ' ') $(cat "$T/github/rendered/ASKED")" "14 copied from $G"
+has "the GitHub probe read each description, and counted the boxes that the usage text states" "$o" "^16 descriptions, as kept in $G: 0 missed, 0 extra, 3 listed as the usage text states$"
+is "the GitHub probe keeps what it read, and says where it came from" "$(find "$T/github/rendered" -name '*.html' | wc -l | tr -d ' ') $(cat "$T/github/rendered/ASKED")" "16 copied from $G"
 # A script that drops a mark from the start of every line: a fence behind one opens where GitHub opens none, and hides a box.
 broken "$T/every-line.py" 'if number == 0 and line.startswith(BOM):' 'if line.startswith(BOM):'
 o="$(python3 "$D/probe-boxes-github.py" --script "$T/every-line.py" --rendered "$G" "$T/github-every-line" 2>&1)"; rc=$?
@@ -154,6 +158,61 @@ has "the GitHub probe, of a script that lists nothing: wrong" "$rc $(verdict "$o
 mkdir "$T/half"; cp "$G/no-mark-fence.html" "$T/half/"
 o="$(python3 "$D/probe-boxes-github.py" --rendered "$T/half" "$T/github-half" 2>&1)"
 is "the GitHub probe, given renderings that are not all there: exit 3, and nothing made" "$? $o $([[ -e "$T/github-half" ]] && echo made || echo none)" "3 VERDICT: error ($T/half does not hold a rendering of each text) none"
+
+# --- sweep-probe-signals.py
+W="$D/sweep-probe-signals.py"
+o="$(python3 "$W" 2>&1)"; is "the sweep with no folder: exit" "$?" 3
+has "the sweep with no folder: the usage line" "$o" "^Usage: tests/wrap-up/sweep-probe-signals.py "
+o="$(python3 "$W" --bogus "$T/never-sweep" "$D/probe-processes-names.py" 2>&1)"
+is "the sweep with an option it does not know: exit 3, and nothing made" "$? $([[ -e "$T/never-sweep" ]] && echo made || echo none)" "3 none"
+o="$(python3 "$W" --signal NONE "$T/never-sweep" "$D/probe-processes-names.py" 2>&1)"
+is "the sweep with a signal there is none of: exit 3, and nothing made" "$? $([[ -e "$T/never-sweep" ]] && echo made || echo none)" "3 none"
+mkdir "$T/there-sweep"
+o="$(python3 "$W" "$T/there-sweep" "$D/probe-processes-names.py" 2>&1)"
+is "the sweep refuses a folder that is there, and makes nothing in it" "$? $o $(find "$T/there-sweep" -mindepth 1 | wc -l | tr -d ' ')" "3 VERDICT: error (cannot make $T/there-sweep: File exists) 0"
+o="$(python3 "$W" "$T/never-sweep" "$T/no-such-probe.py" 2>&1)"
+is "the sweep with a probe that is not there: exit 3, and nothing made" "$? $o $([[ -e "$T/never-sweep" ]] && echo made || echo none)" "3 VERDICT: error (no probe at $T/no-such-probe.py) none"
+# Stand-ins for a probe, each with a `main` of a few lines. The first sets a handler that ends it with an exit of its own: the two
+# lines after the handler is set end oddly, and the lines before it end by the signal, as a probe does before it has set its handler.
+mkdir "$T/stand-ins"
+printf '%s\n' 'import os, signal, sys' 'def main():' '    os.makedirs(sys.argv[-1])' '    open(os.path.join(sys.argv[-1], "PIDS"), "w").close()' '    signal.signal(signal.SIGTERM, lambda *_: sys.exit(7))' '    done = 0' '    return done' 'sys.exit(main())' > "$T/stand-ins/odd.py"
+python3 "$W" "$T/sweep-odd" "$T/stand-ins/odd.py" > "$T/sweep-odd.out" 2>&1; rc=$?
+is "the sweep, of a stand-in that ends with an exit of its own: the two lines after its handler is set are odd" "$rc $(grep -c '^ODD	odd.py:main:[0-9]*	exit 7	' "$T/sweep-odd.out") $(tail -n 2 "$T/sweep-odd.out" | tr '\n' '|')" "1 2 5 lines, SIGTERM before each: 2 left a process running or ended oddly|VERDICT: 2 wrong|"
+# The same stand-in, asked with HUP, which it does not handle: every line ends by the signal, and none is odd.
+python3 "$W" --signal hup --function main "$T/sweep-hup" "$T/stand-ins/odd.py" > "$T/sweep-hup.out" 2>&1; rc=$?
+is "the sweep, with another signal and the function named: clean" "$rc $(tail -n 2 "$T/sweep-hup.out" | tr '\n' '|')" "0 5 lines, SIGHUP before each: 0 left a process running or ended oddly|VERDICT: clean|"
+# A stand-in that cannot run: the sweep could not run either, and says where the first run's output is.
+printf '%s\n' 'import sys' 'def main():' '    return 3' 'sys.exit(main())' > "$T/stand-ins/refuses.py"
+o="$(python3 "$W" "$T/sweep-refused" "$T/stand-ins/refuses.py" 2>&1)"
+is "the sweep, of a probe whose first run does not end with 0 or 1: exit 3" "$? $o" "3 VERDICT: error (the first run, with no signal, ended with exit 3 and left 0 running: see $T/sweep-refused/first.out)"
+# A stand-in whose PIDS file names a process that it did not start and that is no `/bin/sleep 900`: the sweep counts it as nothing
+# left, and does not stop it.
+/bin/sleep 120 & other=$!
+printf '%s\n' 'import os, sys' 'def main():' '    os.makedirs(sys.argv[-1])' '    with open(os.path.join(sys.argv[-1], "PIDS"), "w") as f:' '        f.write(os.environ["OTHER"] + "\n")' '    return 0' 'sys.exit(main())' > "$T/stand-ins/names-another.py"
+OTHER="$other" python3 "$W" "$T/sweep-another" "$T/stand-ins/names-another.py" > "$T/sweep-another.out" 2>&1; rc=$?
+is "the sweep does not count or stop a process that is no sleep of a probe's" "$rc $(tail -n 1 "$T/sweep-another.out") $(kill -0 "$other" 2>/dev/null && echo running || echo stopped)" "0 VERDICT: clean running"
+kill "$other" 2>/dev/null; wait "$other" 2>/dev/null
+if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
+  # The names probe as it is: a signal before any line of it leaves none of its processes running.
+  python3 "$W" "$T/sweep-names" "$D/probe-processes-names.py" --quick --only 1 > "$T/sweep-names.out" 2>&1; rc=$?
+  has "the sweep, of the names probe as it is: clean" "$rc $(tail -n 2 "$T/sweep-names.out" | tr '\n' '|')" "^0 [1-9][0-9]* lines, SIGTERM before each: 0 left a process running or ended oddly\|VERDICT: clean\|$"
+  # A copy of the names probe whose handler does not stop the processes: a signal just before the probe stops them leaves them
+  # running. The sweep says at which lines, and stops what was left.
+  mkdir "$T/copy"
+  python3 - "$D/probe-processes-names.py" "$T/copy/probe-processes-names.py" <<'EOF'
+import sys
+text = open(sys.argv[1]).read()
+old = "        for process in STARTED:\n            process.kill()\n        raise SystemExit(128 + signum)\n"
+if text.count(old) != 1:
+    sys.exit(f"test-probes.sh: the handler's loop is in probe-processes-names.py {text.count(old)} times, and the test needs it once")
+open(sys.argv[2], "w").write(text.replace(old, "        raise SystemExit(128 + signum)\n"))
+EOF
+  python3 "$W" "$T/sweep-copy" "$T/copy/probe-processes-names.py" --script "$C" --quick --only 1 > "$T/sweep-copy.out" 2>&1; rc=$?
+  has "the sweep, of a names probe whose handler stops nothing: wrong" "$rc $(tail -n 1 "$T/sweep-copy.out")" "^1 VERDICT: [1-9][0-9]* wrong$"
+  has "the sweep names the line before which the signal left processes running" "$(cat "$T/sweep-copy.out")" "^LEFT	probe-processes-names.py:(main|stop):[0-9]+	exit 143	2 running, and stopped by the sweep: pids [0-9]+, [0-9]+$"
+  left=0; for f in "$T"/sweep-copy/run*/PIDS; do left=$((left + $(alive "$f"))); done
+  is "the sweep stopped what was left" "$left" 0
+else echo "not run: 4 cases of the sweep, for want of an lsof on a system with no /proc"; fi
 
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

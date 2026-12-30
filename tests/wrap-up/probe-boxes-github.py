@@ -21,7 +21,7 @@ Exit 0 when nothing was missed and nothing was extra, 1 when something was, and 
 could not run: no gh, a gh that is not signed in, a GitHub that was not reached, or a
 rendering that is not there. It starts no process that outlives it and removes nothing:
 OUTDIR stays to be read. What the API renders is not shown to be what the page of a pull
-request renders: the page was not read. All of it took 13 seconds on 2026-12-30.
+request renders: the page was not read. All of it took 12 seconds on 2026-12-30.
 
 Run it after changing `unticked_boxes` in close-check.py, and again some months on: GitHub
 may come to read a mark another way, and the comment on `BOM` there cites this probe.
@@ -52,6 +52,8 @@ TEXTS = {
     "two-marks-then-fence-at-start": (M + M + "```\n- [ ] behind two marks and a fence line\n```\n- [ ] in what is then code\n", []),
     "fence-not-closed-by-a-marked-line": ("```\n- [ ] inside\n" + M + "```\n- [ ] still inside\n```\n- [ ] after the fence\n", []),
     "mark-then-tilde-fence-later": ("para\n\n" + M + "~~~\n- [ ] behind a marked tilde line\n~~~\n- [ ] in what is then code\n", []),
+    "comment-closed-by-a-marked-line": ("<!--\n- [ ] in a comment\n" + M + "-->\n- [ ] after the comment\n", []),
+    "mark-then-comment-on-one-line-later": ("para\n\n" + M + "<!-- note -->\n- [ ] after a marked comment on one line\n", []),
 }
 
 

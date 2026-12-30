@@ -1419,8 +1419,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
   # A signal the caller has ignored stays ignored, as HUP is under nohup: the probe runs to its end.
   o="$(SEND=SIGHUP IGNORED=1 LAST="$S/probe-last-hup" python3 -c "$starting" "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/probe-nohup" 2>&1)"; rc=$?
   is "the probe, sent a HUP that its caller has ignored: it runs to its end" "$rc $(tail -n 1 <<<"$o")" "0 VERDICT: clean"
-  # A signal that arrives as the probe begins to stop its processes only waits: an exit raised there would leave them running. The
-  # stand-in sends TERM as the first signal is set to be ignored, which is the second statement of that last block.
+  # A signal that arrives as the probe begins to stop its processes only waits, and the probe ends with the exit it had. The
+  # stand-in sends TERM as the first signal is set to be ignored, which is the second statement of the probe's `stop`.
   ending='import os, runpy, signal, sys
 real, sent = signal.signal, []
 def patched(sig, how):

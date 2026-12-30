@@ -56,19 +56,23 @@ class CouldNot(Exception):
     """The probe could not run."""
 
 
+STARTED = []    # every process the probe has started
 STARTING = []   # holds a mark while a process is being started, and from when the probe begins to stop them all
 WAITING = []    # the signals that arrived meanwhile
 
 
 def stopped(signum, _frame):
-    """Ends the probe as an exit, so that the processes it started are stopped on the way
-    out. While a process is being started the signal waits: an exit raised between the
-    start of a process and the note of its pid would leave that process running, on no
+    """Ends the probe as an exit, with every process it started stopped first: the exit alone
+    would leave them running where it is raised just as the probe is about to stop them on
+    its way out. While a process is being started the signal waits: an exit raised between
+    the start of a process and the note of its pid would leave that process running, on no
     list. It waits too once the probe has begun to stop its processes, and is then not acted
     on: the probe is at its end."""
     if STARTING:
         WAITING.append(signum)
     else:
+        for process in STARTED:
+            process.kill()
         raise SystemExit(128 + signum)
 
 
@@ -85,6 +89,7 @@ def start(where, started, pids):
     STARTING.append(where)
     try:
         process = subprocess.Popen(["/bin/sleep", "900"], cwd=where)
+        STARTED.append(process)
         started.append(process)
         pids.write(f"{process.pid}\n")
         pids.flush()
@@ -97,8 +102,7 @@ def start(where, started, pids):
 
 def stop(started):
     """Stops every process on the list, each by its pid. From its first statement a signal
-    only waits: an exit raised here would leave the processes running. (One handled after the
-    block before has ended and before that statement still gets through.)"""
+    only waits, and the probe ends with the exit it had."""
     STARTING.append(None)
     for sig in STOPS:
         signal.signal(sig, signal.SIG_IGN)   # a second signal must not end this halfway

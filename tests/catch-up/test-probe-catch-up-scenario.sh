@@ -8,8 +8,9 @@
 # commit, an edit, a new file, a stash, a second worktree, a switch of
 # branch, and a push. For `run` it puts a stand-in `claude` on PATH, and
 # checks what the session is started with and what is saved of its answer.
-# It starts no session and reaches no network. Scratch directories are left
-# under the system temp folder.
+# It starts no session and reaches no network. Every scenario it builds goes
+# under one folder of its own in the system temp folder. A run in which every
+# case passes removes that folder, and a run with a failing case leaves it.
 
 set -uo pipefail
 # shellcheck disable=SC2046  # the names are git's own, one word each
@@ -19,6 +20,9 @@ P="$ROOT/tests/catch-up/probe-catch-up-scenario.sh"
 C="$ROOT/skills/catch-up/catch-up-check.py"
 export PYTHONDONTWRITEBYTECODE=1
 pass=0; fail=0
+# `up` builds under TMPDIR: with one folder for all of them, a passing run can remove what it built.
+HOLD="$(mktemp -d "${TMPDIR:-/tmp}/catch-up-scenario-test.XXXXXX")" && HOLD="$(cd "$HOLD" && pwd -P)" || exit 3
+export TMPDIR="$HOLD"
 is() { if [[ "$2" == "$3" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 (want [$3], got [$2])"; fi; }
 has() { if grep -qE -- "$3" <<<"$2"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 (no line matches [$3] in:"; echo "$2" | sed 's/^/    /'; echo "  )"; fi; }
 g() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
@@ -125,5 +129,7 @@ else
   has "run, with no claude on PATH: said so" "$o" "claude is not on PATH"
 fi
 
+# A failing case can name a path in a scenario, so only a run without one removes them.
+if [[ "$fail" -eq 0 && -d "$HOLD" ]]; then rm -rf "$HOLD"; fi
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

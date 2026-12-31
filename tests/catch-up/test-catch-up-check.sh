@@ -5,8 +5,9 @@
 # Exit 0 if every case passes. It works on transcripts and repositories it
 # writes itself under the system temp folder, reaches no network (the remote
 # it fetches from is a folder beside them, and gh is a stub on PATH that
-# prints canned answers), and starts no session. Scratch directories are
-# left there.
+# prints canned answers), and starts no session. A run in which every case
+# passes removes its scratch directory. A run with a failing case leaves it
+# there, since a FAIL line can name a path in it.
 
 set -uo pipefail
 # Under a git hook these would point this test's git commands at the caller's repository.
@@ -2108,5 +2109,7 @@ has "README: the plugin's commands name catch-up" "$readme" "invoked as .*/stavx
 has "README: the symlink install links catch-up" "$readme" '^ln -s "\$PWD/skills/skills/catch-up" +~/\.claude/skills/catch-up$'
 has "README: the bare names include catch-up" "$readme" "bare name \(.*/catch-up"
 
+# A failing case can name a path in the scratch directory, so only a run without one removes it.
+if [[ "$fail" -eq 0 && -d "$S" ]]; then rm -rf "$S"; fi
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

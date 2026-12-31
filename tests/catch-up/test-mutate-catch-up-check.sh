@@ -5,7 +5,8 @@
 # Exit 0 if every case passes. The suites it has the script run are stand-ins
 # of a few lines, so it takes a minute or two: the real suite is run on the real trees
 # by `mutate-catch-up-check.py WORKTREE OUT --run JOBS`. It writes only under
-# a scratch folder of the system temp folder, which is left there.
+# a scratch folder of the system temp folder. A run in which every case passes
+# removes it, and a run with a failing case leaves it there.
 
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
@@ -200,5 +201,7 @@ is "--run under nohup, sent HUP and then TERM: the HUP is passed over, and it ex
 sleep 1
 is "--run under nohup, sent HUP and then TERM: nothing its suites started is left, in their group or out of it" "$(pgrep -f "$S/sent-nohup" | wc -l | tr -d ' ')" 0
 
+# A failing case can name a path in the scratch folder, so only a run without one removes it.
+if [[ "$fail" -eq 0 && -d "$S" ]]; then rm -rf "$S"; fi
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

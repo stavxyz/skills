@@ -10,7 +10,8 @@ line of counts, its exit did not agree with that line, or no case passed, so not
 answer in N seconds, 1800 unless given: alone, the suite took 454 to 603 seconds on a busy ten-core machine on
 2026-12-30, and several at a time take longer each; it is stopped with every process it started
 and theirs in turn, as ps lists them at that moment). The exit is 0 only when the unchanged tree passes and every
-other one is CAUGHT. A suite's output is kept as suite.out in its tree, and its scratch repositories under tmp/ there.
+other one is CAUGHT. A suite's output is kept as suite.out in its tree. The scratch repositories of a suite with a
+failing case are kept under tmp/ there; a suite in which every case passes removes its own.
 A run that is itself stopped (SIGTERM, SIGHUP as a closed terminal sends it, or SIGINT as Ctrl-C sends it) stops the
 suites in flight in the same way, and exits with 128 plus the number of the signal it handled. A further signal while
 it does so is not acted on: the first to be handled is already stopping everything. (Python runs the handlers of

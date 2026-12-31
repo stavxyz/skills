@@ -15,7 +15,7 @@ Two commands answer what a command can, and both are in `check-skills.py`, besid
 python3 .claude/skills/develop-skill/check-skills.py inventory
 ```
 
-It prints every skill's description and, for each bundled script, what it does, how to run it, and the verdicts it prints.
+It prints every skill's description and, for each bundled script, what it does, each way to run it, and the verdicts written out in its text. `verdicts: none found in its text` means the script builds its verdict from a variable or prints none: read the script before calling it.
 
 - For each thing the new skill has to find out or do, write down the script that already does it.
 - Call that script from the new one, by its path beside the skill (`"$here/../polish-pr/wait-for-pr-checks.sh"`). Do not write its logic a second time: a rule that lives in two scripts gets fixed in one of them.
@@ -35,16 +35,16 @@ A skill's text is tested like code: watch a session get it wrong without the tex
 1. Before writing the SKILL.md, write the scenario: `tests/<skill>/probe-<skill>-scenario.sh` with `up`, `run`, and `check`, on the pattern of `tests/develop-skill/probe-develop-skill-scenario.sh`. `up` builds a scratch copy, `run` starts one `claude -p --safe-mode` session in it, and `check` reads what the session left behind and its last message.
 2. Run it without the skill, and write down what the session got wrong.
 3. Write the SKILL.md against those mistakes. A step the session already got right needs one line and no rule.
-4. Run it with the skill. If a check still fails, change the text and run again.
+4. Run it with the skill. If a check still fails, change the text and run again, within the number of runs the user agreed to.
 
-Each run is one real session. This repository's own scenario took 21 to 27 minutes a run on 2026-12-28, and `claude -p` reported a cost of 9 to 11 dollars for each. So build the scenario to tempt the mistakes that matter and no others, start `run` in the background, and say in the report how many runs were made.
+Each run is one real session, paid for by the user. This repository's own scenario took 21 to 27 minutes a run on 2026-12-28, and `claude -p` reported a cost of 9 to 11 dollars for each. So build the scenario to tempt the mistakes that matter and no others, and before the first run tell the user how many runs you expect and what one cost here, and wait for a yes. The yes covers that number and no more: four runs at most (two without the skill and two with it) unless the user names another number, and a run beyond it needs a new yes. If the user says no, or nobody answers, start no run: write the scenario and its test, and put each run that was not made under `Not run` in the report. With a yes, start `run` in the background and give it 45 minutes, which is well past the 27 that the longest run here took. If it has not ended by then, stop that process by its id, count the run as made, and report it as not finished. Say in the report how many runs were made. Where no session can be started at all (inside a scenario, `claude` is a stand-in that refuses), do not look for another way to start one: report each run as not run.
 
 In the SKILL.md itself:
 
-- The `description` says when to use the skill and nothing about what it does. (The reason given in `superpowers:writing-skills` is that a session which reads a summary of the steps follows the summary and does not open the file. That was not measured here.)
+- The `description` says when to use the skill and nothing about what it does. (The reason given in `superpowers:writing-skills` is that a session which reads a summary of the steps follows the summary and does not open the file. UNVERIFIED: no run in this repository compared a description with a summary against one without.)
 - Every wait has an end: how long, and what to do when it runs out.
 - Every step has a line in the report. A step with no line there gets skipped.
-- The report is the last message of the turn, because a user may be shown no other.
+- The report is the last message of the turn. In this repository's four scenario runs on 2026-12-28, `claude -p --output-format json` gave only that message as its `result`. Whether every other way of running a session shows a user the earlier messages is UNVERIFIED.
 
 ## Step 4: the conventions
 
@@ -52,7 +52,11 @@ In the SKILL.md itself:
 python3 .claude/skills/develop-skill/check-skills.py check --base origin/main
 ```
 
-Fix each `FAIL` line and read each `note`. It covers the frontmatter, each bundled script (executable, a usage header, a test that names it, a `VERDICT:` line), the README and the two manifests, and the version fields. `RELEASING.md` says which part of the version to bump. The pre-push hook runs the same command and refuses the push on a `FAIL`.
+Fix each `FAIL` line and read each `note`. It covers the frontmatter, each bundled script (executable, a usage header, a test that names it, a `VERDICT:` line), the README and the two manifests, and whether the two version fields are equal. Whether the version moved when a skill changed is the pre-push hook's check, not this one's, and `RELEASING.md` says which part to bump. It reads the files as they are in the checkout, committed or not.
+
+`--base` takes the commit the branch left `main` at. In a clone with no `origin/main` the command prints `VERDICT: error (git merge-base failed ...)` and exits 3: name the commit or the branch that is there. An `origin/main` that is behind the remote makes more scripts count as new than are.
+
+In a clone where `git config core.hooksPath .githooks` has been run, the pre-push hook runs `check` on a copy of the commit `HEAD` names and refuses the push on a `FAIL`. It does not read the checkout, so a fix that is not committed does not count there, and a file left out of the commit is missing there.
 
 Then run each new test under the system's own bash as well, since macOS ships 3.2: `/bin/bash tests/<skill>/<test>.sh`.
 

@@ -8,32 +8,51 @@
 # Why: Claude Code caches installed plugins under a version-stamped path
 # (~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/). If skills/ content
 # changes but the version does NOT, users who run `/plugin marketplace update`
-# + `/plugin update` can keep serving the cached (stale) content — a known
+# + `/plugin update` can keep serving the cached (stale) content, a known
 # Claude Code cache behavior. Bumping the patch version changes the cache path
 # and forces a clean fetch. See RELEASING.md.
 #
 # Scope & limits (by design):
 #   - The version bump gates on `skills/` only, the shipped and cached content.
 #     Docs-only changes (README, RELEASING, this hook) are exempt and need no
-#     bump. The convention check reads the whole checkout on every push.
-#   - Compares the locally checked-out HEAD against origin/main (falling back to
-#     local main). It does NOT parse the refs git passes on stdin, so it assumes
-#     you are pushing the branch you have checked out — the workflow here. On a
-#     fresh clone with no origin/main or main ref, it no-ops (does not block).
+#     bump. The convention check reads the whole of HEAD on every push, and a
+#     HEAD that does not hold the checker is pushed with a line that says so.
+#   - What is judged is the commit HEAD names, and not the files in the
+#     checkout: a repair that is not committed does not let a broken commit
+#     through, and a draft that git does not track does not hold back commits
+#     that keep every convention. The checker runs on a copy of HEAD in a
+#     temporary folder, which is removed when the hook ends.
+#   - Compares HEAD against origin/main (falling back to local main). Of the
+#     refs git passes on stdin it reads only whether any of them sends a
+#     commit: a push that only deletes branches is let through. Beyond that it
+#     assumes you are pushing the branch you have checked out, the workflow
+#     here. With no origin/main and no main ref there is no version to compare,
+#     so only the convention check runs, and it can still block.
 #   - Local and opt-in: only runs after `git config core.hooksPath .githooks`,
 #     and is bypassable with `git push --no-verify`. It is a best-effort local
 #     backstop, not server-side enforcement.
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-PLUGIN_JSON="$REPO_ROOT/.claude-plugin/plugin.json"
-MARKETPLACE_JSON="$REPO_ROOT/.claude-plugin/marketplace.json"
 
 read_version() { # prints the first "version": "..." value from stdin
   sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1
 }
 
 fail() { printf '✗ pre-push blocked: %s\n' "$1" >&2; exit 1; }
+
+# A push that only deletes branches sends no commit, so there is nothing to
+# judge. Each line git writes is "<local ref> <local sha> <remote ref> <remote
+# sha>", and a deletion's local sha is all zeros. Run by hand at a terminal,
+# the hook is given no such lines and reads none.
+if [ ! -t 0 ]; then
+  sent=0; kept=0
+  while read -r _ local_sha _; do
+    sent=$((sent + 1))
+    case "$local_sha" in *[!0]*) kept=$((kept + 1)) ;; esac
+  done
+  if [ "$sent" -gt 0 ] && [ "$kept" -eq 0 ]; then exit 0; fi
+fi
 
 # Pick a base to diff against: prefer origin/main, fall back to local main.
 if git rev-parse --verify --quiet origin/main >/dev/null; then
@@ -44,23 +63,47 @@ else
   base="" # no base to compare against (e.g. a fresh clone)
 fi
 
-# The conventions a command can check. The checker's exit 3 means it could not
-# tell, which blocks like a finding: an unread repository is not a passing one.
-CHECKER="$REPO_ROOT/.claude/skills/develop-skill/check-skills.py"
-if [ -f "$CHECKER" ]; then
-  command -v python3 >/dev/null || fail "python3 is needed to run .claude/skills/develop-skill/check-skills.py."
-  if found="$(python3 "$CHECKER" check ${base:+--base "$base"} "$REPO_ROOT" 2>&1)"; then
+# The conventions a command can check, on a copy of HEAD. The checker's exit 3
+# means it could not tell, which blocks like a finding: an unread repository is
+# not a passing one.
+CHECKER=.claude/skills/develop-skill/check-skills.py
+if git cat-file -e "HEAD:$CHECKER" 2>/dev/null; then
+  command -v python3 >/dev/null || fail "python3 is needed to run $CHECKER."
+  head_sha="$(git rev-parse HEAD)"
+  copy="$(mktemp -d "${TMPDIR:-/tmp}/pre-push-check.XXXXXX")" || fail "could not make a temporary folder for a copy of HEAD."
+  trap 'rm -rf "$copy"' EXIT
+  # Under a hook, GIT_DIR and its kin name the repository being pushed. A
+  # command meant for the copy must not follow them there.
+  # shellcheck disable=SC2046  # the names are git's own, one word each
+  apart() { ( unset $(git rev-parse --local-env-vars 2>/dev/null) GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; "$@" ); }
+  apart git clone -q --shared --no-checkout "$REPO_ROOT" "$copy/repo" 2>/dev/null \
+    && apart git -C "$copy/repo" checkout -q --detach "$head_sha" 2>/dev/null \
+    || fail "could not make a copy of HEAD ($head_sha) to check."
+  code=0
+  found="$(PYTHONDONTWRITEBYTECODE=1 apart python3 "$copy/repo/$CHECKER" check ${base:+--base "$base"} "$copy/repo" 2>&1)" || code=$?
+  if [ "$code" -eq 0 ]; then
     # Notes are for reading: lines added with a dash, a body that says UNVERIFIED.
     printf '%s\n' "$found" | grep '^note' >&2 || true
-  else
-    fail "a convention of this repository's skills is broken.
+  elif [ "$code" -eq 1 ] && printf '%s\n' "$found" | grep -q '^FAIL'; then
+    fail "a convention of this repository's skills is broken in HEAD.
 
 $found
 
-  Fix each FAIL line, or see .claude/skills/develop-skill/SKILL.md.
+  Fix each FAIL line and commit, or see .claude/skills/develop-skill/SKILL.md.
+
+  To bypass intentionally: git push --no-verify"
+  else
+    fail "the conventions check gave no answer (exit $code), so nothing says that HEAD keeps them.
+
+$found
+
+  This is the checker failing, and not a convention: see $CHECKER.
 
   To bypass intentionally: git push --no-verify"
   fi
+else
+  # Said, and not passed over: a branch that removes the checker is pushed with no convention checked.
+  printf 'pre-push: HEAD holds no %s, so the conventions of the skills were not checked.\n' "$CHECKER" >&2
 fi
 
 [ -n "$base" ] || exit 0 # nothing to compare the version against, so nothing to block
@@ -71,10 +114,10 @@ if git diff --quiet "$base" HEAD -- skills/; then
 fi
 
 old_ver="$(git show "$base:.claude-plugin/plugin.json" 2>/dev/null | read_version || true)"
-plugin_ver="$(read_version < "$PLUGIN_JSON" || true)"
-market_ver="$(read_version < "$MARKETPLACE_JSON" || true)"
+plugin_ver="$(git show HEAD:.claude-plugin/plugin.json 2>/dev/null | read_version || true)"
+market_ver="$(git show HEAD:.claude-plugin/marketplace.json 2>/dev/null | read_version || true)"
 
-# An unreadable version is suspicious, not safe — block rather than fail open.
+# An unreadable version is suspicious, not safe: block rather than fail open.
 [ -n "$plugin_ver" ] || fail "skills/ changed but no \"version\" could be read from .claude-plugin/plugin.json."
 
 # Suggest the next patch, but only when the base version is plain numeric semver
@@ -98,7 +141,7 @@ if [ "$old_ver" = "$plugin_ver" ]; then
   To bypass intentionally: git push --no-verify"
 fi
 
-# plugin.json was bumped — make sure marketplace.json was bumped in lockstep.
+# plugin.json was bumped: make sure marketplace.json was bumped in lockstep.
 if [ "$plugin_ver" != "$market_ver" ]; then
   fail "version mismatch: plugin.json is $plugin_ver but marketplace.json metadata.version is ${market_ver:-<unreadable>}.
 

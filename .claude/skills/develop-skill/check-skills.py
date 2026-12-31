@@ -13,24 +13,44 @@ Usage:
       names only fields Claude Code knows, and has a `name` equal to the
       folder and a `description` that fits the listing; no positional token
       in a body; each bundled script is executable, parses, says in its
-      header how to run it and what its exit codes mean, is named in the
-      skill's SKILL.md, and has a test under tests/<skill>/ that names it;
-      the README and the two manifests name the skill in every place they
-      name the others. Per repository: the two version fields are equal,
-      and no tracked file holds the home folder of whoever runs this.
+      header how to run it (a `Usage:` part that names it) and what its
+      exit codes mean, is named in the skill's SKILL.md, and has a test
+      under tests/<skill>/ that names it on a line that is no comment; the
+      README and the two manifests name the skill in every place they name
+      the others. A bundled script is a file anywhere under the skill's
+      folder that ends in .sh or .py or opens with `#!`. One that opens
+      with `#!` for neither a shell nor Python is not parsed. Any other
+      file that is executable is a FAIL, and one with no ending is named
+      in a note, since nothing says whether it is a script. A folder
+      beside the skills that holds no SKILL.md, a link that leads nowhere,
+      and a place that still names a plugin skill which is not there (a
+      row of the README's table, a section, an `ln -s` line, a command in
+      a manifest's description) are each a FAIL. Per repository: the two
+      version fields are equal to each other, and no tracked file holds
+      the home folder of whoever runs this. Whether the version moved
+      when a skill changed is the pre-push hook's question, not this one's.
       With --base REF it also reads what the checkout changed since it
-      left REF: a script added since then must print a `VERDICT:` line, and
-      lines added with an em or en dash are counted in a note.
+      left REF: a script added since then must print a `VERDICT:` line,
+      lines added with an em or en dash are counted in a note, and the
+      note on the word UNVERIFIED is printed only for a SKILL.md that
+      changed. A file git does not track yet, and is not told to ignore,
+      counts as added. REF has to name a commit here: without one the
+      answer is exit 3, and a REF that is behind counts more as new.
+      The frontmatter is read by a small reader of this script's own.
+      Where PyYAML is installed it decides whether the block parses and
+      what the values are. Without PyYAML a note says so: the script's
+      own reader knows the YAML these files use, not all of YAML.
       It reads the files as they are in the checkout, committed or not,
-      and changes nothing. The part --base adds asks git, so it does not
-      see a file git does not track yet.
+      and changes nothing.
       Exit 0 when nothing failed, 1 when something did, 3 when REPO could
-      not be read or the arguments are wrong.
+      not be read, the arguments are wrong, or the check itself failed.
   check-skills.py inventory [REPO]
       Prints, for every skill, its name, how it is invoked, its
       description, and for each bundled script what its header says it
-      does, the lines that say how to run it, and the verdicts it prints. Read it before designing a skill:
-      it is the list of what a new skill can call or sit beside.
+      does, each line of its usage that starts a way to run it, and the
+      verdicts found in its text (a verdict the script builds from a
+      variable is not found). Read it before designing a skill: it is the
+      list of what a new skill can call or sit beside.
       Exit 0, or 3 when REPO could not be read.
 """
 import ast
@@ -40,20 +60,33 @@ import re
 import subprocess
 import sys
 
+try:
+    import yaml
+except ImportError:   # Python ships no YAML reader, and macOS's own python3 has none
+    yaml = None
+
 # The frontmatter fields Claude Code acts on or accepts, from the table at
-# https://code.claude.com/docs/en/skills ("Frontmatter reference"), read on 2026-12-28. The
-# page says of any other: "Claude Code ignores a field it doesn't recognize without reporting
-# an error", so a misspelt field is silent, and this list is what makes it loud. Re-read the
-# table when a field is refused here that the page lists.
+# https://code.claude.com/docs/en/skills ("Frontmatter reference"), read on 2026-12-30. Every
+# sentence quoted from Claude Code's documentation in this file is from that page on that day.
+# It says of any other field: "Claude Code ignores a field it doesn't recognize without
+# reporting an error", so a misspelt field is silent, and this list is what makes it loud.
+# Re-read the table when a field is refused here that the page lists.
 FIELDS = {"name", "description", "when_to_use", "argument-hint", "arguments", "disable-model-invocation",
           "user-invocable", "allowed-tools", "disallowed-tools", "model", "effort", "context", "agent",
           "background", "hooks", "paths", "shell", "metadata", "license", "compatibility"}
 # The same page: "the combined `description` and `when_to_use` text is truncated at 1,536
 # characters in the skill listing".
 LISTING_LIMIT = 1536
+# A value of these is a sentence, where ` #` is more likely part of the text than the start of a
+# comment. In any other field (a switch, a name, a list of tools) what follows ` #` is a comment.
+SENTENCES = {"description", "when_to_use", "argument-hint"}
+NOTHING = {"", "~", "null", "Null", "NULL"}   # what YAML reads as no value
+BLOCK = re.compile(r"[|>](?:[+-]?[1-9]?|[1-9][+-])$")   # what opens a block of text: `>`, `|-`, `>2`
+# How a plain value cannot open: YAML keeps these for itself, or reads them as the start of something else.
+RESERVED = re.compile(r"[`@%&*!|>,\]}]|[-?:](\s|$)")
 FALSE = {"false", "no", "off", "0"}   # the page: booleans "accept `yes`, `no`, `on`, `off`, `1`, and `0` in any letter case"
 NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-FIELD = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?:[ \t]+(.*))?$")
+FIELD = re.compile(r"""^(?:([A-Za-z_][A-Za-z0-9_-]*)|"([^"\\]+)"|'([^']+)')[ \t]*:(?:[ \t]+(.*))?$""")
 DASHES = ("\u2014", "\u2013")
 TOKENS_TEST = "tests/skill-bodies/test-no-positional-tokens.sh"
 
@@ -70,21 +103,87 @@ def read(path):
         raise Failed(f"cannot read {path}: {err.strerror}")
 
 
-def git(repo, *args):
+def run(*argv):
     try:
-        done = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, errors="replace")
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace")
     except OSError as err:
-        raise Failed(f"cannot run git: {err.strerror}")
+        raise Failed(f"cannot run {argv[0]}: {err.strerror}")
+
+
+def listing(folder):
+    try:
+        return sorted(os.listdir(folder))
+    except OSError as err:
+        raise Failed(f"cannot read {folder}: {err.strerror}")
+
+
+def git(repo, *args):
+    # Names as they are, and not in quotes with escapes. And no refresh of the index, which `git diff`
+    # writes when a tracked file's time changed and its content did not: this check changes nothing.
+    done = run("git", "-C", repo, "-c", "core.quotePath=false", "-c", "diff.autoRefreshIndex=false", *args)
     if done.returncode:
         raise Failed(f"git {args[0]} failed in {repo}: {' '.join(done.stderr.split())}")
     return done.stdout
 
 
+def names(text, word):
+    """Whether text holds word as a whole name, and not as a part of a longer one: `check.sh`
+    is not named by `pre-check.sh`, nor `/acme:wrap` by `/acme:wrap-up`."""
+    return re.search(r"(?<![\w-])" + re.escape(word) + r"(?![\w-])", text) is not None
+
+
+def closing(value):
+    """Where the quote that opens value is closed, or -1. Inside double quotes a backslash
+    escapes the next character; inside single quotes two of them are one."""
+    quote, at = value[0], 1
+    while at < len(value):
+        if quote == '"' and value[at] == "\\":
+            at += 2
+            continue
+        if value[at] == quote:
+            if quote == "'" and value[at + 1:at + 2] == "'":
+                at += 2
+                continue
+            return at
+        at += 1
+    return -1
+
+
+def flow_end(value):
+    """Where the list or map that opens value is closed, or -1."""
+    depth, at = 0, 0
+    while at < len(value):
+        char = value[at]
+        if char in "\"'":
+            end = closing(value[at:])
+            if end < 0:
+                return -1
+            at += end
+        elif char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+            if depth == 0:
+                return at
+        at += 1
+    return -1
+
+
 def frontmatter(text):
     """(fields, problems) of a SKILL.md. fields maps each top-level field to its value as one
     line of text. The reading is a small one of its own, since Python ships no YAML reader:
-    a field starts a line, and indented lines after it continue its value. Where PyYAML is
-    installed the block is parsed with it too, and what it refuses is a problem."""
+    a field starts a line, and indented lines after it continue its value, as do the items of
+    a list written at the field's own indentation. It finds two kinds of problem: what YAML
+    does not read (`syntax`), and what YAML reads but a skill should not hold (`rules`: a field
+    given twice, a sentence cut short at ` #`). Where PyYAML is installed it decides the first
+    kind: a block it parses has no problem of that kind, whatever this reader made of it, and
+    the values are the ones it read. So what this reader lets through that YAML refuses, and
+    what it refuses that YAML reads, are each a difference between a machine with PyYAML and
+    one without, and a bug here. The sentences behind the two first messages, from
+    https://code.claude.com/docs/en/skills as read on 2026-12-30:
+    "Claude Code reads the frontmatter only when the opening `---` is the file's first line.
+    Otherwise it treats the whole file, `---` markers included, as skill content. If the YAML
+    between the markers doesn't parse, the skill still loads with no fields set"."""
     lines = text.split("\n")
     if lines[0] != "---":
         return {}, ["the file does not open with `---`, so Claude Code reads no frontmatter and takes the whole file as the body"]
@@ -92,57 +191,97 @@ def frontmatter(text):
         end = lines.index("---", 1)
     except ValueError:
         return {}, ["the frontmatter has no closing `---`"]
-    fields, problems, key = {}, [], None
+    fields, syntax, rules, key = {}, [], [], None
+    unread = "and a frontmatter that does not parse loads with no fields set"
     for number, line in enumerate(lines[1:end], 2):
         found = FIELD.match(line)
         if found:
-            key = found.group(1)
+            key = found.group(1) or found.group(2) or found.group(3)
             if key in fields:
-                problems.append(f"line {number}: the field `{key}` is given twice")
-            fields[key] = [found.group(2) or ""]
-        elif key and (not line.strip() or line[0] in " \t"):
+                rules.append(f"line {number}: the field `{key}` is given twice")
+            fields[key] = [found.group(4) or ""]
+            continue
+        first = fields[key][0] if key else ""
+        if key and not BLOCK.match(first) and line.strip().startswith("#"):
+            continue   # a comment among a value's lines
+        if key and (not line.strip() or line[0] in " \t"):
             fields[key].append(line.strip())
+        elif key and (not first or first.startswith("#")) and (line == "-" or line.startswith(("- ", "-\t"))):
+            fields[key].append(line.strip())   # YAML lets a list's items stand at the indentation of the field that holds them
         elif line.strip() and not line.startswith("#"):
-            problems.append(f"line {number} of the frontmatter is neither a field nor the continuation of one")
+            syntax.append(f"line {number} of the frontmatter is neither a field nor the continuation of one")
     for key, parts in fields.items():
+        if BLOCK.match(parts[0]):
+            fields[key] = " ".join(part for part in parts[1:] if part)
+            continue
         value = " ".join(part for part in parts if part)
-        block = parts[0] in (">", ">-", ">+", "|", "|-", "|+")
-        if block:
-            value = " ".join(part for part in parts[1:] if part)
-        elif len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        elif parts[0] and not value.startswith(("[", "{")) and " #" in value:
-            problems.append(f"the value of `{key}` holds ` #` outside quotes: YAML takes the rest of the line for a comment, so the"
-                            f" value ends at `{value[:value.index(' #')][-30:]}`. Put the value in quotes")
-        elif parts[0] and not value.startswith(("[", "{")) and re.search(r":(\s|$)", value):
-            problems.append(f"the value of `{key}` holds a colon followed by a space outside quotes: YAML does not read that as"
-                            f" text, and a frontmatter that does not parse loads with no fields set. Put the value in quotes")
+        inline = bool(parts[0]) and not parts[0].startswith("#")   # the value starts on the field's own line
+        if value[:1] in ("\"", "'"):
+            end_quote = closing(value)
+            rest = value[end_quote + 1:].strip() if end_quote > 0 else ""
+            if end_quote < 0:
+                syntax.append(f"the value of `{key}` opens with a quote that is never closed, {unread}")
+            elif rest and not rest.startswith("#"):
+                syntax.append(f"the value of `{key}` goes on after the quote that closes it (`{value[:end_quote + 1][-20:]}`): YAML does"
+                              f" not read that, {unread}. A quote inside the"
+                              f" value is written \\\" between double quotes and '' between single ones")
+            else:
+                value = value[1:end_quote].replace("''", "'") if value[0] == "'" else re.sub(r"\\(.)", r"\1", value[1:end_quote])
+        elif value[:1] in ("[", "{"):
+            closed = flow_end(value)
+            rest = value[closed + 1:].strip() if closed >= 0 else ""
+            if closed < 0:
+                syntax.append(f"the value of `{key}` opens a list or a map with `{value[0]}` that is never closed")
+            elif rest and not rest.startswith("#"):
+                syntax.append(f"the value of `{key}` opens a list or a map with `{value[0]}` and goes on after it closes: YAML does not"
+                              f" read that, {unread}. Put the value in quotes")
+        else:
+            if value.startswith("#") or " #" in value:
+                if key in SENTENCES and not value.startswith("#"):
+                    rules.append(f"the value of `{key}` holds ` #` outside quotes: YAML takes the rest of the line for a comment, so"
+                                 f" the value ends at `{value[:value.index(' #')][-30:]}`. Put the value in quotes")
+                else:
+                    value = "" if value.startswith("#") else value[:value.index(" #")].rstrip()
+            if inline and re.search(r":(\s|$)", value):
+                syntax.append(f"the value of `{key}` holds a colon followed by a space, or ends in one, outside quotes: YAML does not"
+                              f" read that as text, {unread}. Put the value in quotes")
+            if inline and RESERVED.match(value):
+                syntax.append(f"the value of `{key}` opens with `{value.split()[0][:12]}`, which YAML does not read as the start of"
+                              f" text, {unread}. Put the value in quotes")
+            if value in NOTHING:
+                value = ""
         fields[key] = value
-    try:
-        import yaml
-    except ImportError:
-        return fields, problems
-    if problems:
-        return fields, problems   # PyYAML would say the same again, in its own words
+    if not fields and not syntax:
+        syntax.append("the frontmatter is not a list of fields: it holds none")
+    if yaml is None:
+        return fields, syntax + rules
     try:
         parsed = yaml.safe_load("\n".join(lines[1:end]))
-    except yaml.YAMLError as err:
-        return fields, problems + [f"the frontmatter does not parse as YAML ({' '.join(str(err).split())[:160]}), and one that does not parse loads with no fields set"]
-    if not isinstance(parsed, dict):
-        return fields, problems + ["the frontmatter is not a list of fields"]
-    for key, value in parsed.items():
-        if isinstance(value, (str, bool, int, float)):
-            fields[str(key)] = " ".join(str(value).split())
-    return fields, problems
+    except (yaml.YAMLError, ValueError) as err:   # ValueError: a value shaped like a date that is none, such as 2026-13-45
+        return fields, (syntax or [f"the frontmatter does not parse as YAML ({' '.join(str(err).split())[:160]}), {unread}"]) + rules
+    if syntax and not isinstance(parsed, dict):
+        return fields, syntax + rules   # YAML that is one value or a list, and no list of fields
+    return {str(key): "" if value is None else " ".join(str(value).split()) for key, value in parsed.items()}, rules
+
+
+def kind(name, text):
+    """"python" or "shell" for a script this can parse, "other" for one it cannot, "" for a
+    file that is no script."""
+    first = text.split("\n", 1)[0]
+    if name.endswith(".py") or (first.startswith("#!") and "python" in first):
+        return "python"
+    if name.endswith(".sh") or (first.startswith("#!") and re.search(r"\b(ba|da|k|z)?sh\b", first)):
+        return "shell"
+    return "other" if first.startswith("#!") else ""
 
 
 def header(path, text):
     """The part of a script that is written for whoever runs it: a Python file's docstring,
     and the comment lines that open a shell script."""
-    if path.endswith(".py"):
+    if kind(path, text) == "python":
         try:
             return ast.get_docstring(ast.parse(text)) or ""
-        except SyntaxError:
+        except (SyntaxError, ValueError):
             return ""
     kept = []
     for line in text.split("\n"):
@@ -165,17 +304,22 @@ def purpose(head):
     return " ".join(kept)
 
 
-def usage_lines(head):
-    """The lines of a header from its `Usage:` line to the next blank one, at most eight."""
-    lines, kept = head.split("\n"), []
+def usage_part(head):
+    """A header from its `Usage:` line on, as lines. [] when it has none."""
+    lines = head.split("\n")
     for at, line in enumerate(lines):
         if re.match(r"\s*Usage:", line):
-            for more in lines[at:at + 8]:
-                if not more.strip() and kept:
-                    break
-                kept.append(more.rstrip())
-            break
-    return kept
+            return [more.rstrip() for more in lines[at:]]
+    return []
+
+
+def ways(head, name):
+    """The lines of a header's usage that each start a way to run the script: the `Usage:` line,
+    and every line after it that opens with the script's name, alone or after a path or an
+    interpreter. A script with several subcommands has one such line for each."""
+    part = usage_part(head)
+    opens = re.compile(r"\s*(?:(?:python3|bash|sh|/bin/bash)\s+)?(?:[^\s|]*/)?" + re.escape(name) + r"(?![\w-])")
+    return [line.strip() for at, line in enumerate(part) if at == 0 or opens.match(line)]
 
 
 class Skill:
@@ -185,9 +329,26 @@ class Skill:
         self.where = os.path.relpath(folder, repo)
         self.text = read(os.path.join(folder, "SKILL.md"))
         self.fields, self.problems = frontmatter(self.text)
-        self.files = sorted(name for name in os.listdir(folder)
-                            if name != "SKILL.md" and not name.startswith(".") and os.path.isfile(os.path.join(folder, name)))
-        self.scripts = [name for name in self.files if name.endswith((".sh", ".py"))]
+        self.files, self.dangling = [], []   # paths from the skill's folder, whatever folder of it they are in
+        def stop(err):
+            raise Failed(f"cannot read {err.filename}: {err.strerror}")
+        for top, folders, files in os.walk(folder, onerror=stop):
+            folders[:] = sorted(name for name in folders if not name.startswith(".") and name != "__pycache__")
+            for name in sorted(files):
+                path = os.path.join(top, name)
+                inside = os.path.relpath(path, folder)
+                if name.startswith(".") or inside == "SKILL.md":
+                    continue
+                if os.path.islink(path) and not os.path.exists(path):
+                    self.dangling.append(inside)
+                elif os.path.isfile(path):
+                    self.files.append(inside)
+        self.kinds = {name: kind(name, read(os.path.join(folder, name))) for name in self.files}
+        self.scripts = [name for name in self.files if self.kinds[name]]
+        # What is left that may be a script all the same: nothing in the file says what would run it.
+        others = [name for name in self.files if not self.kinds[name]]
+        self.runnable = [name for name in others if os.access(os.path.join(folder, name), os.X_OK)]
+        self.unnamed = [name for name in others if name not in self.runnable and "." not in os.path.basename(name)]
 
     @property
     def typed(self):
@@ -200,25 +361,38 @@ class Skill:
 
 
 def skills_of(repo):
+    """(the plugin's name, the skills, the folders beside them that hold no SKILL.md)"""
     try:
-        plugin = json.loads(read(os.path.join(repo, ".claude-plugin", "plugin.json"))).get("name", "")
+        plugin = json.loads(read(os.path.join(repo, ".claude-plugin", "plugin.json"))).get("name")
     except (ValueError, AttributeError) as err:
         raise Failed(f"cannot read the plugin's name from .claude-plugin/plugin.json: {err}")
-    found = []
+    if not isinstance(plugin, str) or not plugin:
+        raise Failed("cannot read the plugin's name from .claude-plugin/plugin.json: it has no `name` that is text")
+    found, without = [], []
     for root, owner in (("skills", plugin), (os.path.join(".claude", "skills"), "")):
         top = os.path.join(repo, root)
         if os.path.isdir(top):
-            for name in sorted(os.listdir(top)):
-                if os.path.isfile(os.path.join(top, name, "SKILL.md")):
-                    found.append(Skill(repo, os.path.join(top, name), owner))
+            for name in listing(top):
+                folder = os.path.join(top, name)
+                if name.startswith(".") or not os.path.isdir(folder):
+                    continue
+                path = os.path.join(folder, "SKILL.md")
+                # By the folder's own listing: a file system that ignores case would answer for `skill.md` too.
+                if "SKILL.md" not in listing(folder) or os.path.isdir(path):
+                    without.append(os.path.relpath(folder, repo))
+                elif not os.path.isfile(path):
+                    raise Failed(f"cannot read {path}: it is a link that leads nowhere")
+                else:
+                    found.append(Skill(repo, folder, owner))
     if not found:
         raise Failed(f"no skill found under {repo}: is it this repository?")
-    return found
+    return plugin, found, without
 
 
 def check_frontmatter(skill):
     out = list(skill.problems)
     fields = skill.fields
+    # What Claude Code does with such a field is quoted above FIELDS, with the page and the day it was read.
     for key in sorted(set(fields) - FIELDS):
         out.append(f"the frontmatter field `{key}` is not one Claude Code knows, and it ignores such a field without an error:"
                    f" check the spelling against the frontmatter reference (hyphens, except in `when_to_use`)")
@@ -235,42 +409,52 @@ def check_frontmatter(skill):
 
 
 def check_scripts(skill):
-    out = []
+    out = [f"{name} is a link that leads nowhere" for name in skill.dangling]
+    out += [f"{name} is executable, and neither ends in .sh or .py nor opens with `#!`, so nothing says what runs it: take the"
+            f" executable bit off, or give it a first line that says" for name in skill.runnable]
     tests = os.path.join(skill.repo, "tests", skill.name)
-    test_texts = [read(os.path.join(tests, name)) for name in sorted(os.listdir(tests))
-                  if name.startswith("test-") and name.endswith(".sh")] if os.path.isdir(tests) else []
+    test_lines = [line for name in (sorted(os.listdir(tests)) if os.path.isdir(tests) else [])
+                  if name.startswith("test-") and name.endswith(".sh")
+                  for line in read(os.path.join(tests, name)).split("\n") if not line.lstrip().startswith("#")]
     for name in skill.scripts:
         path = os.path.join(skill.folder, name)
-        text = read(path)
+        text, own = read(path), os.path.basename(name)
         if not os.access(path, os.X_OK):
             out.append(f"{name} is not executable")
-        if name.endswith(".py"):
+        if skill.kinds[name] == "python":
             try:
                 ast.parse(text)
             except SyntaxError as err:
                 out.append(f"{name} does not parse: line {err.lineno}: {err.msg}")
                 continue
-        else:
-            done = subprocess.run(["bash", "-n", path], capture_output=True, text=True, errors="replace")
+            except ValueError as err:   # a NUL byte, under a Python that does not call that a SyntaxError
+                out.append(f"{name} does not parse: {err}")
+                continue
+        elif skill.kinds[name] == "shell":
+            done = run("bash", "-n", path)
             if done.returncode:
                 out.append(f"{name} does not parse: {' '.join(done.stderr.split())[:200]}")
                 continue
         head = header(name, text)
-        if not usage_lines(head):
+        if not usage_part(head):
             out.append(f"{name} has no `Usage:` line in its header (the comment that opens it, or its docstring)")
-        if not re.search(r"\bexit", head, re.I):
-            out.append(f"{name} does not say in its header what its exit codes mean")
-        if name not in skill.text:
+        elif not names("\n".join(usage_part(head)), own):
+            out.append(f"{name} has a `Usage:` part in its header that does not name {own}, so it says how to run something else")
+        lines = head.split("\n")
+        if not any(re.search(r"\bexit", line, re.I) and re.search(r"\d", " ".join(lines[at:at + 3])) for at, line in enumerate(lines)):
+            out.append(f"{name} does not say in its header what its exit codes mean (no line holds the word exit with a number on it"
+                       f" or on the two lines after it)")
+        if not names(skill.text, own):
             out.append(f"{name} is not named in SKILL.md, so no session is told to run it")
-        if not any(name in text for text in test_texts):
-            out.append(f"{name} has no test: no tests/{skill.name}/test-*.sh names it")
+        if not any(names(line, own) for line in test_lines):
+            out.append(f"{name} has no test: no tests/{skill.name}/test-*.sh names it on a line that is no comment")
     return out
 
 
 def check_readme(skill, everyone, readme):
     out = []
     if not skill.plugin:
-        if f".claude/skills/{skill.name}" not in readme:
+        if not names(readme, f".claude/skills/{skill.name}"):
             out.append(f"README.md does not mention .claude/skills/{skill.name}")
         return out
     lines = readme.split("\n")
@@ -281,27 +465,49 @@ def check_readme(skill, everyone, readme):
         out.append(f"README.md does not show {skill.name}/ in its layout tree")
     elif len(tree) < 2 and os.path.isdir(os.path.join(skill.repo, "tests", skill.name)):
         out.append(f"README.md shows {skill.name}/ once in its layout tree, and it has a folder under skills/ and one under tests/")
-    for name in skill.files:
-        if not any(re.search(rf"[├└]── {re.escape(name)}(\s|$)", line) for line in lines):
+    for name in skill.files + skill.dangling:
+        if not any(re.search(rf"[├└]── {re.escape(os.path.basename(name))}(\s|$)", line) for line in lines):
             out.append(f"README.md does not show {name} in its layout tree")
-    links = [line for line in lines if re.match(r'ln -s "\$PWD/skills/skills/', line)]
-    if links and not any(f'skills/skills/{skill.name}"' in line for line in links):
-        out.append(f"README.md has no `ln -s` line for it among the symlink install's")
+    links = [re.match(r'ln -s "\$PWD/skills/skills/([^"]*)"\s+(\S+)', line) for line in lines]
+    mine = [found for found in links if found and found.group(1) == skill.name]
+    if any(links) and not mine:
+        out.append("README.md has no `ln -s` line for it among the symlink install's")
+    for found in mine:
+        if os.path.basename(found.group(2)) != skill.name:
+            out.append(f"README.md links it to {found.group(2)}, and a skill is typed by the name of the folder it is in")
     if skill.typed:
         if not any(re.match(rf"#+ `{re.escape(skill.command)}`", line) for line in lines):
             out.append(f"README.md has no section headed `{skill.command}`")
         typed = [other for other in everyone if other.plugin and other.typed]
-        for form, spell in (("as a plugin command", lambda s: f"`{s.command}`"), ("by its bare name", lambda s: f"`/{s.name}`")):
+        for form, one, spell in (("as a plugin command", "`/" + re.escape(skill.plugin) + r":[\w-]+`", lambda s: f"`{s.command}`"),
+                                 ("by its bare name", r"`/[\w-]+`", lambda s: f"`/{s.name}`")):
+            # A list is commands with only commas, `and`, or `or` between them, three or more of which are skills
+            # here: a sentence that names three skills with other words between them says something else.
+            listed = re.compile(one + r"(?:(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)" + one + "){2,}")
             for number, line in enumerate(lines, 1):
-                if line.startswith("|"):
-                    continue
-                named = [other for other in typed if spell(other) in line]
-                if len(named) >= 3 and skill not in named:
-                    out.append(f"README.md line {number} lists the skills {form} and leaves it out")
+                for found in listed.finditer("" if line.startswith("|") else line):
+                    items = re.findall(one, found.group(0))
+                    if sum(spell(other) in items for other in typed) >= 3 and spell(skill) not in items:
+                        out.append(f"README.md line {number} lists the skills {form} and leaves it out")
     return out
 
 
-def check_manifests(repo, skills):
+def check_strays(plugin, skills, readme):
+    """What is left in the README when a skill's folder is removed: a place that names a plugin skill which is not there."""
+    there = {skill.name for skill in skills if skill.plugin}
+    places = (("a row for `{}` in its skills table", r"\| \*\*([^*|]+)\*\* \|"),
+              ("a section headed `/" + plugin + ":{}`", "#+ `/" + re.escape(plugin) + r":([\w-]+)"),
+              ("an `ln -s` line for `{}`", r'ln -s "\$PWD/skills/skills/([^"/]+)"'))
+    out = []
+    for line in readme.split("\n"):
+        for what, pattern in places:
+            found = re.match(pattern, line)
+            if found and found.group(1) not in there:
+                out.append(("README.md", f"has {what.format(found.group(1))}, and skills/{found.group(1)} holds no skill"))
+    return out
+
+
+def check_manifests(repo, plugin_name, skills):
     out = []
     try:
         plugin = json.loads(read(os.path.join(repo, ".claude-plugin", "plugin.json")))
@@ -309,15 +515,19 @@ def check_manifests(repo, skills):
         listed = market["plugins"][0]["description"]
         versions = plugin["version"], market["metadata"]["version"]
         described = plugin["description"]
+        if not all(isinstance(value, str) for value in (listed, described, *versions)):
+            raise TypeError("a description or a version is not text")
     except (ValueError, KeyError, IndexError, TypeError) as err:
         return [(".claude-plugin", f"a manifest could not be read: {type(err).__name__}: {err}")]
     if versions[0] != versions[1]:
         out.append((".claude-plugin", f"plugin.json is at version {versions[0]} and marketplace.json at {versions[1]}: they must be equal"))
-    for skill in skills:
-        if skill.plugin and skill.typed:
-            for file, text in (("plugin.json", described), ("marketplace.json", listed)):
-                if skill.command not in text:
-                    out.append((skill.where, f"the description in .claude-plugin/{file} does not name {skill.command}"))
+    there = {skill.name for skill in skills if skill.plugin}
+    for file, text in (("plugin.json", described), ("marketplace.json", listed)):
+        for skill in skills:
+            if skill.plugin and skill.typed and not names(text, skill.command):
+                out.append((skill.where, f"the description in .claude-plugin/{file} does not name {skill.command}"))
+        for name in sorted(set(re.findall("/" + re.escape(plugin_name) + r":([\w-]+)", text)) - there):
+            out.append((".claude-plugin", f"the description in {file} names /{plugin_name}:{name}, and skills/{name} holds no skill"))
     return out
 
 
@@ -327,10 +537,12 @@ def check_tokens(repo, skills):
     files = [os.path.join(skill.folder, name) for skill in skills for name in ["SKILL.md", *skill.files] if name.endswith(".md")]
     if not os.path.isfile(test):
         return [(TOKENS_TEST, "is missing, so skill bodies were not searched for positional tokens")]
-    done = subprocess.run(["bash", test, *files], capture_output=True, text=True, errors="replace")
+    done = run("bash", test, *files)
     if done.returncode == 0:
         return []
     hits = [line for line in done.stdout.split("\n") if re.match(r".+:\d+:", line)]
+    # https://code.claude.com/docs/en/skills, read on 2026-12-30: `$N` is "Shorthand for `$ARGUMENTS[N]`", and "To
+    # include a literal `$` before a digit, `ARGUMENTS`, or a declared argument name [...] escape it with a backslash".
     return [(os.path.relpath(hit.split(":", 1)[0], repo), f"line {hit.split(':', 2)[1]} holds a positional token, which Claude Code"
              f" replaces with an argument of the call: escape it with a backslash") for hit in hits] or \
            [(TOKENS_TEST, f"failed without naming a line: {' '.join((done.stdout + done.stderr).split())[:200]}")]
@@ -338,62 +550,87 @@ def check_tokens(repo, skills):
 
 def check_home(repo):
     home = os.path.expanduser("~").rstrip("/")
-    if not home or home == "/":
+    if not home:   # a home folder of `/` is in every path
         return []
     out = []
     for name in git(repo, "ls-files", "-z").split("\0"):
         path = os.path.join(repo, name)
         if name and os.path.isfile(path) and not os.path.islink(path):
             for number, line in enumerate(read(path).split("\n"), 1):
-                if home + "/" in line:
+                if re.search(re.escape(home) + r"(?![\w.-])", line):
                     out.append((name, f"line {number} holds the home folder of whoever is running this check, and the repository is public"))
                     break
     return out
 
 
 def check_changes(repo, ref):
+    """(fails, notes, every file changed since the checkout left ref or not tracked yet)"""
     fails, notes = [], []
     base = git(repo, "merge-base", ref, "HEAD").strip()
-    for line in git(repo, "diff", "--name-status", "--diff-filter=A", "--no-renames", base, "--", "skills", ".claude/skills").split("\n"):
-        name = line.split("\t")[-1]
-        if name.endswith((".sh", ".py")) and os.path.isfile(os.path.join(repo, name)) and "VERDICT:" not in read(os.path.join(repo, name)):
+    # A file git does not track yet is as new as one it does: the check is run before the first commit too.
+    new = [name for name in git(repo, "ls-files", "-z", "--others", "--exclude-standard").split("\0") if name]
+    added = [line.split("\t")[-1] for line in git(repo, "diff", "--name-status", "--diff-filter=A", "--no-renames", base, "--",
+                                                    "skills", ".claude/skills").split("\n")]
+    for name in added + [name for name in new if name.startswith(("skills/", ".claude/skills/"))]:
+        if not name or not os.path.isfile(os.path.join(repo, name)):
+            continue
+        text = read(os.path.join(repo, name))
+        if kind(name, text) and not any("VERDICT:" in one and not one.lstrip().startswith("#") for one in text.split("\n")):
             fails.append((name, "is a new script that prints no `VERDICT:` line: a caller that has lost the exit code has nothing to read"))
     counts, name = {}, ""
-    for line in git(repo, "diff", "--no-color", "--no-ext-diff", "-U0", base, "--").split("\n"):
+    for name in new:
+        if os.path.isfile(os.path.join(repo, name)) and not os.path.islink(os.path.join(repo, name)):
+            count = sum(1 for one in read(os.path.join(repo, name)).split("\n") if any(dash in one for dash in DASHES))
+            if count:
+                counts[name] = count
+    name = ""
+    # The prefixes are named, since diff.mnemonicPrefix and diff.noPrefix change what the `+++` line holds. A name
+    # with a quote, a backslash, or a control character is written there as "b/..." whatever core.quotePath says, and
+    # its note names it as git wrote it, in quotes.
+    for line in git(repo, "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", base, "--").split("\n"):
         if line.startswith("+++ "):
-            name = line[6:] if line.startswith("+++ b/") else ""
+            name = line[6:] if line.startswith("+++ b/") else '"' + line[7:] if line.startswith('+++ "b/') else ""
         elif line.startswith("+") and name and any(dash in line for dash in DASHES):
             counts[name] = counts.get(name, 0) + 1
     for name, count in sorted(counts.items()):
         notes.append((name, f"{count} line(s) added since {ref} hold an em or en dash"))
-    return fails, notes
+    return fails, notes, set(new) | set(git(repo, "diff", "--name-only", "--no-renames", "-z", base, "--").split("\0"))
 
 
 def cmd_check(args):
     ref = None
     if args[:1] == ["--base"]:
-        if len(args) < 2:
+        if len(args) < 2 or not args[1]:
             raise Failed("usage")
         ref, args = args[1], args[2:]
     if len(args) > 1 or (args and args[0].startswith("-")):
         raise Failed("usage")
     repo = os.path.abspath(args[0]) if args else os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-    skills = skills_of(repo)
+    plugin, skills, without = skills_of(repo)
     readme = read(os.path.join(repo, "README.md"))
-    fails, notes = [], []
+    # https://code.claude.com/docs/en/skills, read on 2026-12-30: "Every skill needs a `SKILL.md` file".
+    fails = [(where, "holds no SKILL.md, spelt so, and Claude Code loads no skill from a folder without one") for where in without]
+    notes, more_fails, more_notes, touched = [], [], [], None
+    if ref is not None:
+        more_fails, more_notes, touched = check_changes(repo, ref)
+    if yaml is None:
+        notes.append(("check-skills.py", "PyYAML is not installed for this python3, so each frontmatter was read by this script's own"
+                                         " reader alone, which knows the YAML these files use and not all of YAML"))
     for skill in skills:
         for what in check_frontmatter(skill) + check_scripts(skill) + check_readme(skill, skills, readme):
             fails.append((skill.where, what))
-        if "UNVERIFIED" in skill.text:
+        for name in skill.unnamed:
+            notes.append((skill.where, f"{name} has no ending and no `#!` line, so it was not read as a script: if it is one, none"
+                                       f" of the script checks were run on it"))
+        # With a base, only where the file changed: the same note on every push is one nobody reads.
+        if "UNVERIFIED" in skill.text and (touched is None or f"{skill.where}/SKILL.md" in touched):
             notes.append((skill.where, f"SKILL.md holds the word UNVERIFIED {skill.text.count('UNVERIFIED')} time(s): each is either an"
                                        f" instruction to write that word or a claim a session will act on that has no source yet"))
-    fails += check_manifests(repo, skills) + check_tokens(repo, skills) + check_home(repo)
-    if ref:
-        more_fails, more_notes = check_changes(repo, ref)
-        fails, notes = fails + more_fails, notes + more_notes
-    for kind, found in (("FAIL", fails), ("note", notes)):
+    fails += check_strays(plugin, skills, readme) + check_manifests(repo, plugin, skills) + check_tokens(repo, skills) + check_home(repo)
+    fails, notes = fails + more_fails, notes + more_notes
+    for mark, found in (("FAIL", fails), ("note", notes)):
         for where, what in found:
-            print(f"{kind}\t{where}\t{what}")
+            print(f"{mark}\t{where}\t{what}")
     said = f", and {len(notes)} note(s) to read" if notes else ""
     if fails:
         print(f"VERDICT: {len(fails)} convention(s) broken across {len(skills)} skill(s){said}")
@@ -406,7 +643,7 @@ def cmd_inventory(args):
     if len(args) > 1 or (args and args[0].startswith("-")):
         raise Failed("usage")
     repo = os.path.abspath(args[0]) if args else os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-    skills = skills_of(repo)
+    skills = skills_of(repo)[1]
     for skill in skills:
         how = f"typed as {skill.command}" if skill.typed else "invoked by Claude only"
         if skill.fields.get("disable-model-invocation", "false").lower() not in FALSE:
@@ -421,17 +658,24 @@ def cmd_inventory(args):
                 continue
             text = read(os.path.join(skill.folder, name))
             head = header(name, text)
-            lines = usage_lines(head)
             print(f"  {name}:")
             if purpose(head):
                 print(f"      does: {purpose(head)}")
-            for line in lines or ["(no Usage: line)"]:
-                print(f"      {line.strip()}")
-            verdicts = sorted({" ".join(found.split()) for found in re.findall(r"VERDICT: ?([A-Za-z][^\"'\\$%{}<>\n]*)", text)})
-            if verdicts:
-                print(f"      verdicts: {'; '.join(verdicts)}")
+            for line in ways(head, os.path.basename(name)) or ["(no Usage: line)"]:
+                print(f"      {line}")
+            # The words a verdict opens with, as far as they are written out: one built from a variable is not found.
+            verdicts = sorted({" ".join(found.split()) for found in re.findall(r"VERDICT: ?([A-Za-z](?:[A-Za-z -]*[A-Za-z])?)", text)})
+            print(f"      verdicts: {'; '.join(verdicts) if verdicts else 'none found in its text'}")
     print(f"VERDICT: {len(skills)} skill(s), {sum(len(skill.scripts) for skill in skills)} script(s)")
     return 0
+
+
+def last(line):
+    """Prints the last line, also where stdout cannot take every character of it."""
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        print(line.encode("ascii", "backslashreplace").decode("ascii"))
 
 
 def main(argv):
@@ -443,9 +687,10 @@ def main(argv):
     except Failed as err:
         if str(err) == "usage":
             print(__doc__.split("\n\n", 1)[1].rstrip(), file=sys.stderr)
-            print("VERDICT: error (usage)")
-        else:
-            print(f"VERDICT: error ({err})")
+        last(f"VERDICT: error ({err})")
+        return 3
+    except Exception as err:   # a traceback exits 1, which a caller reads as a broken convention
+        last(f"VERDICT: error ({' '.join(f'{type(err).__name__}: {err}'.split())})")
         return 3
 
 

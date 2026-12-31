@@ -63,14 +63,22 @@ unless **both** of these hold:
 1. the plugin version was bumped (differs from the base commit's), and
 2. `plugin.json` `version` and `marketplace.json` `metadata.version` agree.
 
-On every push, whatever changed, it also runs
-`python3 .claude/skills/develop-skill/check-skills.py check` and blocks the push
-when that prints a `FAIL` line or cannot read the repository: a skill's
-frontmatter, its bundled scripts and their tests, and the places the README and
-the two manifests have to name it. Its `note` lines are printed and do not
-block. `README.md` ("Developing a skill in this repository") says what the
-checker covers, and `/develop-skill` is the skill that walks a session through
-the rest.
+Both versions are read from the commit `HEAD` names, so a bump that is not
+committed does not count.
+
+On every push that sends a commit, whatever changed, it also runs
+`python3 .claude/skills/develop-skill/check-skills.py check` on a copy of the
+commit `HEAD` names, made in a temporary folder that the hook removes when it
+ends. It blocks the push when that prints a `FAIL` line, and when the check
+gives no answer (it cannot read the repository, `python3` is missing, or it
+stops with an error): a skill's frontmatter, its bundled scripts and their
+tests, and the places the README and the two manifests have to name it. Its
+`note` lines are printed and do not block. A push that only deletes branches
+sends no commit and is let through. When `HEAD` does not hold the checker, the
+hook prints one line that says the conventions were not checked, and goes on
+to the versions. `README.md` ("Developing a skill in this repository") says
+what the checker covers, and `/develop-skill` is the skill that walks a session
+through the rest.
 
 Enable it once per clone:
 
@@ -86,8 +94,10 @@ enforcement (this repo intentionally has no CI):
 
 - It only runs after you set `core.hooksPath` above, and `--no-verify` skips it.
   Edits made through the GitHub web UI never see it.
-- It compares the checked-out `HEAD`, not the refs being pushed, so it assumes
-  you push the branch you have checked out.
-- On a fresh clone with no `origin/main` or `main` ref, it no-ops (won't block).
+- It judges the commit `HEAD` names, not the refs being pushed and not the
+  files in the checkout, so it assumes you push the branch you have checked
+  out, with the work committed.
+- On a fresh clone with no `origin/main` or `main` ref there is no version to
+  compare, so only the conventions check runs, and it can still block.
 
 The real backstop remains PR review — keep an eye on the version bump there.

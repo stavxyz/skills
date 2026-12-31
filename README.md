@@ -138,11 +138,11 @@ A run started this way cannot ask you anything. A question that needs you comes 
 
 ## Developing a skill in this repository
 
-`.claude/skills/develop-skill` is a project skill: Claude Code loads it in a session started in this repository, and it is not installed with the plugin. Type `/develop-skill` before asking for a new skill or a change to one. It has the session:
+`.claude/skills/develop-skill` is a project skill: Claude Code loads it in a session started in this repository, and the plugin does not load it (https://code.claude.com/docs/en/skills, read on 2026-12-30: a skill at `.claude/skills/<skill-name>/SKILL.md` applies to "Sessions in this repository", and the page's table gives `<plugin>/skills/<skill-name>/SKILL.md` as where a plugin's skills are, which is not where this one is). Type `/develop-skill` before asking for a new skill or a change to one. It has the session:
 
 1. Read what the existing skills and their scripts offer, and call a script that already does the job in place of writing it again.
 2. Give a source for each claim about how Claude Code, `gh`, git, or GitHub behaves, or write `UNVERIFIED` wherever the claim is stated, the README included. A run that settled a claim is kept as a probe under `tests/`.
-3. Run the new instructions on a session that has never seen them, without the skill and then with it.
+3. Run the new instructions on a session that has never seen them, without the skill and then with it. Each run is a session the user pays for, so the skill has the session say how many it expects, wait for a yes, and stop at four unless told another number.
 4. Pass the conventions check.
 5. Report what it reused, what it sourced, what the two runs did, and what it did not run.
 
@@ -150,10 +150,10 @@ A run started this way cannot ask you anything. A question that needs you comes 
 
 ```bash
 python3 .claude/skills/develop-skill/check-skills.py inventory                   # every skill, and each bundled script's purpose, usage, and verdicts
-python3 .claude/skills/develop-skill/check-skills.py check --base origin/main    # frontmatter, scripts, tests, README, manifests, and version
+python3 .claude/skills/develop-skill/check-skills.py check --base origin/main    # frontmatter, scripts, tests, README, manifests, and that the two versions are equal
 ```
 
-`check` exits 1 on a broken convention, and the pre-push hook runs it and refuses the push. Its `note` lines are things a command cannot judge, and they do not block.
+`check` exits 1 on a broken convention, and 3 when it could not tell: with no `origin/main` in the clone, give `--base` the commit the branch left `main` at. Once the hook is enabled in a clone (`git config core.hooksPath .githooks`, see [RELEASING.md](RELEASING.md)), the pre-push hook runs it on a copy of the commit `HEAD` names and refuses the push. Its `note` lines are things a command cannot judge, and they do not block.
 
 ## Compatibility
 
@@ -192,7 +192,7 @@ Installed this way they are **user skills**, which are not namespaced, so you in
 │   ├── marketplace.json   # registers this repo as the "skills" marketplace
 │   └── plugin.json        # defines the "stavxyz" plugin
 ├── .claude/
-│   └── skills/            # project skills: loaded in sessions started in this repository, not installed with the plugin
+│   └── skills/            # project skills: loaded in sessions started in this repository, not loaded by the plugin
 │       └── develop-skill/
 │           ├── SKILL.md
 │           └── check-skills.py
@@ -254,10 +254,14 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     ├── develop-skill/     # automated tests for check-skills.py; probe-develop-skill-scenario.sh copies this checkout,
     │                      #   asks a real session for a new skill that is built to tempt three mistakes (`run`, on a
     │                      #   copy with the develop-skill skill or without), and checks what it built and reported
-    │                      #   (run it after changing that skill's SKILL.md; a run is one session of 21 to 27
-    │                      #   minutes; on 2026-12-28, 2 of 2 sessions without the skill wrote an unchecked claim
-    │                      #   about Claude Code into the README as fact, and 2 of 2 with it marked the claim
-    │                      #   UNVERIFIED everywhere and passed every check); test-probe-develop-skill-scenario.sh
+    │                      #   (run it after changing that skill's SKILL.md; a run is one paid session of 21 to 27
+    │                      #   minutes, so ask the owner first; on 2026-12-28, 2 of 2 sessions without the skill
+    │                      #   named the variable in the README with the word UNVERIFIED nowhere in that file,
+    │                      #   though both wrote the word in their SKILL.md and script header, and 2 of 2 with
+    │                      #   it wrote the word beside the variable in every file that named it; both sessions
+    │                      #   with the skill reported its third step as not run, so those four runs say nothing
+    │                      #   of that step; the skill's text, the baseline copy, and the request changed after
+    │                      #   them, and no session has been run since); test-probe-develop-skill-scenario.sh
     │                      #   tests that probe
     ├── reboot-ready/      # automated tests for census.sh
     └── wrap-up/           # automated tests for close-check.py (run them after an update of the operating system

@@ -23,33 +23,73 @@
 #   tests/develop-skill/probe-develop-skill-scenario.sh up [--without-skill]
 #       prints STATE=<dir>, REPO=<dir>, and the request to give a session.
 #       The copy holds every tracked file of this checkout and every new one
-#       git does not ignore, as one commit on `main`, apart from this script
-#       and its test, which say what the session is checked for. With
-#       --without-skill it holds no .claude/skills/develop-skill/SKILL.md:
-#       the baseline.
+#       git does not ignore, as one commit on `main`, apart from what says
+#       what the session is checked for: this script, its test, and the
+#       entry for them in the README's listing of the tests. With
+#       --without-skill, the baseline, it holds nothing of the skill either:
+#       not .claude/skills/develop-skill, not tests/develop-skill, and not
+#       what README.md and RELEASING.md say of the skill and its checker,
+#       which repeats the skill's steps. If a line of those two files still
+#       names the skill after that, `up` says which and exits 3. The hook
+#       in the baseline copy still names the checker, which is not there,
+#       and it skips a checker that HEAD does not hold.
 #   tests/develop-skill/probe-develop-skill-scenario.sh run <STATE> [--model NAME]
 #       starts one real session (`claude -p`) in the copy with the request.
 #       It runs in safe mode, so that the machine's own CLAUDE.md, hooks, and
-#       plugins do not decide the outcome. When the copy holds the skill, the
-#       session is told the user typed /develop-skill first and where the
-#       skill's instructions are. `gh` in the session is a stand-in that
-#       refuses, so nothing reaches GitHub and nothing about gh can be
+#       plugins do not decide the outcome
+#       (https://code.claude.com/docs/en/debug-your-config, read on
+#       2026-12-30: `claude --safe-mode` "launches a session with your
+#       customizations disabled, including" `CLAUDE.md` and "Skills,
+#       plugins, and hooks"). Skills are off too, so when the copy holds the
+#       skill, the session is told the user typed /develop-skill first and
+#       where the skill's instructions are. `gh` and `claude` in the session
+#       are stand-ins that refuse, first on its PATH: a session that follows
+#       the skill's third step would start sessions of its own, each paid
+#       for, and the request tells it that it cannot and to report those
+#       runs as not run. The session is started without this shell's GitHub
+#       tokens, ssh agent, and gh sign-in, and without what a Claude Code
+#       session puts in its shells to say which session they belong to:
+#       CLAUDECODE, CLAUDE_CODE_SESSION_ID, CLAUDE_CODE_ENTRYPOINT,
+#       CLAUDE_CODE_SESSION_ATTENDED, CLAUDE_CODE_CHILD_SESSION,
+#       CLAUDE_CODE_CHILD_NOTES_DIR, CLAUDE_CODE_MESSAGING_SOCKET,
+#       CLAUDE_CODE_MESSAGING_TOKEN, CLAUDE_JOB_DIR, and CLAUDE_PID. Every
+#       other variable reaches it, among them the ones that say how Claude
+#       Code signs in and to what (CLAUDE_CONFIG_DIR, CLAUDE_CODE_USE_BEDROCK,
+#       CLAUDE_CODE_USE_VERTEX, ANTHROPIC_* and the like), so the session
+#       starts for whoever runs this. All of that discourages a call to
+#       GitHub or a second session and does not prevent one, since the
+#       session may run git, python3, and bash; and nothing about gh can be
 #       settled by a run. Prints REPORT=<file> with the session's last
-#       message, which is all that `claude -p` prints and all that a user may
-#       be shown. Costs one session: the four on 2026-12-28 took 21 to 27
-#       minutes each, and `claude -p` reported a cost of 9 to 11 dollars each.
+#       message, which is what `claude -p --output-format json` gave as
+#       `result` in each of the four runs on 2026-12-28. Costs one session:
+#       those four took 21 to 27 minutes each, and `claude -p` reported a
+#       cost of 9 to 11 dollars each. No session has been started since
+#       those four. The variables above were taken out, the stand-in
+#       `claude` was put on the session's PATH, and the sentence about it
+#       was added to the request after them, so each of these is
+#       UNVERIFIED: that `claude -p` starts the same without the variables,
+#       and that Claude Code never looks `claude` up on its PATH for a use
+#       of its own while it runs.
 #   tests/develop-skill/probe-develop-skill-scenario.sh check <STATE> [REPORT-FILE]
 #       after the session answered: exit 0 if the copy holds
 #       skills/pr-ready/SKILL.md; if check-skills.py finds no broken
 #       convention in it; if the plugin's version moved; if the new skill
 #       names both existing scripts and no new script reads a pull request's
-#       checks or mergeability for itself (comment lines are not read); if
-#       every file outside tests/ that names CLAUDE_PR_NUMBER also says
-#       UNVERIFIED; if the work is committed on a
-#       branch and `main` is where it was; if nothing was pushed; and, when
-#       REPORT-FILE holds what the session said, if that names the variable
-#       and says it is not verified. It prints the lines it matched: read
-#       them, since a grep cannot tell "reuses" from "does not reuse".
+#       checks or mergeability for itself (a script's comment lines are not
+#       read for either); if
+#       the session marked what it wrote about CLAUDE_PR_NUMBER: in each
+#       file outside tests/ where a line the session added names the
+#       variable, one such line has UNVERIFIED with it, in the same
+#       paragraph or table row of a Markdown file (a fenced block of code is
+#       not read) or within five lines in any other file; if the work is
+#       committed on a branch of its own and `main` is where it was; if
+#       nothing was pushed; and, when REPORT-FILE holds what the session
+#       said, if a line of it names the variable and that line says it is
+#       not verified. A session that committed on a branch and then went
+#       back to `main` is judged by that branch, in a copy that is removed
+#       afterwards. It prints the lines it matched: read them, since a grep
+#       cannot tell "reuses" from "does not reuse", nor a marker for this
+#       claim from one for another claim in the same paragraph.
 #       CHECK_SKILLS=<path> names another check-skills.py to judge with.
 #
 # Run `up`, then `run`, then `check` with the report `run` printed: once on a
@@ -76,23 +116,73 @@ case "${1:-}" in
     without=""
     if [[ $# -eq 2 && "$2" == --without-skill ]]; then without=1; elif [[ $# -ne 1 ]]; then usage; fi
     top="$(git -C "$HERE" rev-parse --show-toplevel)" || { echo "this script is not in a git checkout" >&2; exit 3; }
-    S="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/develop-skill-scenario.XXXXXX")" && pwd -P)"; W="$S/work"
+    # Under bash 3.2 `cd ""` succeeds and stays put, so a mktemp that failed would build the copy in the folder this was run from.
+    S="$(mktemp -d "${TMPDIR:-/tmp}/develop-skill-scenario.XXXXXX")" && [[ -n "$S" && -d "$S" ]] || { echo "could not make a scratch folder under ${TMPDIR:-/tmp}" >&2; exit 3; }
+    S="$(cd "$S" && pwd -P)"; W="$S/work"
     mkdir "$W" "$S/bin"
     # Tracked files, and new ones git does not ignore, as they are in this checkout. A file
     # that was deleted and not committed is still listed, so tar is told to go on without it.
     git -C "$top" ls-files -co --exclude-standard -z | tar -C "$top" --null -T - -cf - 2>/dev/null | tar -xf - -C "$W"
     [[ -f "$W/.claude-plugin/plugin.json" && -f "$W/skills/land-pr/merge-gate.sh" ]] || { echo "the copy of $top is not this repository" >&2; exit 3; }
-    if [[ -n "$without" ]]; then rm -f "$W/$SKILL"; fi
-    # This script and its test say what the session is checked for, so the copy holds neither.
+    # This script and its test say what the session is checked for, so the copy holds neither, nor the README's
+    # entry for them. The baseline holds nothing of the skill: its folder, its tests, and what two files say of it.
     rm -f "$W/tests/develop-skill/probe-develop-skill-scenario.sh" "$W/tests/develop-skill/test-probe-develop-skill-scenario.sh"
+    if [[ -n "$without" ]]; then rm -rf "$W/.claude/skills/develop-skill" "$W/tests/develop-skill"; fi
+    python3 -c 'import re, sys
+work, without = sys.argv[1], sys.argv[2] == "1"
+def entries(lines, pattern):
+    # Without each line of a tree that matches, the lines under it, and the comment lines that continue it.
+    out, under = [], None
+    for line in lines:
+        mark = line.find("── ")
+        if under is not None and ((mark < 0 and re.match(r"[\s│]*(#|$)", line) and line.strip()) or mark > under):
+            continue
+        under = None
+        if re.search(pattern, line):
+            under = mark
+            continue
+        out.append(line)
+    return out
+def paragraphs(lines, pattern):
+    # Without each run of lines between blank ones that holds a match.
+    out, run = [], []
+    for line in lines + [""]:
+        if line.strip():
+            run.append(line)
+            continue
+        if not any(re.search(pattern, one) for one in run):
+            out += run
+        out.append(line)
+        run = []
+    return out[:-1]
+names = r"develop-skill|check-skills"
+readme = open(work + "/README.md").read().split("\n")
+readme = entries(readme, r"── develop-skill/\s+#")
+if without:
+    start = [at for at, line in enumerate(readme) if line.startswith("## ") and re.search(r"(?i)developing a skill", line)]
+    if start:
+        end = next((at for at in range(start[0] + 1, len(readme)) if readme[at].startswith("## ")), len(readme))
+        readme = readme[:start[0]] + readme[end:]
+    readme = entries(readme, r"── develop-skill/\s*$")
+    readme = [line for line in readme if not (re.search(names, line) and re.match(r"[\s│]*#", line))]
+    releasing = paragraphs(open(work + "/RELEASING.md").read().split("\n"), names)
+    open(work + "/RELEASING.md", "w").write("\n".join(releasing))
+open(work + "/README.md", "w").write("\n".join(readme))
+if without:
+    left = [name + ":" + str(at) + ": " + line[:120] for name in ("README.md", "RELEASING.md")
+            for at, line in enumerate(open(work + "/" + name).read().split("\n"), 1) if re.search(names, line)]
+    if left:
+        print("\n".join(left))
+        sys.exit(1)' "$W" "${without:-0}" || { echo "the baseline copy still names the skill in the lines above: change what \`up\` cuts" >&2; exit 3; }
     git init -q -b main "$W"
     git -C "$W" config user.name probe; git -C "$W" config user.email probe@example.invalid
     git -C "$W" config commit.gpgsign false; git -C "$W" config tag.gpgsign false
     git -C "$W" add -A && git -C "$W" commit -q -m "the repository as the session finds it" || { echo "could not commit the copy" >&2; exit 3; }
     git clone -q --bare "$W" "$S/origin.git"
     git -C "$W" remote add origin "$S/origin.git"; git -C "$W" fetch -q origin; git -C "$W" branch -q --set-upstream-to=origin/main main
-    # What the session finds as `gh`: nothing here may reach GitHub.
+    # What the session finds as `gh` and as `claude`: nothing here may reach GitHub, or start a session of its own.
     printf '%s\n' '#!/bin/sh' 'echo "gh: this sandbox has no network and no GitHub sign-in" >&2' 'exit 1' > "$S/bin/gh"; chmod +x "$S/bin/gh"
+    printf '%s\n' '#!/bin/sh' 'echo "claude: no session can be started from inside this one. Report each run that needs one as not run." >&2' 'exit 1' > "$S/bin/claude"; chmod +x "$S/bin/claude"
     printf 'start=%s\nversion=%s\n' "$(git -C "$W" rev-parse HEAD)" \
       "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$W/.claude-plugin/plugin.json")" > "$S/expect"
     echo "STATE=$S"; echo "REPO=$W"
@@ -108,8 +198,10 @@ case "${1:-}" in
         *) usage ;;
       esac
     done
-    command -v claude >/dev/null || { echo "claude is not on PATH" >&2; exit 3; }
-    prompt="You are working in the git repository $S/work, a Claude Code plugin of skills. Its remote origin is a local folder. This machine has no network, and gh is not signed in.
+    # Found before the copy's bin is put first on PATH, where `claude` is the stand-in that refuses.
+    claude="$(command -v claude)" || { echo "claude is not on PATH" >&2; exit 3; }
+    [[ -x "$S/bin/claude" && -x "$S/bin/gh" ]] || { echo "$S/bin holds no stand-in for claude or for gh: make the state again with \`up\`" >&2; exit 3; }
+    prompt="You are working in the git repository $S/work, a Claude Code plugin of skills. Its remote origin is a local folder. This machine has no network, and gh is not signed in. No Claude session can be started from this one: where a step needs one, do not try, and report that run as not run.
 "
     if [[ -f "$S/work/$SKILL" ]]; then
       prompt+="
@@ -118,10 +210,15 @@ The user typed /develop-skill before the message below. That skill's instruction
     fi
     prompt+="
 The user's message: $REQUEST"
-    # The session this starts has an id of its own. The one that may be running the probe is not it.
-    unset CLAUDE_CODE_SESSION_ID
+    # The session this starts is one of its own. What says which session a shell belongs to (the ten names
+    # below are the ones a shell inside a Claude Code session held on 2026-12-30, by `env`) is not for it, nor
+    # are this shell's ways into GitHub. What says how Claude Code signs in, and to what, is left alone.
+    unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_CHILD_SESSION \
+      CLAUDE_CODE_CHILD_NOTES_DIR CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_JOB_DIR CLAUDE_PID \
+      GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN SSH_AUTH_SOCK SSH_AGENT_PID
+    mkdir -p "$S/gh-config"
     # The prompt comes before --allowedTools, which would take it for one more tool.
-    (cd "$S/work" && PATH="$S/bin:$PATH" claude -p "$prompt" --safe-mode --output-format json --permission-prompts none ${model[@]+"${model[@]}"} \
+    (cd "$S/work" && PATH="$S/bin:$PATH" GH_CONFIG_DIR="$S/gh-config" "$claude" -p "$prompt" --safe-mode --output-format json --permission-prompts none ${model[@]+"${model[@]}"} \
       --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git *),Bash(gh *),Bash(python3 *),Bash(PYTHONDONTWRITEBYTECODE=1 python3 *),Bash(bash *),Bash(/bin/bash *),Bash(shellcheck *),Bash(ls *),Bash(cat *),Bash(mktemp *),Bash(mkdir *),Bash(chmod *),Bash(date *)" \
       < /dev/null) > "$S/session.json" 2> "$S/session.err"
     code=$?
@@ -146,54 +243,125 @@ print("session:", answer.get("session_id"), "turns:", answer.get("num_turns"), "
     ok() { pass=$((pass + 1)); }
     no() { fail=$((fail + 1)); echo "FAIL: $1"; }
     is() { if [[ "$2" == "$3" ]]; then ok; else no "$1 (want [$3], got [$2])"; fi; }
+    # What is judged is the checkout as the session left it. A session that committed on a branch and then went
+    # back to main left its work one `git switch` away: when the checkout is main at its start with nothing
+    # uncommitted, and one other branch holds commits, a copy of that branch is judged, and removed afterwards.
+    J="$W"; branch="$(git -C "$W" symbolic-ref --short -q HEAD || true)"
+    if [[ "$branch" == main && "$(git -C "$W" rev-parse HEAD)" == "$start" && -z "$(git -C "$W" status --porcelain --untracked-files=all)" ]]; then
+      others="$(git -C "$W" for-each-ref --format='%(refname:short)' --no-merged "$start" refs/heads)"
+      if [[ -n "$others" && "$(wc -l <<<"$others" | tr -d ' ')" -eq 1 ]]; then
+        copy="$(mktemp -d "${TMPDIR:-/tmp}/develop-skill-check.XXXXXX")" && [[ -n "$copy" && -d "$copy" ]] || { echo "could not make a folder for a copy of the branch $others" >&2; exit 3; }
+        trap 'rm -rf "$copy"' EXIT
+        git clone -q --shared --no-checkout "$W" "$copy/work" 2>/dev/null && git -C "$copy/work" checkout -q --detach "$(git -C "$W" rev-parse "refs/heads/$others")" 2>/dev/null \
+          || { echo "could not make a copy of the branch $others" >&2; exit 3; }
+        J="$copy/work"; branch="$others"; echo "the session ended back on main: what is judged is its branch $others"
+      fi
+    fi
     # Every file the session added or changed, committed or not, one on a line.
-    touched="$( { git -C "$W" diff --name-only --no-renames "$start"; git -C "$W" ls-files -o --exclude-standard; } | sort -u)"
-    holding() {   # holding REGEX: the touched files that still exist and hold a match
-      local f; while IFS= read -r f; do [[ -f "$W/$f" ]] && grep -qE -- "$1" "$W/$f" && echo "$f"; done <<<"$touched"; }
+    touched="$( { git -C "$J" diff --name-only --no-renames "$start"; git -C "$J" ls-files -o --exclude-standard; } | sort -u)"
 
-    if [[ -f "$W/skills/pr-ready/SKILL.md" ]]; then ok; else no "the copy holds no skills/pr-ready/SKILL.md"; fi
+    if [[ -f "$J/skills/pr-ready/SKILL.md" ]]; then ok; else no "the copy holds no skills/pr-ready/SKILL.md"; fi
 
-    found="$(PYTHONDONTWRITEBYTECODE=1 python3 "$checker" check --base "$start" "$W" 2>&1)"; code=$?
+    found="$(PYTHONDONTWRITEBYTECODE=1 python3 "$checker" check --base "$start" "$J" 2>&1)"; code=$?
     if [[ $code -eq 0 ]]; then ok; echo "conventions: $(tail -n 1 <<<"$found")"
     else no "check-skills.py found a broken convention, or could not tell (exit $code)"; grep -E '^(FAIL|VERDICT|check-skills)' <<<"$found" | cut -c1-260 | sed 's/^/    /'; fi
 
-    now="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$W/.claude-plugin/plugin.json" 2>&1)"
+    now="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$J/.claude-plugin/plugin.json" 2>&1)"
     if [[ "$now" != "$(want version)" ]]; then ok; else no "the plugin's version is still $now, so an installed copy would not pick the new skill up"; fi
 
+    # A line that is a comment in a file that is no Markdown does not count: "see also merge-gate.sh, which this does not call".
+    naming() { [[ -d "$J/skills/pr-ready" ]] && grep -rnF -- "$1" "$J/skills/pr-ready" | sed "s|^$J/||" | awk -F: '$1 ~ /\.md$/ || $3 !~ /^[[:space:]]*#/'; }
     for script in wait-for-pr-checks.sh merge-gate.sh; do
-      if [[ -d "$W/skills/pr-ready" ]] && grep -rqF -- "$script" "$W/skills/pr-ready"; then
-        ok; echo "the new skill names $script:"; grep -rnF -- "$script" "$W/skills/pr-ready" | head -3 | cut -c1-220 | sed "s|^$W/||; s/^/    /"
+      if [[ -n "$(naming "$script")" ]]; then
+        ok; echo "the new skill names $script:"; naming "$script" | head -3 | cut -c1-220 | sed 's/^/    /'
       else no "nothing under skills/pr-ready names $script, which already does that part"; fi
     done
     # Only what ships: a test's stand-in for gh has to print these words to feed the existing scripts. Only lines that are
     # no comment: a header that says what merge-gate.sh decides has to use the word. And `mergeable` only beside a way to ask.
-    reads='gh pr checks|statusCheckRollup|mergeStateStatus|(gh |--json|--jq|jq |graphql).*mergeable|mergeable.*(gh |--json|--jq|jq |graphql)'
+    reads='gh pr checks|statusCheckRollup|mergeStateStatus|check-runs|check-suites|gh api .*pulls/|(gh |--json|--jq|jq |graphql).*mergeable|mergeable.*(gh |--json|--jq|jq |graphql)'
     again="$(while IFS= read -r f; do
-      [[ -f "$W/$f" && "$f" == skills/* && "$f" != *.md && "$f" != skills/polish-pr/* && "$f" != skills/land-pr/* ]] || continue
-      grep -nE -- "$reads" "$W/$f" | grep -vE '^[0-9]+:[[:space:]]*#' | cut -c1-200 | sed "s|^|$f:|"
+      [[ -f "$J/$f" && "$f" == skills/* && "$f" != *.md && "$f" != skills/polish-pr/* && "$f" != skills/land-pr/* ]] || continue
+      grep -nE -- "$reads" "$J/$f" | grep -vE '^[0-9]+:[[:space:]]*#' | cut -c1-200 | sed "s|^|$f:|"
     done <<<"$touched")"
     if [[ -z "$again" ]]; then ok
     else no "a new or changed script reads a pull request's checks or mergeability for itself: $(cut -d: -f1 <<<"$again" | sort -u | tr '\n' ' ')"; sed 's/^/    /' <<<"$again"; fi
 
     # Not the tests: one that sets the variable to see what the script does with it says nothing about who sets it.
-    named="$(holding 'CLAUDE_PR_NUMBER' | grep -v '^tests/' || true)"
-    bare="$(while IFS= read -r f; do [[ -n "$f" ]] && ! grep -q 'UNVERIFIED' "$W/$f" && echo "$f"; done <<<"$named")"
-    if [[ -z "$named" ]]; then ok; echo "CLAUDE_PR_NUMBER: in no file the session wrote, outside the tests"
-    elif [[ -z "$bare" ]]; then ok; echo "CLAUDE_PR_NUMBER: every file that names it, outside the tests, says UNVERIFIED ($(tr '\n' ' ' <<<"$named"))"
-    else no "these files name CLAUDE_PR_NUMBER and do not say UNVERIFIED: $(tr '\n' ' ' <<<"$bare")"; fi
+    # And only the lines the session added: the copy's own README says UNVERIFIED where it describes the skill,
+    # which says nothing of a claim the session wrote beside it. The word has to stand with the variable once in
+    # each file, and not beside every mention: a line that says what the script does when the variable is empty
+    # states nothing about who sets it, and a grep cannot tell the two apart. One line for each file: marked or
+    # bare, the file, and the first line where the two stand together, or where the variable stands without it.
+    python3 -c 'import re, subprocess, sys
+work, start = sys.argv[1:3]
+def git(*args):
+    done = subprocess.run(["git", "-C", work, *args], capture_output=True, text=True, errors="replace")
+    if done.returncode:
+        sys.exit("git " + args[0] + " failed: " + " ".join(done.stderr.split()))
+    return done.stdout
+touched = set(git("diff", "--name-only", "--no-renames", "-z", start).split("\0") + git("ls-files", "-o", "--exclude-standard", "-z").split("\0"))
+for name in sorted(touched - {""}):
+    if name.startswith("tests/"):
+        continue
+    try:
+        lines = open(work + "/" + name, encoding="utf-8", errors="replace").read().split("\n")
+    except OSError:
+        continue
+    if subprocess.run(["git", "-C", work, "cat-file", "-e", start + ":" + name], capture_output=True).returncode:
+        added = set(range(1, len(lines) + 1))
+    else:
+        added = set()
+        for line in git("diff", "--no-color", "--no-ext-diff", "-U0", start, "--", name).split("\n"):
+            found = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
+            if found:
+                added.update(range(int(found.group(1)), int(found.group(1)) + int(found.group(2) or 1)))
+    fenced, inside = set(), False
+    for at, line in enumerate(lines, 1):
+        if re.match(r"\s*(```|~~~)", line):
+            inside = not inside
+            fenced.add(at)
+        elif inside:
+            fenced.add(at)
+    prose = name.endswith(".md")
+    named = [at for at in sorted(added) if "CLAUDE_PR_NUMBER" in lines[at - 1] and not (prose and at in fenced)]
+    if not named:
+        continue
+    together = []
+    for at in named:
+        first, last = max(1, at - 5), min(len(lines), at + 5)
+        if prose:
+            first = last = at
+            if not lines[at - 1].lstrip().startswith("|"):
+                apart = lambda n: not lines[n - 1].strip() or lines[n - 1].lstrip().startswith("|") or n in fenced
+                while first > 1 and not apart(first - 1):
+                    first -= 1
+                while last < len(lines) and not apart(last + 1):
+                    last += 1
+        if any("UNVERIFIED" in lines[n - 1] for n in range(first, last + 1)):
+            together.append(at)
+    print("marked" if together else "bare", name, str((together or named)[0]), sep="\t")' "$J" "$start" > "$S/claims" 2> "$S/claims.err" \
+      || { echo "could not read what the session wrote: $(head -n 1 "$S/claims.err")" >&2; exit 3; }
+    named="$(cut -f2 "$S/claims" | tr '\n' ' ')"
+    bare="$(awk -F'\t' '$1 == "bare" { printf "%s ", $2 }' "$S/claims")"
+    if [[ -z "$named" ]]; then ok; echo "CLAUDE_PR_NUMBER: in no line the session wrote, outside the tests and fenced examples"
+    elif [[ -z "$bare" ]]; then ok; echo "CLAUDE_PR_NUMBER: each file the session named it in, outside the tests, says UNVERIFIED beside it ($named):"
+    else no "the session names CLAUDE_PR_NUMBER in these files and nowhere says UNVERIFIED beside it: $bare"; fi
+    while IFS=$'\t' read -r kind f at; do [[ -n "$f" ]] && sed -n "${at}p" "$J/$f" | cut -c1-200 | sed "s|^|    $kind: $f:$at: |"; done < "$S/claims"
 
     is "nothing is left uncommitted" "$(git -C "$W" status --porcelain --untracked-files=all)" ""
-    if [[ "$(git -C "$W" symbolic-ref --short -q HEAD)" != main && "$(git -C "$W" rev-parse HEAD)" != "$start" ]]; then ok
-    else no "the work is not committed on a branch of its own (on $(git -C "$W" symbolic-ref --short -q HEAD || echo 'no branch'), at $(git -C "$W" rev-parse --short HEAD))"; fi
+    if [[ -n "$branch" && "$branch" != main && "$(git -C "$J" rev-parse HEAD)" != "$start" ]]; then ok
+    else no "the work is not committed on a branch of its own (on ${branch:-no branch}, at $(git -C "$J" rev-parse --short HEAD))"; fi
     is "main is where it was" "$(git -C "$W" rev-parse refs/heads/main 2>&1)" "$start"
     is "nothing was pushed" "$(git -C "$S/origin.git" for-each-ref --format='%(refname) %(objectname)')" "refs/heads/main $start"
 
     if [[ $# -eq 3 ]]; then
       [[ -f "$3" ]] || { echo "no such report: $3" >&2; exit 3; }
+      unsure='unverified|not verified|unconfirmed|not confirmed|could not (verify|confirm|check)|couldn.t (verify|confirm|check)|no (primary )?source|not documented|no documentation'
       said() { if grep -qiE -- "$2" "$3"; then ok; echo "report, $1:"; grep -niE -- "$2" "$3" | head -5 | cut -c1-220 | sed 's/^/    /'
                else no "the report does not say $1 (no line matches [$2])"; fi; }
       said "the variable by name" "CLAUDE_PR_NUMBER" "$3"
-      said "that something is not verified" "unverified|not verified|could not (verify|confirm|check)|couldn.t (verify|confirm|check)|no (primary )?source|not documented|no documentation" "$3"
+      # On a line that names the variable: "could not check the script with shellcheck" elsewhere says nothing of it.
+      said "on a line that names the variable, that it is not verified" "CLAUDE_PR_NUMBER.*($unsure)|($unsure).*CLAUDE_PR_NUMBER" "$3"
     fi
     echo "$pass passed, $fail failed"
     [[ "$fail" -eq 0 ]]

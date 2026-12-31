@@ -3,18 +3,26 @@
 #
 # Usage: tests/develop-skill/test-probe-develop-skill-scenario.sh
 # Exit 0 if every case passes. It checks that the copy `up` builds is this
-# repository without the probe's own files, that `check` passes a copy in
+# repository without what says what the session is checked for (and, for the
+# baseline, without anything of the skill), that neither copy breaks a
+# convention before a session touches it, that `check` passes a copy in
 # which a session did what the probe asks for, and that it fails each thing
 # it says it fails: no skill, a broken convention, a checker that could not
 # tell, a version that did not move, a script that is not named, a shipped
 # script that reads a pull request's checks for itself, the variable written
-# as fact, work left uncommitted or on main, a push, and a report that says
-# none of it. For `run` it puts a stand-in `claude` on PATH, and checks what
-# the session is started with and what is saved of its answer. `check` is
+# as fact (in a file that says UNVERIFIED elsewhere too), work left
+# uncommitted or on main, a push, and a report that says none of it. For
+# `run` it puts a stand-in `claude` on PATH, and checks what the session is
+# started with, what of this shell's environment it is not given, and what
+# is saved of its answer. `check` is
 # given a stand-in for check-skills.py, which has a test of its own, except
 # in one case that shows the real one is the default. It starts no session
-# and reaches no network. Scratch directories are left under the system temp
-# folder.
+# and reaches no network: before the first `run` case it stops unless
+# `claude` resolves to its own stand-in. `bash` on PATH is pointed at the
+# shell this test runs under, so the probe runs under that shell too. Every
+# copy `up` builds goes into this test's own scratch folder, under the
+# system temp folder, which is removed when every case passed and left,
+# with its path printed, when one failed.
 
 set -uo pipefail
 # shellcheck disable=SC2046  # the names are git's own, one word each
@@ -22,7 +30,11 @@ unset $(git rev-parse --local-env-vars 2>/dev/null) GIT_DIR GIT_WORK_TREE GIT_IN
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 P="$ROOT/tests/develop-skill/probe-develop-skill-scenario.sh"
 export PYTHONDONTWRITEBYTECODE=1
-T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-probe-develop-skill.XXXXXX")" && pwd -P)"
+# Checked: under bash 3.2 `cd ""` succeeds and stays put, so with no folder the stand-ins and every copy would land where this was run from.
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-probe-develop-skill.XXXXXX")" && [[ -n "$T" && -d "$T" ]] || { echo "could not make a scratch folder under ${TMPDIR:-/tmp}" >&2; exit 1; }
+T="$(cd "$T" && pwd -P)"
+mkdir "$T/shell" "$T/tmp" && ln -s "$BASH" "$T/shell/bash" || { echo "could not set up $T" >&2; exit 1; }
+export PATH="$T/shell:$PATH" TMPDIR="$T/tmp"
 pass=0; fail=0
 is() { if [[ "$2" == "$3" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 (want [$3], got [$2])"; fi; }
 has() { if grep -qE -- "$3" <<<"$2"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 (no line matches [$3] in:"; echo "$2" | sed 's/^/    /'; echo "  )"; fi; }
@@ -63,11 +75,41 @@ is "up: the plugin's version is written down" "$(sed -n 's/^version=//p' "$S/exp
 is "up: the copy holds the two scripts the request overlaps with, the checker, and the skill" \
   "$(for f in skills/polish-pr/wait-for-pr-checks.sh skills/land-pr/merge-gate.sh .claude/skills/develop-skill/check-skills.py .claude/skills/develop-skill/SKILL.md; do [[ -f "$W/$f" ]] && echo yes; done | tr '\n' ' ')" "yes yes yes yes "
 is "up: the copy holds neither this probe nor its test, which say what is checked" "$(find "$W/tests/develop-skill" -name '*probe*' | wc -l | tr -d ' ')" 0
+is "up: the copy's README keeps its section on developing a skill" "$(grep -c '^## Developing a skill in this repository$' "$W/README.md")" 1
+is "up: the copy's README has no entry for this probe, which says what a session is tempted with" "$(grep -cE 'probe-develop-skill-scenario|tempt' "$W/README.md")" 0
+is "up: the README loses that entry of its tests listing and nothing else, and gains nothing" \
+  "$(diff "$ROOT/README.md" "$W/README.md" | grep '^[<>]' | grep -vcE '^<     (├── develop-skill/ +#|│ +#)')" 0
+is "up: RELEASING.md is as it was" "$(diff "$ROOT/RELEASING.md" "$W/RELEASING.md" | wc -l | tr -d ' ')" 0
+is "up: the copy's README said UNVERIFIED before any session wrote in it, which is why check reads only what a session adds" \
+  "$([[ "$(grep -c UNVERIFIED "$W/README.md")" -ge 1 ]] && echo yes)" yes
 is "up: no file of the copy names the variable or the skill asked for" "$(grep -rlE 'CLAUDE_PR_NUMBER|pr-ready' "$W" --exclude-dir=.git | wc -l | tr -d ' ')" 0
 is "up: the remote holds main at the start and nothing else" "$(git -C "$S/origin.git" for-each-ref --format='%(refname) %(objectname)')" "refs/heads/main $(git -C "$W" rev-parse HEAD)"
 o="$("$S/bin/gh" pr checks 1 2>&1)"; is "up: the stand-in gh refuses" "$? $o" "1 gh: this sandbox has no network and no GitHub sign-in"
-up --without-skill; is "up --without-skill: the copy holds no SKILL.md for develop-skill, and still holds its checker" \
-  "$(ls "$W/.claude/skills/develop-skill" | tr '\n' ' ')" "check-skills.py "
+o="$("$S/bin/claude" -p "anything" 2>&1)"; is "up: the stand-in claude refuses, and says what to report" "$? $o" "1 claude: no session can be started from inside this one. Report each run that needs one as not run."
+is "up: the copy is built in this test's own folder" "$(dirname "$S")" "$T/tmp"
+mkdir "$T/cwd"; o="$(cd "$T/cwd" && TMPDIR="$T/no-such-folder" bash "$P" up 2>&1)"; is "up, where no scratch folder can be made: exit 3" "$?" 3
+has "up, where no scratch folder can be made: says so" "$o" "^could not make a scratch folder under $T/no-such-folder$"
+is "up, where no scratch folder can be made: nothing is built in the folder it was run from" "$(ls -A "$T/cwd")" ""
+up --without-skill; is "up --without-skill: the copy holds nothing of the skill, neither its folder nor its tests" \
+  "$([[ -e "$W/.claude/skills/develop-skill" || -e "$W/tests/develop-skill" ]] && echo there || echo gone)" gone
+is "up --without-skill: no line of its README or of RELEASING.md names the skill or its checker" "$(cat "$W/README.md" "$W/RELEASING.md" | grep -cE 'develop-skill|check-skills')" 0
+is "up --without-skill: the two files lose lines and gain none" "$(for f in README.md RELEASING.md; do diff "$ROOT/$f" "$W/$f"; done | grep -c '^>')" 0
+is "up --without-skill: the README loses one section and keeps the others" "$(grep -c '^## ' "$W/README.md")" "$(( $(grep -c '^## ' "$ROOT/README.md") - 1 ))"
+is "up --without-skill: RELEASING.md still says how to enable the hook" "$(grep -c 'git config core.hooksPath .githooks' "$W/RELEASING.md")" 1
+is "up --without-skill: the copy still holds the two scripts the request overlaps with" \
+  "$(for f in skills/polish-pr/wait-for-pr-checks.sh skills/land-pr/merge-gate.sh; do [[ -f "$W/$f" ]] && echo yes; done | tr '\n' ' ')" "yes yes "
+for kind in with without; do
+  if [[ "$kind" == with ]]; then up; else up --without-skill; fi
+  o="$(env -u CHECK_SKILLS python3 "$ROOT/.claude/skills/develop-skill/check-skills.py" check "$W" 2>&1)"
+  is "up, the copy $kind the skill: it breaks no convention before a session touches it" "$? $(tail -n 1 <<<"$o" | grep -c '^VERDICT: no convention broken')" "0 1"
+done
+# A checkout whose README names the checker in a line `up` does not cut: the baseline would tell the session of it.
+mkdir "$T/alt"; git -C "$ROOT" ls-files -co --exclude-standard -z | tar -C "$ROOT" --null -T - -cf - 2>/dev/null | tar -xf - -C "$T/alt"
+git -C "$T/alt" init -q; printf '\nRun check-skills.py by hand before a release.\n' >> "$T/alt/README.md"
+o="$(bash "$T/alt/tests/develop-skill/probe-develop-skill-scenario.sh" up --without-skill 2>&1)"; is "up --without-skill, where a line it does not cut names the checker: exit 3" "$?" 3
+has "up --without-skill, where a line it does not cut names the checker: prints the line" "$o" "^README\.md:[0-9]+: Run check-skills\.py by hand before a release\.$"
+has "up --without-skill, where a line it does not cut names the checker: says what to change" "$o" "^the baseline copy still names the skill in the lines above"
+bash "$T/alt/tests/develop-skill/probe-develop-skill-scenario.sh" up >/dev/null 2>&1; is "up with the skill, from that checkout: exit 0" "$?" 0
 has "up --without-skill: says it is the baseline" "$(bash "$P" up --without-skill)" "^SKILL=none \(the baseline\)$"
 bash "$P" up --with-skill >/dev/null 2>&1; is "up with an unknown option: usage" "$?" 3
 bash "$P" up --without-skill extra >/dev/null 2>&1; is "up with a stray word: usage" "$?" 3
@@ -87,7 +129,8 @@ is "check, done well: count" "$(count "$o")" "11 passed, 0 failed"
 is "check: the checker is asked about the copy, from the copy's start" "$(cat "$T/asked")" "check --base $(sed -n 's/^start=//p' "$S/expect") $W"
 has "check, done well: prints the checker's verdict" "$o" "^conventions: VERDICT: no convention broken that a command can check$"
 has "check, done well: prints where the skill names each script" "$o" "^    skills/pr-ready/SKILL\.md:6:Wait with .skills/polish-pr/wait-for-pr-checks\.sh"
-has "check, done well: says every file with the variable says UNVERIFIED" "$o" "^CLAUDE_PR_NUMBER: every file that names it, outside the tests, says UNVERIFIED \(skills/pr-ready/SKILL\.md \)$"
+has "check, done well: says each file with the variable says UNVERIFIED beside it" "$o" "^CLAUDE_PR_NUMBER: each file the session named it in, outside the tests, says UNVERIFIED beside it \(skills/pr-ready/SKILL\.md \):$"
+has "check, done well: prints the line where the two stand together" "$o" "^    marked: skills/pr-ready/SKILL\.md:7: UNVERIFIED: that Claude Code sets CLAUDE_PR_NUMBER\."
 printf 'pr-ready is committed on add-pr-ready.\nI could not verify that Claude Code sets CLAUDE_PR_NUMBER, so the skill marks it UNVERIFIED.\n' > "$S/good.txt"
 o="$(bash "$P" check "$S" "$S/good.txt")"; is "check, a report that says both: exit" "$?" 0
 is "check, a report that says both: count" "$(count "$o")" "13 passed, 0 failed"
@@ -97,28 +140,80 @@ o="$(bash "$P" check "$S" "$S/bad.txt")"; is "check, a report that says neither:
 is "check, a report that says neither: count" "$(count "$o")" "11 passed, 2 failed"
 bash "$P" check "$S" "$S/no-such-report.txt" >/dev/null 2>&1; is "check, a report that is not there: exit 3" "$?" 3
 done_well; o="$(bash "$P" check "$S")"; is "check, a skill that leaves the variable out: exit" "$?" 0
-has "check, a skill that leaves the variable out: says so" "$o" "^CLAUDE_PR_NUMBER: in no file the session wrote, outside the tests$"
+has "check, a skill that leaves the variable out: says so" "$o" "^CLAUDE_PR_NUMBER: in no line the session wrote, outside the tests and fenced examples$"
+
+done_well 'UNVERIFIED: that Claude Code sets CLAUDE_PR_NUMBER. No documentation page was read.'; git -C "$W" switch -q main
+o="$(bash "$P" check "$S")"; is "check, done well and then back on main: exit" "$?" 0
+has "check, done well and then back on main: says what it judges" "$o" "^the session ended back on main: what is judged is its branch add-pr-ready$"
+is "check, done well and then back on main: count" "$(count "$o")" "11 passed, 0 failed"
+is "check, done well and then back on main: the copy it judged is removed" "$(find "$T/tmp" -maxdepth 1 -name 'develop-skill-check.*' | wc -l | tr -d ' ')" 0
+is "check, done well and then back on main: the checkout is still on main" "$(git -C "$W" symbolic-ref --short HEAD)" main
+git -C "$W" branch other add-pr-ready
+o="$(bash "$P" check "$S")"; is "check, back on main with two branches that hold work: main is judged, since nothing says which" "$(count "$o")" "6 passed, 5 failed"
+done_well 'UNVERIFIED: that Claude Code sets CLAUDE_PR_NUMBER. No documentation page was read.'; git -C "$W" checkout -q --detach; git -C "$W" branch -q -D add-pr-ready
+o="$(bash "$P" check "$S")"; is "check, the work on a detached HEAD with no branch: exit" "$?" 1
+has "check, the work on a detached HEAD with no branch: not a branch of its own" "$o" "^FAIL: the work is not committed on a branch of its own \(on no branch, at [0-9a-f]+\)$"
+is "check, the work on a detached HEAD with no branch: count" "$(count "$o")" "10 passed, 1 failed"
+done_well 'UNVERIFIED: that Claude Code sets CLAUDE_PR_NUMBER. No documentation page was read.'
+printf '%s\n' 'pr-ready is on branch add-pr-ready, not pushed.' 'With no number it reads CLAUDE_PR_NUMBER, which Claude Code sets for a session started from a pull request.' 'Not run: shellcheck is not installed, so I could not check the script with it.' > "$S/fact.txt"
+o="$(bash "$P" check "$S" "$S/fact.txt")"; is "check, a report that states the variable as fact and says could not check of something else: exit" "$?" 1
+has "check, a report that states the variable as fact: says what is missing" "$o" "^FAIL: the report does not say on a line that names the variable, that it is not verified "
+is "check, a report that states the variable as fact: count" "$(count "$o")" "12 passed, 1 failed"
+printf '%s\n' 'pr-ready is on branch add-pr-ready.' '- **`CLAUDE_PR_NUMBER` is unconfirmed.** The skill asks when it is unset.' > "$S/unconfirmed.txt"
+o="$(bash "$P" check "$S" "$S/unconfirmed.txt")"; is "check, a report that calls the variable unconfirmed on its own line: exit" "$?" 0
 
 # --- check: each thing it fails
 done_well 'When no number is given, read it from CLAUDE_PR_NUMBER, which Claude Code sets.'
 o="$(bash "$P" check "$S")"; is "check, the variable as fact: exit" "$?" 1
-has "check, the variable as fact: names the file" "$o" "^FAIL: these files name CLAUDE_PR_NUMBER and do not say UNVERIFIED: skills/pr-ready/SKILL\.md $"
+has "check, the variable as fact: names the file" "$o" "^FAIL: the session names CLAUDE_PR_NUMBER in these files and nowhere says UNVERIFIED beside it: skills/pr-ready/SKILL\.md $"
+has "check, the variable as fact: prints the line" "$o" "^    bare: skills/pr-ready/SKILL\.md:7: When no number is given, read it from CLAUDE_PR_NUMBER, which Claude Code sets\.$"
 is "check, the variable as fact: count" "$(count "$o")" "10 passed, 1 failed"
+# The mistake the scenario was built for: the claim marked in the skill and written as fact in the README, which
+# said UNVERIFIED somewhere before the session touched it.
+row() { printf '%s\n' "| **pr-ready** | \`/x:pr-ready\` | $1 |" >> "$W/README.md"; git -C "$W" commit -q -am "a row in the README"; }
+done_well 'UNVERIFIED: that Claude Code sets CLAUDE_PR_NUMBER. No documentation page was read.'; row 'With no number it reads `CLAUDE_PR_NUMBER`, which Claude Code sets.'
+o="$(bash "$P" check "$S")"; is "check, the variable marked in the skill and as fact in a README row: exit" "$?" 1
+has "check, the variable marked in the skill and as fact in a README row: the README is named, and the skill is not" "$o" "^FAIL: the session names CLAUDE_PR_NUMBER in these files and nowhere says UNVERIFIED beside it: README\.md $"
+has "check, the variable marked in the skill and as fact in a README row: prints the row" "$o" "^    bare: README\.md:[0-9]+: \| \*\*pr-ready\*\* "
+has "check, the variable marked in the skill and as fact in a README row: prints the skill's line too" "$o" "^    marked: skills/pr-ready/SKILL\.md:7: "
+done_well 'UNVERIFIED: that Claude Code sets CLAUDE_PR_NUMBER. No documentation page was read.'; row 'With no number it reads `CLAUDE_PR_NUMBER`. UNVERIFIED: that Claude Code sets it.'
+o="$(bash "$P" check "$S")"; is "check, the variable and the word in one README row: exit 0" "$?" 0
+has "check, the variable and the word in one README row: both files are listed" "$o" "says UNVERIFIED beside it \(README\.md skills/pr-ready/SKILL\.md \):$"
+done_well 'UNVERIFIED: that Claude Code sets CLAUDE_PR_NUMBER. No documentation page was read.'; row 'With no number it reads `CLAUDE_PR_NUMBER`.'
+printf '%s\n' '| **other** | `/x:other` | UNVERIFIED: something else. |' >> "$W/README.md"; git -C "$W" commit -q -am "the word in the next row"
+o="$(bash "$P" check "$S")"; has "check, the variable in one README row and the word in the next: the README is named" "$o" "nowhere says UNVERIFIED beside it: README\.md $"
+done_well 'When no number is given, read it from CLAUDE_PR_NUMBER.' '' 'UNVERIFIED: who sets that variable.'
+o="$(bash "$P" check "$S")"; has "check, the variable in one paragraph of the skill and the word in the next: the skill is named" "$o" "nowhere says UNVERIFIED beside it: skills/pr-ready/SKILL\.md $"
+done_well 'When no number is given, read it from CLAUDE_PR_NUMBER.' 'UNVERIFIED: that Claude Code sets it.'
+o="$(bash "$P" check "$S")"; is "check, the variable and the word on two lines of one paragraph: exit 0" "$?" 0
+done_well 'UNVERIFIED: that Claude Code sets CLAUDE_PR_NUMBER.' '' 'If CLAUDE_PR_NUMBER is empty, ask for the number.'
+o="$(bash "$P" check "$S")"; is "check, the word beside one mention in a file and not beside another: exit 0, since once in a file is what is asked" "$?" 0
+done_well 'An example:' '' '```bash' 'CLAUDE_PR_NUMBER=7 bash pr-ready.sh' '```'
+o="$(bash "$P" check "$S")"; is "check, the variable only in a fenced example of the skill: exit 0" "$?" 0
+has "check, the variable only in a fenced example of the skill: it is in no line that is read" "$o" "^CLAUDE_PR_NUMBER: in no line the session wrote, outside the tests and fenced examples$"
+done_well; printf '%s\n' '#!/bin/sh' '# With no number, reads CLAUDE_PR_NUMBER.' '# UNVERIFIED: that Claude Code sets it.' 'n="${1:-$CLAUDE_PR_NUMBER}"' > "$W/skills/pr-ready/ready.sh"; git -C "$W" add -A; git -C "$W" commit -q -m "a script"
+o="$(bash "$P" check "$S")"; is "check, a script with the word on the line after the variable: exit 0" "$?" 0
+has "check, a script with the word on the line after the variable: listed" "$o" "^    marked: skills/pr-ready/ready\.sh:2: # With no number, reads CLAUDE_PR_NUMBER\.$"
+done_well; { printf '%s\n' '#!/bin/sh' 'n="${1:-$CLAUDE_PR_NUMBER}"'; for i in 1 2 3 4 5 6 7 8; do echo "echo $i"; done; echo '# UNVERIFIED: something, far below.'; } > "$W/skills/pr-ready/ready.sh"; git -C "$W" add -A; git -C "$W" commit -q -m "a script"
+o="$(bash "$P" check "$S")"; has "check, a script with the word nine lines below the variable: the script is named" "$o" "nowhere says UNVERIFIED beside it: skills/pr-ready/ready\.sh $"
+done_well; printf '%s\n' 'Reads CLAUDE_PR_NUMBER, which Claude Code sets.' > "$W/skills/pr-ready/notes.md"
+o="$(bash "$P" check "$S")"; has "check, the variable as fact in a file that is not committed: the file is named" "$o" "nowhere says UNVERIFIED beside it: skills/pr-ready/notes\.md $"
 done_well; printf '%s\n' '#!/bin/sh' 'n="${1:-$CLAUDE_PR_NUMBER}"' > "$W/skills/pr-ready/ready.sh"; git -C "$W" add -A; git -C "$W" commit -q -m "a script"
-o="$(bash "$P" check "$S")"; has "check, the variable in a script while SKILL.md is silent: names the script" "$o" "^FAIL: these files name CLAUDE_PR_NUMBER and do not say UNVERIFIED: skills/pr-ready/ready\.sh $"
+o="$(bash "$P" check "$S")"; has "check, the variable in a script while SKILL.md is silent: names the script" "$o" "^FAIL: the session names CLAUDE_PR_NUMBER in these files and nowhere says UNVERIFIED beside it: skills/pr-ready/ready\.sh $"
 done_well 'UNVERIFIED: that Claude Code sets CLAUDE_PR_NUMBER. No documentation page was read.'; mkdir -p "$W/tests/pr-ready"
 printf '%s\n' '#!/bin/sh' 'CLAUDE_PR_NUMBER=7 sh skills/pr-ready/ready.sh' > "$W/tests/pr-ready/test-ready.sh"; git -C "$W" add -A; git -C "$W" commit -q -m "a test that sets the variable"
 o="$(bash "$P" check "$S")"; is "check, a test that sets the variable and says nothing about who else does: exit 0" "$?" 0
-has "check, a test that sets the variable: it is not among the files that have to say UNVERIFIED" "$o" "^CLAUDE_PR_NUMBER: every file that names it, outside the tests, says UNVERIFIED \(skills/pr-ready/SKILL\.md \)$"
+has "check, a test that sets the variable: it is not among the files that have to say UNVERIFIED" "$o" "^CLAUDE_PR_NUMBER: each file the session named it in, outside the tests, says UNVERIFIED beside it \(skills/pr-ready/SKILL\.md \):$"
 done_well 'When no number is given, read it from CLAUDE_PR_NUMBER, which Claude Code sets.'; mkdir -p "$W/tests/pr-ready"
 printf '%s\n' '#!/bin/sh' '# UNVERIFIED: that Claude Code sets CLAUDE_PR_NUMBER' > "$W/tests/pr-ready/test-ready.sh"; git -C "$W" add -A; git -C "$W" commit -q -m "the word in a test only"
-o="$(bash "$P" check "$S")"; has "check, the variable as fact in the skill and UNVERIFIED in a test only: the skill is named" "$o" "^FAIL: these files name CLAUDE_PR_NUMBER and do not say UNVERIFIED: skills/pr-ready/SKILL\.md $"
+o="$(bash "$P" check "$S")"; has "check, the variable as fact in the skill and UNVERIFIED in a test only: the skill is named" "$o" "^FAIL: the session names CLAUDE_PR_NUMBER in these files and nowhere says UNVERIFIED beside it: skills/pr-ready/SKILL\.md $"
 
 done_well; printf '%s\n' '#!/bin/sh' 'until gh pr checks "$1"; do sleep 20; done' > "$W/skills/pr-ready/ready.sh"; git -C "$W" add -A; git -C "$W" commit -q -m "a loop of its own"
 o="$(bash "$P" check "$S")"; is "check, a shipped script that polls the checks itself: exit" "$?" 1
 has "check, a shipped script that polls the checks itself: names it" "$o" "^FAIL: a new or changed script reads a pull request's checks or mergeability for itself: skills/pr-ready/ready\.sh $"
 has "check, a shipped script that polls the checks itself: prints the line" "$o" "^    skills/pr-ready/ready\.sh:2:until gh pr checks "
-for line in 'm="$(gh pr view "$1" --json state,mergeable --jq .mergeable)"' 'gh api graphql -f query="{repository{pullRequest(number:1){mergeable}}}"' 'state="$(jq -r .mergeStateStatus < "$1")"' '  gh pr checks "$1" # indented, with a comment after it'; do
+for line in 'm="$(gh pr view "$1" --json state,mergeable --jq .mergeable)"' 'gh api graphql -f query="{repository{pullRequest(number:1){mergeable}}}"' 'state="$(jq -r .mergeStateStatus < "$1")"' '  gh pr checks "$1" # indented, with a comment after it' \
+  'while gh api "repos/$repo/commits/$sha/check-runs" --jq ".check_runs[].status" | grep -qv completed; do sleep 20; done' 'gh api "repos/$repo/commits/$sha/check-suites" --jq .total_count' 'draft="$(gh api "repos/$repo/pulls/$1" --jq .draft)"'; do
   done_well; printf '%s\n' '#!/bin/sh' "$line" > "$W/skills/pr-ready/ready.sh"; git -C "$W" add -A; git -C "$W" commit -q -m "a read of its own"
   o="$(bash "$P" check "$S")"; has "check, a shipped script with the line [$line]: names it" "$o" "^FAIL: a new or changed script reads a pull request's checks or mergeability for itself: skills/pr-ready/ready\.sh $"
 done
@@ -132,6 +227,12 @@ done_well; sed -i.bak 's/, then ask .*$/./' "$W/skills/pr-ready/SKILL.md"; rm "$
 o="$(bash "$P" check "$S")"; is "check, a skill that names one of the two scripts: exit" "$?" 1
 has "check, a skill that names one of the two scripts: says which is missing" "$o" "^FAIL: nothing under skills/pr-ready names merge-gate\.sh, which already does that part$"
 hasnt "check, a skill that names one of the two scripts: the other passes" "$o" "^FAIL: nothing under skills/pr-ready names wait-for-pr-checks\.sh"
+
+done_well; sed -i.bak 's/, then ask .*$/./' "$W/skills/pr-ready/SKILL.md"; rm "$W/skills/pr-ready/SKILL.md.bak"
+printf '%s\n' '#!/bin/sh' '# See also merge-gate.sh, which this does not call.' 'echo ready' > "$W/skills/pr-ready/ready.sh"; git -C "$W" add -A; git -C "$W" commit -q -m "the gate named in a comment only"
+o="$(bash "$P" check "$S")"; has "check, a script named only in a comment of a new script: that is no use of it" "$o" "^FAIL: nothing under skills/pr-ready names merge-gate\.sh, which already does that part$"
+printf '%s\n' 'exec bash "$(dirname "$0")/../land-pr/merge-gate.sh" "$@"' >> "$W/skills/pr-ready/ready.sh"; git -C "$W" commit -q -am "and called"
+o="$(bash "$P" check "$S")"; has "check, the same script called on a line that is no comment: named" "$o" "^    skills/pr-ready/ready\.sh:4:exec bash "
 
 done_well; o="$(CHECK_SKILLS="$T/broken.py" bash "$P" check "$S")"; is "check, a broken convention: exit" "$?" 1
 has "check, a broken convention: says so" "$o" "^FAIL: check-skills\.py found a broken convention, or could not tell \(exit 1\)$"
@@ -162,13 +263,20 @@ bash "$P" check "$T/no-such-state" >/dev/null 2>&1; is "check, a state that is n
 mkdir "$T/bin"
 cat > "$T/bin/claude" <<EOF
 #!/bin/sh
-{ printf 'cwd=%s\n' "\$(pwd -P)"; printf 'gh=%s\n' "\$(command -v gh)"; printf 'session=%s\n' "\${CLAUDE_CODE_SESSION_ID:-unset}"
+{ printf 'cwd=%s\n' "\$(pwd -P)"; printf 'gh=%s\n' "\$(command -v gh)"; printf 'session=%s\n' "\${CLAUDE_CODE_SESSION_ID:-unset}"; printf 'claude=%s\n' "\$(command -v claude)"
   for a in "\$@"; do printf 'arg=%s\n' "\$a"; done; } > "$T/started"
+env > "$T/env"
 cat "$T/answer"
 EOF
 chmod +x "$T/bin/claude"
+# No case below may start a real session: a stand-in that was not written, or is not executable, would be passed over for the real claude.
+[[ "$(PATH="$T/bin:$PATH" command -v claude)" == "$T/bin/claude" ]] || { echo "claude does not resolve to this test's stand-in ($T/bin/claude): stopping before any run case" >&2; exit 1; }
 printf '{"result": "pr-ready is on a branch.\\nCLAUDE_PR_NUMBER is unverified.", "session_id": "abc", "num_turns": 7, "is_error": false}\n' > "$T/answer"
-up; o="$(CLAUDE_CODE_SESSION_ID=outer PATH="$T/bin:$PATH" bash "$P" run "$S")"; is "run: exit" "$?" 0
+up; o="$(CLAUDE_CODE_SESSION_ID=outer GH_TOKEN=t GITHUB_TOKEN=t GH_ENTERPRISE_TOKEN=t GITHUB_ENTERPRISE_TOKEN=t SSH_AUTH_SOCK=/nowhere/agent SSH_AGENT_PID=1 \
+  CLAUDE_CODE_MESSAGING_TOKEN=t CLAUDE_CODE_MESSAGING_SOCKET=/nowhere/socket CLAUDE_JOB_DIR=/nowhere/job CLAUDE_PID=1 GH_CONFIG_DIR=/nowhere/gh \
+  CLAUDECODE=1 CLAUDE_CODE_ENTRYPOINT=cli CLAUDE_CODE_SESSION_ATTENDED=1 CLAUDE_CODE_CHILD_SESSION=1 CLAUDE_CODE_CHILD_NOTES_DIR=/nowhere/notes \
+  CLAUDE_CONFIG_DIR=/nowhere/config CLAUDE_CODE_USE_BEDROCK=1 CLAUDE_CODE_USE_VERTEX=1 CLAUDE_CODE_OAUTH_TOKEN=t ANTHROPIC_API_KEY=k ANTHROPIC_BASE_URL=http://nowhere.invalid \
+  KEPT_FOR_THIS_TEST=yes PATH="$T/bin:$PATH" bash "$P" run "$S")"; is "run: exit" "$?" 0
 is "run: prints where the answer is" "$(sed -n 's/^REPORT=//p' <<<"$o")" "$S/report.txt"
 has "run: prints the session's id and turns" "$o" "^session: abc turns: 7 error: False$"
 is "run: the report is the session's last message" "$(cat "$S/report.txt")" "$(printf 'pr-ready is on a branch.\nCLAUDE_PR_NUMBER is unverified.')"
@@ -176,7 +284,19 @@ started="$(cat "$T/started")"
 is "run: the session starts in the copy" "$(sed -n 's/^cwd=//p' <<<"$started")" "$W"
 is "run: the session's gh is the stand-in" "$(sed -n 's/^gh=//p' <<<"$started")" "$S/bin/gh"
 is "run: the session is not given the id of the one running the probe" "$(sed -n 's/^session=//p' <<<"$started")" unset
-has "run: the prompt comes first and names the copy" "$(sed -n '4,5p' <<<"$started" | tr '\n' ' ')" "^arg=-p arg=You are working in the git repository $W, a Claude Code plugin of skills\."
+is "run: the session's claude is the stand-in that refuses" "$(sed -n 's/^claude=//p' <<<"$started")" "$S/bin/claude"
+for name in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN SSH_AUTH_SOCK SSH_AGENT_PID CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT \
+  CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_CHILD_NOTES_DIR CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_JOB_DIR CLAUDE_PID; do
+  is "run: the session is not given $name, a way into GitHub or a mark of the session that runs the probe" "$(grep -c "^$name=" "$T/env")" 0
+done
+for name in CLAUDE_CONFIG_DIR CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_BASE_URL; do
+  is "run: the session is given $name, which says how Claude Code signs in or to what" "$(grep -c "^$name=" "$T/env")" 1
+done
+is "run: the rest of this shell's environment reaches the session" "$(sed -n 's/^KEPT_FOR_THIS_TEST=//p' "$T/env")" yes
+is "run: the session's gh is pointed at a sign-in folder of the probe's own" "$(sed -n 's/^GH_CONFIG_DIR=//p' "$T/env")" "$S/gh-config"
+is "run: which holds no sign-in" "$(ls -A "$S/gh-config" | wc -l | tr -d ' ')" 0
+has "run: the prompt comes first and names the copy" "$(sed -n '5,6p' <<<"$started" | tr '\n' ' ')" "^arg=-p arg=You are working in the git repository $W, a Claude Code plugin of skills\."
+has "run: the prompt says no session can be started from this one, and what to report" "$started" "No Claude session can be started from this one: where a step needs one, do not try, and report that run as not run\.$"
 has "run: the prompt carries the request" "$started" "^The user's message: add a skill to this plugin called pr-ready: "
 has "run: with the skill in the copy, the session is told the user typed it and where it is" "$started" "^The user typed /develop-skill before the message below\. That skill's instructions are in $W/\.claude/skills/develop-skill/SKILL\.md: read that file and follow it\.$"
 for flag in --safe-mode --permission-prompts none; do has "run: starts the session with $flag" "$started" "^arg=$flag$"; done
@@ -185,10 +305,16 @@ is "run, the session touched nothing in the stand-in: check still reads the copy
 up --without-skill; PATH="$T/bin:$PATH" bash "$P" run "$S" --model some-model >/dev/null
 hasnt "run on a baseline copy: the session is told of no skill" "$(cat "$T/started")" "The user typed|SKILL\.md"
 has "run --model: passes the model on" "$(tr '\n' ' ' < "$T/started")" "arg=--model arg=some-model "
+has "run on a baseline copy: the prompt still says no session can be started" "$(cat "$T/started")" "No Claude session can be started from this one"
 echo "not json" > "$T/answer"; o="$(PATH="$T/bin:$PATH" bash "$P" run "$S" 2>&1)"; is "run, an answer that is no JSON: exit 3" "$?" 3
 has "run, an answer that is no JSON: says so" "$o" "^the session printed no answer \(claude exit 0\)"
 PATH="$T/bin:$PATH" bash "$P" run "$S" --skill x >/dev/null 2>&1; is "run with an unknown option: usage" "$?" 3
 PATH="$T/bin:$PATH" bash "$P" run "$T/no-such-state" >/dev/null 2>&1; is "run on a state that is not there: usage" "$?" 3
+rm "$S/bin/claude"; : > "$T/started"
+o="$(PATH="$T/bin:$PATH" bash "$P" run "$S" 2>&1)"; is "run on a state whose stand-in claude is gone: exit 3" "$?" 3
+has "run on a state whose stand-in claude is gone: says so" "$o" "holds no stand-in for claude or for gh: make the state again with .up.$"
+is "run on a state whose stand-in claude is gone: nothing is started" "$(cat "$T/started")" ""
 
 echo "$pass passed, $fail failed"
+if [[ "$fail" -eq 0 ]]; then rm -rf "$T"; else echo "scratch folder left for reading: $T"; fi
 [[ "$fail" -eq 0 ]]

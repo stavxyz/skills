@@ -11,31 +11,42 @@ Usage:
       something to read that a command cannot judge.
       What it checks, per skill: the frontmatter opens the file, parses,
       names only fields Claude Code knows, and has a `name` equal to the
-      folder and a `description` that fits the listing; no positional token
-      in a body; each bundled script is executable, parses, says in its
+      folder and a `description` that is text and fits the listing (as is
+      `when_to_use`, where there is one), no field is given twice, and no
+      sentence field holds ` #` outside quotes, where YAML would end the
+      value; no positional token in a SKILL.md, nor in any other `.md`
+      file of a skill; each bundled script is executable, parses, says in its
       header how to run it (a `Usage:` part that names it) and what its
       exit codes mean, is named in the skill's SKILL.md, and has a test
       under tests/<skill>/ that names it on a line that is no comment; the
       README and the two manifests name the skill in every place they name
-      the others. A bundled script is a file anywhere under the skill's
-      folder that ends in .sh or .py or opens with `#!`. One that opens
-      with `#!` for neither a shell nor Python is not parsed. Any other
+      the others, and an `ln -s` line of the README links the skill under
+      its own name, which is this repository's convention and no rule of
+      Claude Code's. A bundled script is a file anywhere under the skill's
+      folder that ends in .sh or .py or opens with `#!`. One whose `#!`
+      line names neither Python nor sh, bash, or dash is not parsed, zsh
+      and ksh among them. Any other
       file that is executable is a FAIL, and one with no ending is named
-      in a note, since nothing says whether it is a script. A folder
+      in a note, since nothing says whether it is a script. A file or a
+      folder in a skill whose name starts with a dot is not read, and is
+      named in a note. A folder
       beside the skills that holds no SKILL.md, a link that leads nowhere,
-      and a place that still names a plugin skill which is not there (a
-      row of the README's table, a section, an `ln -s` line, a command in
+      a link to a folder inside a skill, which is not followed, and a
+      place that still names a plugin skill which is not there (a row of
+      the README's skills table, a section, an `ln -s` line, a command in
       a manifest's description) are each a FAIL. Per repository: the two
       version fields are equal to each other, and no tracked file holds
       the home folder of whoever runs this. Whether the version moved
       when a skill changed is the pre-push hook's question, not this one's.
       With --base REF it also reads what the checkout changed since it
-      left REF: a script added since then must print a `VERDICT:` line,
-      lines added with an em or en dash are counted in a note, and the
+      left REF: a script added since then must print a `VERDICT:` line
+      (a comment does not count, nor does a docstring in Python), lines
+      added with an em or en dash are counted in a note, and the
       note on the word UNVERIFIED is printed only for a SKILL.md that
       changed. A file git does not track yet, and is not told to ignore,
-      counts as added. REF has to name a commit here: without one the
-      answer is exit 3, and a REF that is behind counts more as new.
+      counts as added. REF has to name a commit here and may not start
+      with `-`: without one the answer is exit 3, and a REF that is behind
+      counts more as new.
       The frontmatter is read by a small reader of this script's own.
       Where PyYAML is installed it decides whether the block parses and
       what the values are. Without PyYAML a note says so: the script's
@@ -57,6 +68,7 @@ import ast
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 
@@ -81,7 +93,16 @@ LISTING_LIMIT = 1536
 # comment. In any other field (a switch, a name, a list of tools) what follows ` #` is a comment.
 SENTENCES = {"description", "when_to_use", "argument-hint"}
 NOTHING = {"", "~", "null", "Null", "NULL"}   # what YAML reads as no value
-BLOCK = re.compile(r"[|>](?:[+-]?[1-9]?|[1-9][+-])$")   # what opens a block of text: `>`, `|-`, `>2`
+# The two fields the skill listing shows. Each has to be text. UNVERIFIED: what Claude Code does with one
+# that YAML reads as a map, a list, a number, or true or false. This check refuses it whatever the answer is.
+TEXT = ("description", "when_to_use")
+SHAPES = {dict: "a map", list: "a list", bool: "true or false", int: "a number", float: "a number"}
+# What YAML reads as true or false, and as a whole or decimal number, when it is the whole of a plain value. This
+# script's own reader knows these and not the rest of what YAML reads as no text (a date, 0x1F, 1e3, .inf).
+SWITCHES = {form for word in ("yes", "no", "true", "false", "on", "off") for form in (word, word.capitalize(), word.upper())}
+NUMBER = re.compile(r"[-+]?[0-9][0-9_]*(\.[0-9_]*)?$")
+ESCAPES = set('0abt\tnvfe "\\/N_LPxuU')   # what may follow a backslash between double quotes
+BLOCK = re.compile(r"[|>](?:[+-]?[1-9]?|[1-9][+-])(?:[ \t]+#.*)?$")   # what opens a block of text: `>`, `|-`, `>2`, `> # a comment`
 # How a plain value cannot open: YAML keeps these for itself, or reads them as the start of something else.
 RESERVED = re.compile(r"[`@%&*!|>,\]}]|[-?:](\s|$)")
 FALSE = {"false", "no", "off", "0"}   # the page: booleans "accept `yes`, `no`, `on`, `off`, `1`, and `0` in any letter case"
@@ -115,6 +136,28 @@ def listing(folder):
         return sorted(os.listdir(folder))
     except OSError as err:
         raise Failed(f"cannot read {folder}: {err.strerror}")
+
+
+def status(path):
+    """os.stat of path, or None where nothing is there, which is also the answer for a link that
+    leads nowhere. What the file system would not say (a folder on the way that may not be
+    searched, a loop of links) is no `not there`: it ends the check."""
+    try:
+        return os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as err:
+        raise Failed(f"cannot read {path}: {err.strerror}")
+
+
+def is_file(path):
+    found = status(path)
+    return found is not None and stat.S_ISREG(found.st_mode)
+
+
+def is_folder(path):
+    found = status(path)
+    return found is not None and stat.S_ISDIR(found.st_mode)
 
 
 def git(repo, *args):
@@ -191,7 +234,7 @@ def frontmatter(text):
         end = lines.index("---", 1)
     except ValueError:
         return {}, ["the frontmatter has no closing `---`"]
-    fields, syntax, rules, key = {}, [], [], None
+    fields, syntax, rules, shapes, key = {}, [], [], {}, None
     unread = "and a frontmatter that does not parse loads with no fields set"
     for number, line in enumerate(lines[1:end], 2):
         found = FIELD.match(line)
@@ -199,7 +242,10 @@ def frontmatter(text):
             key = found.group(1) or found.group(2) or found.group(3)
             if key in fields:
                 rules.append(f"line {number}: the field `{key}` is given twice")
-            fields[key] = [found.group(4) or ""]
+            value = found.group(4) or ""
+            fields[key] = [value.rstrip(" ")]   # YAML reads a value without the spaces that end its line
+            if "\t" in line[:len(line) - len(value)]:
+                syntax.append(f"line {number}: a tab stands before the value of `{key}`, and YAML reads no tab there, {unread}. Use a space")
             continue
         first = fields[key][0] if key else ""
         if key and not BLOCK.match(first) and line.strip().startswith("#"):
@@ -221,13 +267,20 @@ def frontmatter(text):
             rest = value[end_quote + 1:].strip() if end_quote > 0 else ""
             if end_quote < 0:
                 syntax.append(f"the value of `{key}` opens with a quote that is never closed, {unread}")
+            elif rest.startswith(":") and not inline:
+                shapes[key] = "a map"   # a map on the lines after the field, whose first key is in quotes: `"owner": someone`
             elif rest and not rest.startswith("#"):
                 syntax.append(f"the value of `{key}` goes on after the quote that closes it (`{value[:end_quote + 1][-20:]}`): YAML does"
                               f" not read that, {unread}. A quote inside the"
                               f" value is written \\\" between double quotes and '' between single ones")
             else:
+                unknown = sorted(set(re.findall(r"\\(.)", value[1:end_quote])) - ESCAPES) if value[0] == '"' else []
+                if unknown:
+                    syntax.append(f"the value of `{key}` holds `\\{unknown[0]}` between double quotes, which is no escape YAML knows,"
+                                  f" {unread}. Write a backslash twice there, or use single quotes")
                 value = value[1:end_quote].replace("''", "'") if value[0] == "'" else re.sub(r"\\(.)", r"\1", value[1:end_quote])
         elif value[:1] in ("[", "{"):
+            shapes[key] = "a list" if value[0] == "[" else "a map"
             closed = flow_end(value)
             rest = value[closed + 1:].strip() if closed >= 0 else ""
             if closed < 0:
@@ -248,19 +301,35 @@ def frontmatter(text):
             if inline and RESERVED.match(value):
                 syntax.append(f"the value of `{key}` opens with `{value.split()[0][:12]}`, which YAML does not read as the start of"
                               f" text, {unread}. Put the value in quotes")
+            if "\t" in value:
+                syntax.append(f"the value of `{key}` holds a tab outside quotes, which YAML does not read, {unread}. Use a space, or"
+                              f" put the value in quotes")
+            # A value that starts on a line after the field's own is a list where its lines open with `- `, and a map
+            # where one holds a colon and a space.
+            if not inline and (value == "-" or value.startswith("- ")):
+                shapes[key] = "a list"
+            elif not inline and re.search(r":(\s|$)", value):
+                shapes[key] = "a map"
+            elif value in SWITCHES:
+                shapes[key] = "true or false"
+            elif NUMBER.match(value):
+                shapes[key] = "a number"
             if value in NOTHING:
                 value = ""
         fields[key] = value
     if not fields and not syntax:
         syntax.append("the frontmatter is not a list of fields: it holds none")
+    shaped = "the value of `{}` is {} to YAML, and not text: write a sentence there, in quotes where YAML would read it as something else"
     if yaml is None:
-        return fields, syntax + rules
+        return fields, syntax + rules + [shaped.format(key, shapes[key]) for key in TEXT if key in shapes]
     try:
         parsed = yaml.safe_load("\n".join(lines[1:end]))
     except (yaml.YAMLError, ValueError) as err:   # ValueError: a value shaped like a date that is none, such as 2026-13-45
         return fields, (syntax or [f"the frontmatter does not parse as YAML ({' '.join(str(err).split())[:160]}), {unread}"]) + rules
     if syntax and not isinstance(parsed, dict):
         return fields, syntax + rules   # YAML that is one value or a list, and no list of fields
+    rules += [shaped.format(key, SHAPES.get(type(parsed[key]), f"a value of the kind `{type(parsed[key]).__name__}`"))
+              for key in TEXT if parsed.get(key) is not None and not isinstance(parsed[key], str)]
     return {str(key): "" if value is None else " ".join(str(value).split()) for key, value in parsed.items()}, rules
 
 
@@ -268,11 +337,29 @@ def kind(name, text):
     """"python" or "shell" for a script this can parse, "other" for one it cannot, "" for a
     file that is no script."""
     first = text.split("\n", 1)[0]
-    if name.endswith(".py") or (first.startswith("#!") and "python" in first):
+    named = first.startswith("#!")   # the first line says what runs the file
+    if name.endswith(".py") or (named and "python" in first):
         return "python"
-    if name.endswith(".sh") or (first.startswith("#!") and re.search(r"\b(ba|da|k|z)?sh\b", first)):
+    # `bash -n` is what parses a shell script here, and it does not read the syntax zsh and ksh add to sh.
+    if re.search(r"\b(ba|da)?sh\b", first) if named else name.endswith(".sh"):
         return "shell"
-    return "other" if first.startswith("#!") else ""
+    return "other" if named else ""
+
+
+def says_verdict(name, text):
+    """Whether a script holds `VERDICT:` where it can print it: on a line that is no comment and,
+    in a Python file that parses, in a string that is no docstring."""
+    if kind(name, text) == "python":
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            tree = None   # check_scripts says that it does not parse
+        if tree is not None:
+            holders = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+            docs = {id(node.body[0].value) for node in ast.walk(tree) if isinstance(node, holders) and ast.get_docstring(node, clean=False) is not None}
+            return any(isinstance(node, ast.Constant) and isinstance(node.value, str) and "VERDICT:" in node.value and id(node) not in docs
+                       for node in ast.walk(tree))
+    return any("VERDICT:" in one and not one.lstrip().startswith("#") for one in text.split("\n"))
 
 
 def header(path, text):
@@ -329,20 +416,25 @@ class Skill:
         self.where = os.path.relpath(folder, repo)
         self.text = read(os.path.join(folder, "SKILL.md"))
         self.fields, self.problems = frontmatter(self.text)
-        self.files, self.dangling = [], []   # paths from the skill's folder, whatever folder of it they are in
+        # Paths from the skill's folder, whatever folder of it they are in. linked: a link to a folder, which
+        # os.walk does not go into. hidden: what is named with a dot, which is not read.
+        self.files, self.dangling, self.linked, self.hidden = [], [], [], []
         def stop(err):
             raise Failed(f"cannot read {err.filename}: {err.strerror}")
         for top, folders, files in os.walk(folder, onerror=stop):
+            inside = {name: os.path.relpath(os.path.join(top, name), folder) for name in folders + files}
+            self.hidden += [inside[name] for name in sorted(folders + files) if name.startswith(".")]
+            self.linked += [inside[name] for name in sorted(folders) if not name.startswith(".") and os.path.islink(os.path.join(top, name))]
             folders[:] = sorted(name for name in folders if not name.startswith(".") and name != "__pycache__")
             for name in sorted(files):
                 path = os.path.join(top, name)
-                inside = os.path.relpath(path, folder)
-                if name.startswith(".") or inside == "SKILL.md":
+                if name.startswith(".") or inside[name] == "SKILL.md":
                     continue
-                if os.path.islink(path) and not os.path.exists(path):
-                    self.dangling.append(inside)
-                elif os.path.isfile(path):
-                    self.files.append(inside)
+                found = status(path)
+                if found is None and os.path.islink(path):
+                    self.dangling.append(inside[name])
+                elif found is not None and stat.S_ISREG(found.st_mode):
+                    self.files.append(inside[name])
         self.kinds = {name: kind(name, read(os.path.join(folder, name))) for name in self.files}
         self.scripts = [name for name in self.files if self.kinds[name]]
         # What is left that may be a script all the same: nothing in the file says what would run it.
@@ -361,7 +453,8 @@ class Skill:
 
 
 def skills_of(repo):
-    """(the plugin's name, the skills, the folders beside them that hold no SKILL.md)"""
+    """(the plugin's name, the skills, and a (where, what) pair for each thing beside them that is
+    no skill and should be one: a folder with no SKILL.md, a link that leads nowhere)"""
     try:
         plugin = json.loads(read(os.path.join(repo, ".claude-plugin", "plugin.json"))).get("name")
     except (ValueError, AttributeError) as err:
@@ -371,16 +464,23 @@ def skills_of(repo):
     found, without = [], []
     for root, owner in (("skills", plugin), (os.path.join(".claude", "skills"), "")):
         top = os.path.join(repo, root)
-        if os.path.isdir(top):
+        if os.path.islink(top) and status(top) is None:
+            raise Failed(f"cannot read {top}: it is a link that leads nowhere")
+        if is_folder(top):
             for name in listing(top):
                 folder = os.path.join(top, name)
-                if name.startswith(".") or not os.path.isdir(folder):
+                if name.startswith("."):
+                    continue
+                if os.path.islink(folder) and status(folder) is None:
+                    without.append((os.path.relpath(folder, repo), "is a link that leads nowhere"))
+                if not is_folder(folder):
                     continue
                 path = os.path.join(folder, "SKILL.md")
                 # By the folder's own listing: a file system that ignores case would answer for `skill.md` too.
-                if "SKILL.md" not in listing(folder) or os.path.isdir(path):
-                    without.append(os.path.relpath(folder, repo))
-                elif not os.path.isfile(path):
+                if "SKILL.md" not in listing(folder) or is_folder(path):
+                    # https://code.claude.com/docs/en/skills, read on 2026-12-30: "Every skill needs a `SKILL.md` file".
+                    without.append((os.path.relpath(folder, repo), "holds no SKILL.md, spelt so, and Claude Code loads no skill from a folder without one"))
+                elif not is_file(path):
                     raise Failed(f"cannot read {path}: it is a link that leads nowhere")
                 else:
                     found.append(Skill(repo, folder, owner))
@@ -410,6 +510,8 @@ def check_frontmatter(skill):
 
 def check_scripts(skill):
     out = [f"{name} is a link that leads nowhere" for name in skill.dangling]
+    out += [f"{name} is a link to a folder, and this check reads no file through such a link: put the folder itself in the skill"
+            for name in skill.linked]
     out += [f"{name} is executable, and neither ends in .sh or .py nor opens with `#!`, so nothing says what runs it: take the"
             f" executable bit off, or give it a first line that says" for name in skill.runnable]
     tests = os.path.join(skill.repo, "tests", skill.name)
@@ -474,7 +576,8 @@ def check_readme(skill, everyone, readme):
         out.append("README.md has no `ln -s` line for it among the symlink install's")
     for found in mine:
         if os.path.basename(found.group(2)) != skill.name:
-            out.append(f"README.md links it to {found.group(2)}, and a skill is typed by the name of the folder it is in")
+            # A rule of this repository's own, and no statement of how Claude Code names a command.
+            out.append(f"README.md links it to {found.group(2)}: this repository's install links each skill under its own name")
     if skill.typed:
         if not any(re.match(rf"#+ `{re.escape(skill.command)}`", line) for line in lines):
             out.append(f"README.md has no section headed `{skill.command}`")
@@ -494,16 +597,24 @@ def check_readme(skill, everyone, readme):
 
 def check_strays(plugin, skills, readme):
     """What is left in the README when a skill's folder is removed: a place that names a plugin skill which is not there."""
-    there = {skill.name for skill in skills if skill.plugin}
-    places = (("a row for `{}` in its skills table", r"\| \*\*([^*|]+)\*\* \|"),
-              ("a section headed `/" + plugin + ":{}`", "#+ `/" + re.escape(plugin) + r":([\w-]+)"),
+    there, known = {skill.name for skill in skills if skill.plugin}, {skill.name for skill in skills}
+    places = (("a section headed `/" + plugin + ":{}`", "#+ `/" + re.escape(plugin) + r":([\w-]+)"),
               ("an `ln -s` line for `{}`", r'ln -s "\$PWD/skills/skills/([^"/]+)"'))
-    out = []
-    for line in readme.split("\n"):
+    out, table = [], []
+    for line in readme.split("\n") + [""]:
         for what, pattern in places:
             found = re.match(pattern, line)
             if found and found.group(1) not in there:
                 out.append(("README.md", f"has {what.format(found.group(1))}, and skills/{found.group(1)} holds no skill"))
+        if line.startswith("|"):
+            table.append(line)
+            continue
+        # A table has ended. It is the skills table when one of its rows is for a plugin skill that is there: a
+        # bold first cell in a table of another kind names no skill. A row for a project skill is no stray either.
+        rows = [found.group(1) for found in (re.match(r"\| \*\*([^*|]+)\*\* \|", row) for row in table) if found]
+        if there.intersection(rows):
+            out += [("README.md", f"has a row for `{name}` in its skills table, and skills/{name} holds no skill") for name in rows if name not in known]
+        table = []
     return out
 
 
@@ -539,12 +650,20 @@ def check_tokens(repo, skills):
         return [(TOKENS_TEST, "is missing, so skill bodies were not searched for positional tokens")]
     done = run("bash", test, *files)
     if done.returncode == 0:
+        # Its exit 0 alone is no answer: where its grep could not run it still prints `ok` and exits 0.
+        if done.stderr.strip() or done.stdout.strip().split("\n")[-1] != f"ok: no positional tokens in {len(files)} skill bodies":
+            raise Failed(f"{TOKENS_TEST} exited 0 without saying that it read {len(files)} file(s):"
+                         f" {' '.join((done.stdout + done.stderr).split())[:200]}")
         return []
     hits = [line for line in done.stdout.split("\n") if re.match(r".+:\d+:", line)]
     # https://code.claude.com/docs/en/skills, read on 2026-12-30: `$N` is "Shorthand for `$ARGUMENTS[N]`", and "To
     # include a literal `$` before a digit, `ARGUMENTS`, or a declared argument name [...] escape it with a backslash".
-    return [(os.path.relpath(hit.split(":", 1)[0], repo), f"line {hit.split(':', 2)[1]} holds a positional token, which Claude Code"
-             f" replaces with an argument of the call: escape it with a backslash") for hit in hits] or \
+    # The page says this of "the skill content". It does not say whether a file the skill reads gets the same.
+    said = {True: "holds a positional token, which Claude Code replaces with an argument of the call: escape it with a backslash",
+            False: "holds a positional token. Claude Code replaces one in a SKILL.md with an argument of the call. UNVERIFIED:"
+                   " whether it does so in a file a skill reads. This repository escapes it there too, with a backslash"}
+    return [(os.path.relpath(hit.split(":", 1)[0], repo), f"line {hit.split(':', 2)[1]} {said[hit.split(':', 1)[0].endswith('/SKILL.md')]}")
+            for hit in hits] or \
            [(TOKENS_TEST, f"failed without naming a line: {' '.join((done.stdout + done.stderr).split())[:200]}")]
 
 
@@ -555,7 +674,7 @@ def check_home(repo):
     out = []
     for name in git(repo, "ls-files", "-z").split("\0"):
         path = os.path.join(repo, name)
-        if name and os.path.isfile(path) and not os.path.islink(path):
+        if name and not os.path.islink(path) and is_file(path):
             for number, line in enumerate(read(path).split("\n"), 1):
                 if re.search(re.escape(home) + r"(?![\w.-])", line):
                     out.append((name, f"line {number} holds the home folder of whoever is running this check, and the repository is public"))
@@ -569,13 +688,14 @@ def check_changes(repo, ref):
     base = git(repo, "merge-base", ref, "HEAD").strip()
     # A file git does not track yet is as new as one it does: the check is run before the first commit too.
     new = [name for name in git(repo, "ls-files", "-z", "--others", "--exclude-standard").split("\0") if name]
-    added = [line.split("\t")[-1] for line in git(repo, "diff", "--name-status", "--diff-filter=A", "--no-renames", base, "--",
-                                                    "skills", ".claude/skills").split("\n")]
+    # With -z the output is a status and a name by turns, and a name is written as it is, whatever characters it holds.
+    added = git(repo, "diff", "--name-status", "-z", "--diff-filter=A", "--no-renames", base, "--", "skills", ".claude/skills").split("\0")[1::2]
     for name in added + [name for name in new if name.startswith(("skills/", ".claude/skills/"))]:
-        if not name or not os.path.isfile(os.path.join(repo, name)):
+        # What is named with a dot below the first folder is not read as part of a skill, so nothing is asked of it here either.
+        if not name or not os.path.isfile(os.path.join(repo, name)) or any(part.startswith(".") for part in name.split("/")[1:]):
             continue
         text = read(os.path.join(repo, name))
-        if kind(name, text) and not any("VERDICT:" in one and not one.lstrip().startswith("#") for one in text.split("\n")):
+        if kind(name, text) and not says_verdict(name, text):
             fails.append((name, "is a new script that prints no `VERDICT:` line: a caller that has lost the exit code has nothing to read"))
     counts, name = {}, ""
     for name in new:
@@ -583,15 +703,21 @@ def check_changes(repo, ref):
             count = sum(1 for one in read(os.path.join(repo, name)).split("\n") if any(dash in one for dash in DASHES))
             if count:
                 counts[name] = count
-    name = ""
+    name, left = "", 0
     # The prefixes are named, since diff.mnemonicPrefix and diff.noPrefix change what the `+++` line holds. A name
     # with a quote, a backslash, or a control character is written there as "b/..." whatever core.quotePath says, and
-    # its note names it as git wrote it, in quotes.
+    # its note names it as git wrote it, in quotes. The lines of a hunk are counted off by the numbers in its `@@`
+    # line, so that an added line which itself opens with `++ ` is not taken for the `+++` line of a new file.
     for line in git(repo, "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", base, "--").split("\n"):
-        if line.startswith("+++ "):
+        hunk = re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line) if not left else None
+        if hunk:
+            left = int(hunk.group(1) or 1) + int(hunk.group(2) or 1)
+        elif left and not line.startswith("\\"):   # `\ No newline at end of file` is no line of the hunk
+            left -= 1
+            if line.startswith("+") and name and any(dash in line for dash in DASHES):
+                counts[name] = counts.get(name, 0) + 1
+        elif line.startswith("+++ "):
             name = line[6:] if line.startswith("+++ b/") else '"' + line[7:] if line.startswith('+++ "b/') else ""
-        elif line.startswith("+") and name and any(dash in line for dash in DASHES):
-            counts[name] = counts.get(name, 0) + 1
     for name, count in sorted(counts.items()):
         notes.append((name, f"{count} line(s) added since {ref} hold an em or en dash"))
     return fails, notes, set(new) | set(git(repo, "diff", "--name-only", "--no-renames", "-z", base, "--").split("\0"))
@@ -600,7 +726,7 @@ def check_changes(repo, ref):
 def cmd_check(args):
     ref = None
     if args[:1] == ["--base"]:
-        if len(args) < 2 or not args[1]:
+        if len(args) < 2 or not args[1] or args[1].startswith("-"):   # git would take such a REF for an option of its own
             raise Failed("usage")
         ref, args = args[1], args[2:]
     if len(args) > 1 or (args and args[0].startswith("-")):
@@ -608,9 +734,7 @@ def cmd_check(args):
     repo = os.path.abspath(args[0]) if args else os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     plugin, skills, without = skills_of(repo)
     readme = read(os.path.join(repo, "README.md"))
-    # https://code.claude.com/docs/en/skills, read on 2026-12-30: "Every skill needs a `SKILL.md` file".
-    fails = [(where, "holds no SKILL.md, spelt so, and Claude Code loads no skill from a folder without one") for where in without]
-    notes, more_fails, more_notes, touched = [], [], [], None
+    fails, notes, more_fails, more_notes, touched = list(without), [], [], [], None
     if ref is not None:
         more_fails, more_notes, touched = check_changes(repo, ref)
     if yaml is None:
@@ -622,11 +746,16 @@ def cmd_check(args):
         for name in skill.unnamed:
             notes.append((skill.where, f"{name} has no ending and no `#!` line, so it was not read as a script: if it is one, none"
                                        f" of the script checks were run on it"))
+        for name in skill.hidden:
+            notes.append((skill.where, f"{name} is named with a dot, so it was not read: if it is a script, or holds one, none of"
+                                       f" the script checks were run on it"))
         # With a base, only where the file changed: the same note on every push is one nobody reads.
         if "UNVERIFIED" in skill.text and (touched is None or f"{skill.where}/SKILL.md" in touched):
-            notes.append((skill.where, f"SKILL.md holds the word UNVERIFIED {skill.text.count('UNVERIFIED')} time(s): each is either an"
-                                       f" instruction to write that word or a claim a session will act on that has no source yet"))
-    fails += check_strays(plugin, skills, readme) + check_manifests(repo, plugin, skills) + check_tokens(repo, skills) + check_home(repo)
+            on = ", ".join(str(number) for number, line in enumerate(skill.text.split("\n"), 1) if "UNVERIFIED" in line)
+            notes.append((skill.where, f"SKILL.md holds the word UNVERIFIED {skill.text.count('UNVERIFIED')} time(s), on line(s) {on}:"
+                                       f" each is either an instruction to write that word or a claim a session will act on that has"
+                                       f" no source yet"))
+    fails += check_strays(plugin, skills, readme) + check_manifests(repo, plugin, skills) + check_home(repo) + check_tokens(repo, skills)
     fails, notes = fails + more_fails, notes + more_notes
     for mark, found in (("FAIL", fails), ("note", notes)):
         for where, what in found:

@@ -10,8 +10,9 @@ line of counts, its exit did not agree with that line, or no case passed, so not
 answer in N seconds, 1800 unless given: the suite takes four minutes alone; it is stopped with every process it started
 and theirs in turn, as ps lists them at that moment). The exit is 0 only when the unchanged tree passes and every
 other one is CAUGHT. A suite's output is kept as suite.out in its tree, and its scratch repositories under tmp/ there.
-A run that is itself stopped (SIGTERM, or SIGINT as Ctrl-C sends it) stops the suites in flight in the same way, and
-exits with 128 plus the signal's number.
+A run that is itself stopped (SIGTERM, SIGHUP as a closed terminal sends it, or SIGINT as Ctrl-C sends it) stops the
+suites in flight in the same way, and exits with 128 plus the signal's number. A second signal while it does so is not
+acted on: the first is already stopping everything.
 
 OUT must not hold a tree of the same name yet: nothing is overwritten, and nothing outside OUT is written. Exit 2 for
 that, for a WORKTREE that lacks one of the four files a tree is made of, for a mutation that no longer applies to the
@@ -43,8 +44,8 @@ MUTATIONS = {
         return 1
 '''),
     "3-top-compared-as-text": (
-        '''                if os.path.samefile("/".join(parts[:n]) or "/", top.strip()):''',
-        '''                if ("/".join(parts[:n]) or "/") == top.strip():'''),
+        '''            if os.path.samefile("/".join(parts[:n]) or "/", top.strip()):''',
+        '''            if ("/".join(parts[:n]) or "/") == top.strip():'''),
     "4-path-not-quoted": (
         '''    address = f"repos/{slug}/contents/{urllib.parse.quote(path)}" + (f"?ref={urllib.parse.quote(ref, safe='')}" if ref else "")''',
         '''    address = f"repos/{slug}/contents/{path}" + (f"?ref={urllib.parse.quote(ref, safe='')}" if ref else "")'''),
@@ -132,10 +133,10 @@ MUTATIONS = {
         '''                pass'''),
     "28-link-to-a-link-not-followed": (
         '''        paths += new
-    return tuple(paths), leads, modules, outside, nowhere''',
+    paths += [passed''',
         '''        paths += new
         new = []
-    return tuple(paths), leads, modules, outside, nowhere'''),
+    paths += [passed'''),
     "29-absolute-link-read-as-inside": (
         '''        if not text.startswith("/"):
             return at, [part''',
@@ -169,11 +170,8 @@ MUTATIONS = {
         '''if way[0] in ("held", "module")))''',
         '''if way[0] in ("held", "module", "nowhere")))'''),
     "37-full-path-into-the-checkout-called-outside": (
-        '''        try:   # a full path leads inside when it leads into this checkout
-            return [], [part for part in own_path(repo, text).split("/") if part != "."]
-        except Failed:
-            return None''',
-        '''        return None'''),
+        '''        rest = inside(repo, text)''',
+        '''        rest = None'''),
     "38-link-followed-as-the-first-commit-alone-holds-it": (
         '''for way in ways if way[0] in''',
         '''for way in ways[:1] if way[0] in'''),
@@ -195,11 +193,12 @@ MUTATIONS = {
         '''({"HEAD", "@"} if code == 0 and out.strip() == full else set())''',
         '''{"HEAD", "@"}'''),
     "44-first-push-setting-only": (
-        '''            names.append(name)
-    return list(dict.fromkeys(names)), unread''',
-        '''            names.append(name)
+        '''        names += [place for place in places if place and place != branch and valid_branch(place)]
+    return [name''',
+        '''        names += [place for place in places if place and place != branch and valid_branch(place)]
+        if names:
             break
-    return list(dict.fromkeys(names)), unread'''),
+    return [name'''),
     "45-place-outside-refs-heads-asked-as-a-branch": (
         '''else None if dst.startswith("refs/") or dst in ("HEAD", "@") else dst''',
         '''else dst'''),
@@ -247,6 +246,71 @@ MUTATIONS = {
     "57-dash-hint-dropped": (
         '''            raise Failed(f"usage: unknown argument {word}" + dash.format(word))''',
         '''            raise Failed(f"usage: unknown argument {word}")'''),
+    # What a sixth review found: a linked folder on a link's way, a way that cannot be read, a place written
+    # heads/<name>, a remote that cannot be fetched from and is pushed to elsewhere, and behaviours that no case held
+    "58-linked-folder-on-the-way-not-compared": (
+        '''    paths += [passed for passed in dict.fromkeys(spec(passed) for _, passed in through) if passed not in paths]
+''',
+        ''''''),
+    "59-full-path-in-a-link-walked-as-text": (
+        '''        rest = inside(repo, text)''',
+        '''        rest = inside(repo, text)
+        rest = rest and posixpath.normpath(rest)'''),
+    "60-dotdot-after-a-name-in-a-path-given-taken-as-text": (
+        '''    if ".." in path.split("/")[1:] and path.split("/")[0] != "..":''',
+        '''    if False:'''),
+    "61-place-written-heads-asked-under-one-name": (
+        '''        places = [name[len("heads/"):], name] if name and name.startswith("heads/") and not dst.startswith("refs/") else [name]''',
+        '''        places = [name]'''),
+    "62-folder-that-cannot-be-listed-read-as-empty": (
+        '''            raise Failed(f"git could not list {plain(folder) or 'the top'} in {commit[:12]} of {repo}: {first_line(err)}")''',
+        '''            out = ""'''),
+    "63-link-on-the-way-that-cannot-be-read-leads-nowhere": (
+        '''                raise Failed(f"git could not read the link {plain(path)} in {commit[:12]} of {repo}: {first_line(err)}")''',
+        '''                more = ""'''),
+    "64-remote-that-cannot-be-fetched-not-read-where-pushed-to": (
+        '''            elsewhere(remote, f"refs/heads/{ref[len(remote) + 1:]}", ref, None)
+''',
+        ''''''),
+    "65-upstream-that-cannot-be-fetched-not-read-where-pushed-to": (
+        '''                elsewhere(remote, ref, label, None, address)''',
+        '''                pass'''),
+    "66-unreadable-push-setting-of-another-branch-counted": (
+        '''            if re.split(r"[~^]|@\\{", src, maxsplit=1)[0] in forms | {""}:''',
+        '''            if True:'''),
+    "67-second-link-on-one-way-not-followed": (
+        '''            if links > LINKS:''',
+        '''            if links > 1:'''),
+    "68-fortieth-link-on-one-way-not-followed": (
+        '''            if links > LINKS:''',
+        '''            if links >= LINKS:'''),
+    "69-way-with-too-many-links-said-to-lead-nowhere": (
+        '''                return "endless", None''',
+        '''                return "nowhere", "/".join([path] + todo)'''),
+    "70-empty-and-dot-parts-of-a-link-kept": (
+        '''            return at, [part for part in text.split("/") if part not in ("", ".")]''',
+        '''            return at, text.split("/")'''),
+    "71-file-where-a-folder-is-wanted-held": (
+        '''        elif mode is None or todo:''',
+        '''        elif mode is None:'''),
+    "72-settings-the-caller-passes-in-the-environment-dropped": (
+        '''        n = int(n) if n.isdigit() else 0''',
+        '''        n = 0'''),
+    "73-rewritten-form-of-an-address-not-hidden": (
+        '''    forms = [address, aliased(repo, address, "insteadof") or address]''',
+        '''    forms = [address]'''),
+    "74-ref-that-no-push-writes-asked-for": (
+        '''if not any(fits(pattern, f"refs/heads/{name}") for pattern in barred)], unread''',
+        '''if name], unread'''),
+    "75-pattern-of-refs-that-no-push-writes-passed-over": (
+        '''    barred = [value[1:] for value in settings(repo, f"remote.{remote}.push") if value.startswith("^")]''',
+        '''    barred = [value[1:] for value in settings(repo, f"remote.{remote}.push") if value.startswith("^") and "*" not in value]'''),
+    "76-short-name-taken-for-a-ref-that-no-push-writes": (
+        '''if not any(fits(pattern, f"refs/heads/{name}") for pattern in barred)], unread''',
+        '''if not any(fits(pattern, f"refs/heads/{name}") or fits(pattern, name) for pattern in barred)], unread'''),
+    "77-name-and-password-that-git-prints-left-in": (
+        '''    return p.returncode, unnamed(repo, err) if p.returncode else err''',
+        '''    return p.returncode, err'''),
 }
 
 
@@ -296,15 +360,24 @@ def halt(p):
         pass
     started = started_by(p.pid)
     stop(p.pid, os.killpg)
+    # Each is then stopped by its number as well, the ones of the group included. One of those that has ended by now
+    # and been waited for could have its number given to another process in the moment between: that was not seen
+    # to happen, and the suite itself is not waited for until after this.
     for pid in [p.pid] + started:
         stop(pid, os.kill)
 
 
 IN_FLIGHT, STARTING, STOPPED = set(), threading.Lock(), []   # the suites that are running; held while one starts; filled when the run is stopped
+STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
 def stopped(signum, _):
-    """The run itself is stopped: no further suite starts, and the ones in flight are stopped with what they started."""
+    """The run itself is stopped: no further suite starts, and the ones in flight are stopped with what they started.
+    A handler runs in the main thread, on top of whatever that was doing. A second signal would run this again on top
+    of itself and wait for ever for the lock it holds, with suites held where they are, so further signals are
+    ignored first."""
+    for other in STOPS:
+        signal.signal(other, signal.SIG_IGN)
     with STARTING:
         STOPPED.append(signum)
         for p in list(IN_FLIGHT):
@@ -377,7 +450,8 @@ def main(args):
         print("\n".join(trees.values()))
         return 0
     wrong = 0
-    signal.signal(signal.SIGTERM, stopped); signal.signal(signal.SIGINT, stopped)
+    for other in STOPS:
+        signal.signal(other, stopped)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         for name, (what, last) in zip(names, pool.map(lambda tree: run(tree, given.suite_seconds), trees.values())):
             if name == UNCHANGED:

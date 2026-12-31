@@ -73,10 +73,17 @@ Usage:
       does). Such a ref that a stopped run left behind is deleted when the
       next run of base starts, and any other ref under
       refs/catch-up-check/ is left alone. A push setting is read when it
-      names BRANCH by its full name or its short one, by HEAD when REPO
-      has BRANCH checked out, or by a pattern with one *. One that names
-      what to push in another way (topic~1) cannot be read: it is a
-      `note`, and exit 3 only when nothing else was found. A fetch of BASE
+      names BRANCH by its full name, by heads/BRANCH, or by its short
+      name, by HEAD or @ when REPO has BRANCH checked out, or by a
+      pattern with one *. A place it gives as heads/NAME is asked for as
+      the branch NAME and as the branch heads/NAME: git pushes to the
+      first when the remote holds it, and to the second when not. One
+      that names what to push of BRANCH in another way (topic~1) cannot
+      be read: it is a `note`, and exit 3 only when nothing else was
+      found (one for another branch is passed over). One that begins
+      with ^ names a ref of the remote, by its full name or by a pattern
+      with one *, that no push writes: a branch it names is not asked
+      for. A fetch of BASE
       that fails, or does not finish in SECONDS (120 by default), is exit
       3: a stale copy would read as "nothing moved". Each fetch that loses
       to another fetch of the same branch in the same moment is made once
@@ -125,17 +132,23 @@ Usage:
       under .github and .claude at the top, and each PATH given (a file or
       a folder that holds this repository's rules under another name,
       written from the top of the repository in its own case, or as a full
-      path inside the checkout). A link among them is compared as the link
+      path inside the checkout, and with no .. after a name, since where
+      that leads depends on whether the name is a link). A link among them
+      is compared as the link
       it is, and what it leads to is compared as well, when a commit holds
       that: the link is one more name for it, and a change to it is a
       change to the instructions. Where a link leads is worked out in each
       of the two commits, through any folder on the way that is itself a
-      link, and never from the files in the checkout. A `note` names each
-      link followed; each one that leads into a submodule, of which the
-      commit it is at is compared and no file in it; each one that points
-      outside the repository, where nothing is on BASE to compare; and
-      each one that leads to nothing either commit holds. The last two
-      kinds are not compared, and the `note` says so. A PATH that is in
+      link, and never from the files in the checkout. Such a folder is
+      compared as the link it is too: when BASE points it somewhere else,
+      the file at the end reads differently though no file changed. A
+      `note` names each link followed, and each link it passes through;
+      each one that leads into a submodule, of which the commit it is at
+      is compared and no file in it; each one that points outside the
+      repository, where nothing is on BASE to compare; each one that
+      leads to nothing either commit holds; and each one whose way passes
+      through more than 40 links. The last three kinds are not compared,
+      and the `note` says so. A PATH that is in
       neither commit is a `note`, and exit 3 when no file differs: a name
       written wrong would otherwise read as "nothing changed". It prints a
       `reread` line per file that differs and is there, a `removed` line
@@ -244,6 +257,7 @@ STAMP = re.compile(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(?:[.,](\d{
 DATE = re.compile(r"(\d{4})-(\d\d)-(\d\d)\Z")
 LISTED = 5   # earlier pauses shown; the rest are counted
 SHOWN = 20   # commits that touch the branch's files shown; the rest are counted
+LINKS = 40   # links followed on the way to where one link leads; a way with more has no end that is looked for
 NAMED = 5    # files named on one line; the rest are counted
 FETCH_SECONDS = 120
 STOP_SECONDS = 5   # how long a fetch that was stopped is waited for before its pipe is closed
@@ -634,7 +648,17 @@ def fetch_refs(repo, remote, refspecs, seconds, final=False):
             p.poll()
         raise TimedOut(f"git fetch {remote} did not finish in {seconds:g} seconds, so what this checkout knows of {remote} may be stale "
                      "(a fetch that waits on a passphrase or an approval nobody gives looks like this)")
-    return p.returncode, err
+    return p.returncode, unnamed(repo, err) if p.returncode else err
+
+
+def unnamed(repo, text):
+    """TEXT without the name and password of any address this repository's settings hold. Git leaves those out of
+    most of what it says of an address, and not of all: of a git:// address it cannot look up it says
+    `unable to look up NAME:PASSWORD@HOST`."""
+    code, out, _ = git(repo, "config", "--list", "-z")
+    for found in dict.fromkeys(re.findall(r"://([^/@\s\x00]+)@", out if code == 0 else "")):
+        text = text.replace(f"{found}@", "")
+    return text
 
 
 def fetch(repo, remote, branches, seconds):
@@ -835,22 +859,35 @@ def refresh(repo, base, others, seconds):
     return was, commit_of(repo, f"refs/remotes/{base}"), lost, unread
 
 
+def fits(pattern, ref):
+    """Whether REF is what PATTERN names: the same name, or with one * in the pattern, a name with its start and end."""
+    before, star, after = pattern.partition("*")
+    return ref.startswith(before) and ref.endswith(after) and len(ref) >= len(before) + len(after) if star else ref == pattern
+
+
 def pushed_as(repo, remote, branch):
     """(the branches on REMOTE that a push of BRANCH there writes by the remote.REMOTE.push settings, the settings
     among them that this script cannot read). Git pushes by every setting that fits, so each one is read: a
-    branch given by its full name, by its short one, or as HEAD when REPO has BRANCH checked out; one * on each
-    side; and a place given with no refs/ before it, which is a branch when what is pushed is one. A place outside
-    refs/heads/ is no copy of a branch. A setting that names what to push by something after a name (topic~1,
-    @{u}) is one this script cannot read."""
+    branch given by its full name, as heads/BRANCH, by its short name, or as HEAD or @ when REPO has BRANCH
+    checked out; one * on each side; and a place given with no refs/ before it. Git takes such a place as the
+    ref of the remote that the name fits, when there is one, and as a branch when there is none and what is
+    pushed is a branch. So a place heads/NAME is the branch NAME where the remote holds one and the branch
+    heads/NAME where it does not, and both are asked for. A place outside refs/heads/ is no copy of a branch,
+    and neither is a tag the name fits. A setting that names what to push by something after a name (topic~1,
+    @{u}) is one this script cannot read: it counts when the name is BRANCH's, or there is none, and one that
+    names another branch so pushes nothing of BRANCH's. A setting that begins with ^ names a ref of the remote
+    that no push writes, by its full name or by a pattern: a short name there fits nothing."""
     full, names, unread = f"refs/heads/{branch}", [], []
+    barred = [value[1:] for value in settings(repo, f"remote.{remote}.push") if value.startswith("^")]
     code, out, _ = git(repo, "symbolic-ref", "--quiet", "HEAD")
     forms = {full, f"heads/{branch}", branch} | ({"HEAD", "@"} if code == 0 and out.strip() == full else set())
     for value in settings(repo, f"remote.{remote}.push"):
         src, colon, dst = value.lstrip("+").partition(":")
-        if not src or src.startswith("^"):   # every branch the remote has by the same name, a deletion, and a ref that is not pushed
+        if not src or src.startswith("^"):   # every branch the remote has by the same name, a deletion, and a ref that no push writes
             continue
         if re.search(r"[~^]|@\{", src):
-            unread.append(value)
+            if re.split(r"[~^]|@\{", src, maxsplit=1)[0] in forms | {""}:
+                unread.append(value)
             continue
         dst = dst if colon else src
         if "*" in src:
@@ -861,9 +898,9 @@ def pushed_as(repo, remote, branch):
         elif src not in forms:
             continue
         name = dst[len("refs/heads/"):] if dst.startswith("refs/heads/") else None if dst.startswith("refs/") or dst in ("HEAD", "@") else dst
-        if name and name != branch and valid_branch(name):
-            names.append(name)
-    return list(dict.fromkeys(names)), unread
+        places = [name[len("heads/"):], name] if name and name.startswith("heads/") and not dst.startswith("refs/") else [name]
+        names += [place for place in places if place and place != branch and valid_branch(place)]
+    return [name for name in dict.fromkeys(names) if not any(fits(pattern, f"refs/heads/{name}") for pattern in barred)], unread
 
 
 def copies(repo, branch, base):
@@ -1170,8 +1207,10 @@ def cmd_base(args):
         """(how many of the addresses REMOTE is pushed to, and not fetched from, hold REF; how many could not be
         read). A remote that is pushed to at another address than it is fetched from holds the branch in two
         places, and a push of someone else's lands at the one pushed to. So each such address is read as well,
-        whether the fetch found the branch or not, and whether this checkout has a record of it or not. With
-        ADDRESS, REMOTE is the address the branch has as its remote, and the one place is where a push to it goes."""
+        whether the fetch found the branch or not, and whether this checkout has a record of it or not. FETCHED
+        is None when the fetch gave no answer: a remote that cannot be fetched from may still be read where it is
+        pushed to. With ADDRESS, REMOTE is the address the branch has as its remote, and the one place is where a
+        push to it goes."""
         addresses, read, failed = pushes_elsewhere(repo, remote, address), 0, 0
         for n, url in enumerate(addresses, 1):
             where = f"{name} at " + ("the address" if len(addresses) == 1 else f"address {n} of the {len(addresses)}") + " this checkout pushes to"
@@ -1182,7 +1221,7 @@ def cmd_base(args):
                 sha = fetch_apart(repo, url, ref, seconds, address=True, final=True)
             except Failed as e:
                 failed += 1
-                said = ("" if fetched else f"{name} is not at the address this checkout fetches from, and ") + f"{where} could not be read ({plain(str(e))})"
+                said = ("" if fetched is not False else f"{name} is not at the address this checkout fetches from, and ") + f"{where} could not be read ({plain(str(e))})"
                 print(f"note\t{said}")
                 unsure.append(said)
                 continue
@@ -1197,9 +1236,11 @@ def cmd_base(args):
         print(f"note\t{said}")
         unsure.append(said)
     for ref in asked:
-        if ref in unread:
+        remote = remote_of(repo, ref)
+        if ref in unread:   # the fetch gave no answer, and the note of that is printed: an address pushed to may give one
+            elsewhere(remote, f"refs/heads/{ref[len(remote) + 1:]}", ref, None)
             continue
-        remote, fetched = remote_of(repo, ref), ref not in lost
+        fetched = ref not in lost
         if fetched:
             compare(ref, commit_of(repo, f"refs/remotes/{ref}"))
         read, failed = elsewhere(remote, f"refs/heads/{ref[len(remote) + 1:]}", ref, fetched)
@@ -1215,6 +1256,8 @@ def cmd_base(args):
             said = (f"{branch}'s upstream, {label}," if upstream else label) + f" could not be read ({plain(str(e))})"
             print(f"note\t{said}")
             unsure.append(said)
+            if upstream:   # as above: an address pushed to may answer where the one fetched from did not
+                elsewhere(remote, ref, label, None, address)
             continue
         its = f"{branch}'s upstream" + (f", {label}," if several else "")
         if sha is not None:
@@ -1236,22 +1279,31 @@ def cmd_base(args):
     return 0
 
 
+def inside(repo, path):
+    """The part of a full path that is inside the checkout, as it is written ("." for the top itself), or None when
+    the path does not lead into the checkout. The part that leads to the top is followed through links."""
+    code, top, _ = git(repo, "rev-parse", "--show-toplevel")
+    parts = path.split("/")
+    for n in range(1, len(parts) + 1) if code == 0 and top.strip() else ():
+        try:
+            if os.path.samefile("/".join(parts[:n]) or "/", top.strip()):
+                return "/".join(parts[n:]) or "."
+        except OSError:   # nothing is at this part of the path, so nothing is further along it
+            break
+    return None
+
+
 def own_path(repo, path):
     """A path the caller gave, as git names it: from the top of the checkout, with no ./ and no slash at its end.
     An absolute path inside the checkout is taken from its top. The part of it that leads to the top is followed
     through links, and the part inside the checkout is kept as it is written: a link there is a file of the
-    repository's own, and what it points at is another file. One that leaves the repository is a usage error."""
+    repository's own, and what it points at is another file. One that leaves the repository is a usage error, and
+    so is one with a .. after a name: where that leads depends on whether the name is a link, which the two
+    commits may not agree on."""
     if os.path.isabs(path):
-        code, top, _ = git(repo, "rev-parse", "--show-toplevel")
-        parts, inside = path.split("/"), ".."
-        for n in range(1, len(parts) + 1) if code == 0 and top.strip() else ():
-            try:
-                if os.path.samefile("/".join(parts[:n]) or "/", top.strip()):
-                    inside = "/".join(parts[n:]) or "."
-                    break
-            except OSError:   # nothing is at this part of the path, so nothing is further along it
-                break
-        path = inside
+        path = inside(repo, path) or ".."
+    if ".." in path.split("/")[1:] and path.split("/")[0] != "..":
+        raise Failed("usage: a PATH is a file or folder of this repository, named from its top with no .. after a name")
     path = posixpath.normpath(path) if path else ""
     if not path or path == ".." or path.startswith("../") or os.path.isabs(path):
         raise Failed("usage: a PATH is a file or folder of this repository, named from its top or by its full path inside the checkout")
@@ -1290,33 +1342,38 @@ def links_in(repo, commit, paths):
 
 
 def folder_of(repo, commit, folder, read):
-    """{name: (mode, object)} for what one folder of the commit holds ("" is its top), or None when the commit has
-    no such folder. READ keeps what was asked before."""
+    """{name: (mode, object)} for what one folder of the commit holds ("" is its top). Each folder asked for is one
+    the commit was just seen to hold (a link's own folder, a part listed as a folder, a parent of one, or the top),
+    so a listing that fails is git failing, and not a folder that is not there. READ keeps what was asked before."""
     if (commit, folder) not in read:
-        code, out, _ = git(repo, "ls-tree", "-z", "--end-of-options", f"{commit}:{folder}")
+        code, out, err = git(repo, "ls-tree", "-z", "--end-of-options", f"{commit}:{folder}")
+        if code != 0:   # "could not tell", and never "the link leads nowhere"
+            raise Failed(f"git could not list {plain(folder) or 'the top'} in {commit[:12]} of {repo}: {first_line(err)}")
         held = {}
-        for entry in out.split("\0") if code == 0 else []:
+        for entry in out.split("\0"):
             about, tab, name = entry.partition("\t")
             if tab and len(about.split()) == 3:
                 held[name] = (about.split()[0], about.split()[2])
-        read[(commit, folder)] = held if code == 0 else None
+        read[(commit, folder)] = held
     return read[(commit, folder)]
 
 
-def lead(repo, commit, link, text, read):
+def lead(repo, commit, link, text, read, via):
     """Where a link leads in one commit, worked out from the commit's own folders and never from the checkout's:
     ("held", path) for a file, folder, or link the commit holds; ("module", path) when the way goes into a
     submodule, of which this repository holds a commit's id and nothing else; ("outside", None) when it leaves
-    the repository; and ("nowhere", path) for a path inside the repository that the commit does not hold. A folder
-    on the way that is itself a link is followed, forty times at most, so that links that lead to each other end.
+    the repository; ("nowhere", path) for a path inside the repository that the commit does not hold; and
+    ("endless", None) when the way passes through more than LINKS links, as it does when links lead to each other.
+    A folder on the way that is itself a link is followed, and its path is added to VIA: the commit holds it as a
+    link, and a base that points it somewhere else changes what the file at the end says without changing a file.
     A link at the end of the way is a path the commit holds: it is followed in its turn."""
     def way(text, at):
         if not text.startswith("/"):
             return at, [part for part in text.split("/") if part not in ("", ".")]
-        try:   # a full path leads inside when it leads into this checkout
-            return [], [part for part in own_path(repo, text).split("/") if part != "."]
-        except Failed:
-            return None
+        # A full path leads inside when it leads into this checkout. The part inside is walked as it is written:
+        # a .. after a folder that is a link leaves the folder the link leads to, and not the one it is in.
+        rest = inside(repo, text)
+        return None if rest is None else ([], [part for part in rest.split("/") if part not in ("", ".")])
 
     begun = way(text, [part for part in posixpath.dirname(link).split("/") if part]) if text else None
     if begun is None:
@@ -1329,7 +1386,7 @@ def lead(repo, commit, link, text, read):
                 return "outside", None
             at = at[:-1]
             continue
-        mode, thing = (folder_of(repo, commit, "/".join(at), read) or {}).get(part, (None, None))
+        mode, thing = folder_of(repo, commit, "/".join(at), read).get(part, (None, None))
         path = "/".join(at + [part])
         if mode == "160000":
             return "module", path
@@ -1337,10 +1394,15 @@ def lead(repo, commit, link, text, read):
             at = at + [part]
         elif mode == "120000" and todo:
             links += 1
-            code, more, _ = git(repo, "cat-file", "blob", thing)
-            begun = way(more, at) if code == 0 and more and links <= 40 else None
+            via.append(path)
+            if links > LINKS:
+                return "endless", None
+            code, more, err = git(repo, "cat-file", "blob", thing)
+            if code != 0:   # "could not tell", and never "the link leads nowhere"
+                raise Failed(f"git could not read the link {plain(path)} in {commit[:12]} of {repo}: {first_line(err)}")
+            begun = way(more, at) if more else None
             if begun is None:
-                return ("outside", None) if code == 0 and more and links <= 40 else ("nowhere", "/".join([path] + todo))
+                return ("outside", None) if more else ("nowhere", "/".join([path] + todo))
             at, todo = begun[0], begun[1] + todo
         elif mode is None or todo:   # nothing of that name, or a file where a folder is wanted
             return "nowhere", "/".join([path] + todo)
@@ -1350,22 +1412,27 @@ def lead(repo, commit, link, text, read):
 
 
 def followed(repo, commits, paths):
-    """(PATHS and each place a link among them leads to that is compared, [(link, that place)], [(link, the
-    submodule it leads into)], [(link, its text) for a link that leads outside the repository], [(link, the path
-    it leads to) for one that leads to nothing either commit holds]). A link among the instruction files is one
-    more name for what it points at, so a change to that is a change to the instructions. A link is followed as
-    either of COMMITS holds it, in that commit's own folders, and so is a link found where one leads. A link that
-    leads to something in one of the commits and to nothing in the other is compared: the file is then one the
-    base added or removed."""
+    """(PATHS, each place a link among them leads to that is compared, and each link passed on the way there;
+    [(link, that place)]; [(link, the submodule it leads into)]; [(link, its text) for a link that leads outside
+    the repository]; [(link, the path it leads to) for one that leads to nothing either commit holds]; [(link, a
+    link it passes through)]; [(link, its text) for one whose way has more than LINKS links]). A link among the
+    instruction files is one more name for what it points at, so a change to that is a change to the
+    instructions. A link is followed as either of COMMITS holds it, in that commit's own folders, and so is a link
+    found where one leads. A link that leads to something in one of the commits and to nothing in the other is
+    compared: the file is then one the base added or removed. A link passed on the way is compared as the link it
+    is, and is not followed as a place of its own: what is behind it was walked through, and following it would
+    compare the whole folder it leads to."""
     paths, new, seen, read = list(paths), list(paths), set(), {}
-    leads, modules, outside, nowhere = [], [], [], []
+    leads, modules, outside, nowhere, through, endless = [], [], [], [], [], []
     while new:
         found = {}
         for commit in commits:
             for link, text in links_in(repo, commit, new):
                 if (commit, link, text) not in seen:
                     seen.add((commit, link, text))
-                    found.setdefault((link, text), []).append(lead(repo, commit, link, text, read))
+                    via = []
+                    found.setdefault((link, text), []).append(lead(repo, commit, link, text, read, via))
+                    through += [(link, passed) for passed in dict.fromkeys(via) if (link, passed) not in through]
         places = []
         for (link, text), ways in found.items():
             compared = list(dict.fromkeys(way for way in ways if way[0] in ("held", "module")))
@@ -1375,11 +1442,14 @@ def followed(repo, commits, paths):
                 places.append(spec(place))
             if not compared and ("outside", None) in ways:
                 outside.append((link, text))
+            elif not compared and ("endless", None) in ways:
+                endless.append((link, text))
             elif not compared and (link, ways[0][1]) not in nowhere:
                 nowhere.append((link, ways[0][1]))
         new = [place for place in dict.fromkeys(places) if place not in paths]
         paths += new
-    return tuple(paths), leads, modules, outside, nowhere
+    paths += [passed for passed in dict.fromkeys(spec(passed) for _, passed in through) if passed not in paths]
+    return tuple(paths), leads, modules, outside, nowhere, through, endless
 
 
 def cmd_rules(args):
@@ -1407,13 +1477,16 @@ def cmd_rules(args):
               "the repository, in its own case), or the base never held it (a file the branch itself adds, or one that is not committed)")
     if not on(repo, start, base_sha):
         print(f"note\t{start[:12]} is not on {base}: {base} was rewritten since, or that commit was never on it")
-    paths, leads, modules, outside, nowhere = followed(repo, (start, base_sha), paths)
+    paths, leads, modules, outside, nowhere, through, endless = followed(repo, (start, base_sha), paths)
     for links, kind, said, rest in (
             (leads, "to", "which is compared as well", "are followed to what they point at"),
+            (through, "that passes through the link", "which is compared as well", "pass through another link"),
             (modules, "into the submodule", "of which the commit it is at is compared, and what is in it is not", "lead into a submodule"),
             (outside, "to", f"outside the repository: what is there is not on {base}, and is not compared", "point outside the repository"),
             (nowhere, "to", "which neither commit holds (a file that is not committed, or a link that leads nowhere): it is not compared",
-             "lead to what neither commit holds")):
+             "lead to what neither commit holds"),
+            (endless, "to", f"by way of more than {LINKS} links, so its end is not looked for (links that lead to each other have none): it is not compared",
+             f"pass through more than {LINKS} links")):
         for link, place in links[:SHOWN]:
             print(f"note\t{plain(link)} is a link {kind} {plain(place) or 'nothing at all'}, {said}")
         if len(links) > SHOWN:

@@ -3,7 +3,7 @@
 #
 # Usage: tests/catch-up/test-mutate-catch-up-check.sh
 # Exit 0 if every case passes. The suites it has the script run are stand-ins
-# of a few lines, so it takes seconds: the real suite is run on the real trees
+# of a few lines, so it takes a minute or two: the real suite is run on the real trees
 # by `mutate-catch-up-check.py WORKTREE OUT --run JOBS`. It writes only under
 # a scratch folder of the system temp folder, which is left there.
 
@@ -148,6 +148,46 @@ is "--run, stopped by a signal: two suites were in flight, each with the two pro
 kill -TERM "$run"; wait "$run"; is "--run, stopped by a signal: it exits with 128 plus the signal's number" "$?" 143
 sleep 1
 is "--run, stopped by a signal: nothing its suites started is left, in their group or out of it" "$(pgrep -f "$S/term-out" | wc -l | tr -d ' ')" 0
+
+# --- --run: stopped by each signal it acts on, and sent one again while it is stopping its suites
+# The sender starts the run, waits until COUNT processes whose command line fits PATTERN are there, and sends the first
+# signal. Each further one follows 30 ms after the one before, so that some arrive while the run is at work stopping
+# its suites (it lists every process once per suite, which takes longer than that). It prints the run's exit code, or
+# `hung` when the run gives none in 30 seconds, and then stops the run and what fits PATTERN, each by its number.
+cat > "$S/send.py" <<'PYEOF'
+import signal, subprocess, sys, time
+pattern, count, signals, command = sys.argv[1], int(sys.argv[2]), sys.argv[3].split(","), sys.argv[4:]
+def found():
+    out = subprocess.run(["pgrep", "-f", pattern], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+    return [int(word) for word in out.split() if word.isdigit()]
+run = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+until = time.time() + 30
+while len(found()) < count and time.time() < until:
+    time.sleep(0.1)
+for name in signals:
+    try:
+        run.send_signal(getattr(signal, "SIG" + name))
+    except ProcessLookupError:
+        break
+    time.sleep(0.03)
+try:
+    print(run.wait(timeout=30))
+except subprocess.TimeoutExpired:
+    print("hung")
+    run.kill()
+    for pid in found():
+        try:
+            subprocess.os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+PYEOF
+for sig in HUP:129 INT:130 TERM,TERM,TERM,TERM,TERM,TERM,TERM,TERM,TERM,TERM:143 TERM,HUP,INT,TERM,HUP,INT,TERM,HUP,INT:143; do
+  name="${sig%%:*}"; want="${sig##*:}"; out="$S/sent-$want-${#name}"; mkdir "$out"
+  o="$(python3 "$S/send.py" "$out/[^ ]*/apart" 4 "$name" python3 "$M" "$S/hung" "$out" --run 2)"
+  is "--run, sent $name: it exits with 128 plus the number of the first signal" "$o" "$want"
+  sleep 1
+  is "--run, sent $name: nothing its suites started is left, in their group or out of it" "$(pgrep -f "$out" | wc -l | tr -d ' ')" 0
+done
 
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

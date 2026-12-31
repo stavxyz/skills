@@ -247,8 +247,8 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   probe-push-format.sh DIR prints what git says of where a push of a branch goes (%(push),
     │                      #   its remote and its ref, and a dry run) under each push.default, with a setting that names
     │                      #   a remote, with none, and with a push setting that renames the branch, in each form such
-    │                      #   a setting takes, and which place a fetch reads for an address that url.<base>.insteadOf
-    │                      #   rewrites, and
+    │                      #   a setting takes (a place with no refs/ before it, and a setting that begins with ^, among
+    │                      #   them), and which place a fetch reads for an address that url.<base>.insteadOf rewrites, and
     │                      #   probe-recipe-depth.sh DIR tries SKILL.md's copy of the base from a full, a shallow, and a
     │                      #   blobless checkout (both offline: run them after a git update, since the design rests on
     │                      #   what they print); mutate-catch-up-check.py WORKTREE OUT --run JOBS writes a copy of the

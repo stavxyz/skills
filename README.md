@@ -153,7 +153,7 @@ python3 .claude/skills/develop-skill/check-skills.py inventory                  
 python3 .claude/skills/develop-skill/check-skills.py check --base origin/main    # frontmatter, scripts, tests, README, manifests, and that the two versions are equal
 ```
 
-`check` exits 1 on a broken convention, and 3 when it could not tell: with no `origin/main` in the clone, give `--base` the commit the branch left `main` at. Once the hook is enabled in a clone (`git config core.hooksPath .githooks`, see [RELEASING.md](RELEASING.md)), the pre-push hook runs it on a copy of each commit a push sends, and refuses the push when it prints a `FAIL` line or cannot tell. Its `note` lines are things a command cannot judge, and they do not block.
+`check` exits 1 on a broken convention, and 3 when it could not tell: with no `origin/main` in the clone, give `--base` the commit the branch left `main` at. Once the hook is enabled in a clone (`git config core.hooksPath .githooks`, see [RELEASING.md](RELEASING.md)), the pre-push hook runs it on a copy of the commit each pushed ref names, and refuses the push when it prints a `FAIL` line or cannot tell. Its `note` lines are things a command cannot judge, and they do not block.
 
 ## Compatibility
 

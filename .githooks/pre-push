@@ -17,23 +17,48 @@
 #     Docs-only changes (README, RELEASING, this hook) are exempt and need no
 #     bump. The convention check reads the whole of a commit on every push, and
 #     a commit that does not hold the checker is pushed with a line that says so.
-#   - What is judged is each commit the push sends, and not the files in the
+#   - What is judged is the commit each pushed ref names, and not the files in the
 #     checkout: a repair that is not committed does not let a broken commit
 #     through, and a draft that git does not track does not hold back commits
 #     that keep every convention. Git writes one line on stdin for each ref it
 #     sends, with the id of the commit (or of the tag) the ref names. Each
-#     such commit is judged once, whichever branch is checked out: both
-#     checks, with the checker run on a copy of the commit in a temporary
-#     folder, which is removed when the hook ends. The commits between a base
+#     such commit is judged once, whichever branch is checked out, as long as
+#     that checkout holds this file: with core.hooksPath set to .githooks, git
+#     finds no hook in a checkout that has no .githooks/pre-push, and pushes
+#     unjudged. Both checks are made, with the checker run on a copy of the
+#     commit in a temporary folder, which is removed when the hook ends. With
+#     more than one commit judged, a line before a commit's notes says which
+#     commit they are about. The commits between a base
 #     and the one a ref names are not judged one by one. A line that deletes a
-#     ref sends no commit, so a push that only deletes is let through.
-#   - With nothing on stdin (run by hand with `< /dev/null`) or at a terminal,
-#     the commit judged is the one HEAD names. It reads stdin to its end: run
-#     by hand with stdin held open and nothing written, it waits.
+#     ref sends no commit, so a push that only deletes is let through. Nor
+#     does a tag on a file or on a folder send one: it is passed over.
+#   - The checker that judges a commit is that commit's own: its copy of
+#     check-skills.py, which also runs that commit's
+#     tests/skill-bodies/test-no-positional-tokens.sh. Both run as whoever
+#     pushes. So a push of a branch runs code from that branch, checked out or
+#     not: read a branch someone else wrote before pushing it on. And a commit
+#     that changes the checker is judged by the changed one, which may pass
+#     what the checker on main fails.
+#   - A TERM to the hook does not stop the checker it started. Seen on
+#     2026-12-30: under bash 5.3.15 the hook ends at once, removes its copy,
+#     and leaves the checker running, and under bash 3.2.57 it ends when the
+#     checker has ended. This repository's checker only reads, and ends by
+#     itself.
+#   - Git starts the hook with two arguments, the remote's name and its
+#     address (githooks(5)). With those and no line on stdin, the push sends
+#     nothing (everything is up to date), and the hook judges nothing. Run by
+#     hand without arguments, with nothing on stdin (`< /dev/null`) or at a
+#     terminal, the commit judged is the one HEAD names, and where HEAD names
+#     no commit yet the hook says so. A line that holds no id is not one git
+#     writes, and is not counted. It reads stdin to its end: run by hand with
+#     stdin held open and nothing written, it waits.
 #   - Compares each commit against origin/main (falling back to local main),
 #     from where the two part. With no origin/main and no main ref there is no
 #     version to compare, so only the convention check runs, and it can still
-#     block.
+#     block. The same holds for a commit that has no commit in common with
+#     that ref in this clone (a branch started with no history, git's notes,
+#     a shallow clone that stops short of where the two part), and a line
+#     says so.
 #   - Local and opt-in: only runs after `git config core.hooksPath .githooks`,
 #     and is bypassable with `git push --no-verify`. It is a best-effort local
 #     backstop, not server-side enforcement.
@@ -53,20 +78,31 @@ fail() { printf '✗ pre-push blocked: %s\n' "$1" >&2; exit 1; }
 # the tag, so the commit is the one that id leads to. Run by hand at a
 # terminal, the hook is given no such lines and reads none.
 commits=""
+sent=0
 if [ ! -t 0 ]; then
-  sent=0
   while read -r _ local_sha _; do
+    [ -n "$local_sha" ] || continue # a blank line, or one word: no line of git's, and no deletion
     sent=$((sent + 1))
     case "$local_sha" in *[!0]*) ;; *) continue ;; esac
-    commit="$(git rev-parse --verify --quiet "$local_sha^{commit}")" \
-      || fail "$local_sha, which this push sends, names no commit here, so nothing says that it keeps the conventions."
+    if ! commit="$(git rev-parse --verify --quiet "$local_sha^{commit}" 2>/dev/null)"; then
+      # A tag on a file or on a folder is an object that is here and leads to no commit: nothing of it is judged.
+      # Of such an object git says on stderr what kind it is, even with --quiet, which is not for the reader.
+      git cat-file -e "$local_sha" 2>/dev/null \
+        || fail "$local_sha, which this push sends, names no commit here, so nothing says that it keeps the conventions."
+      continue
+    fi
     case " $commits " in *" $commit "*) ;; *) commits="$commits $commit" ;; esac
   done
-  # A push that only deletes sends no commit, so there is nothing to judge.
+  # A push that only deletes, or sends only such a tag, sends no commit, so there is nothing to judge.
   if [ "$sent" -gt 0 ] && [ -z "$commits" ]; then exit 0; fi
 fi
-head_sha="$(git rev-parse HEAD)"
+# Started by git, which gives the remote's name and address, with no line: the push sends nothing.
+if [ "$#" -ge 2 ] && [ "$sent" -eq 0 ]; then exit 0; fi
+head_sha="$(git rev-parse --verify --quiet HEAD)" || head_sha="" # a branch with no commit yet
 [ -n "$commits" ] || commits="$head_sha"
+[ -n "$commits" ] || fail "HEAD names no commit yet, and no line on stdin names one, so there is nothing to judge."
+judged=0
+for commit in $commits; do judged=$((judged + 1)); done
 
 CHECKER=.claude/skills/develop-skill/check-skills.py
 copy=""
@@ -79,12 +115,22 @@ for commit in $commits; do
   if [ "$commit" = "$head_sha" ]; then name="HEAD"; in=""; else name="the pushed commit $commit"; in=" in $name"; fi
 
   # Pick a base to diff against: prefer origin/main, fall back to local main.
-  if git rev-parse --verify --quiet origin/main >/dev/null; then
-    base="$(git merge-base origin/main "$commit")"
-  elif git rev-parse --verify --quiet main >/dev/null; then
-    base="$(git merge-base main "$commit")"
-  else
-    base="" # no base to compare against (e.g. a fresh clone)
+  # With neither there is no base to compare against (e.g. a fresh clone).
+  base=""; main=""
+  if git rev-parse --verify --quiet origin/main >/dev/null; then main=origin/main
+  elif git rev-parse --verify --quiet main >/dev/null; then main=main; fi
+  if [ -n "$main" ]; then
+    # merge-base exits 1 and prints nothing where the two have no commit in
+    # common (seen with git 2.55.0; its manual states the exit only for
+    # --is-ancestor). That is no reason to refuse the push, and must not end
+    # the hook without a word.
+    code=0; base="$(git merge-base "$main" "$commit")" || code=$?
+    if [ "$code" -eq 1 ]; then
+      base=""
+      printf 'pre-push: %s and %s have no commit in common in this clone, so there is no version to compare.\n' "$name" "$main" >&2
+    elif [ "$code" -ne 0 ]; then
+      fail "git could not say where $name and $main part (git merge-base exit $code), so there is no base to judge it from."
+    fi
   fi
 
   # The conventions a command can check, on a copy of the commit. The checker's
@@ -103,7 +149,11 @@ for commit in $commits; do
     found="$(PYTHONDONTWRITEBYTECODE=1 apart python3 "$copy/$commit/$CHECKER" check ${base:+--base "$base"} "$copy/$commit" 2>&1)" || code=$?
     if [ "$code" -eq 0 ]; then
       # Notes are for reading: lines added with a dash, a body that says UNVERIFIED.
-      printf '%s\n' "$found" | grep '^note' >&2 || true
+      notes="$(printf '%s\n' "$found" | grep '^note' || true)"
+      if [ -n "$notes" ]; then
+        [ "$judged" -le 1 ] || printf 'pre-push: notes on %s:\n' "$name" >&2
+        printf '%s\n' "$notes" >&2
+      fi
     elif [ "$code" -eq 1 ] && printf '%s\n' "$found" | grep -q '^FAIL'; then
       fail "a convention of this repository's skills is broken in $name.
 

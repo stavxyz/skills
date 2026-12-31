@@ -9,8 +9,8 @@
 # case is read twice, with PyYAML where this python3 has it and with the
 # import made to fail, and has to get the same answer. The last cases run
 # the checker on this repository itself, which has to pass, after the cases
-# for .githooks/pre-push, which runs the checker on a copy of each commit a
-# push sends: by hand, with the lines git would write to it, and as git runs
+# for .githooks/pre-push, which runs the checker on a copy of the commit each
+# pushed ref names: by hand, with the lines git would write to it, and as git runs
 # it on a push to a bare repository in the scratch folder. It reaches no network.
 # `bash` on PATH is pointed at the shell this test runs under, so that
 # `/bin/bash tests/develop-skill/test-check-skills.sh` puts the hook, as git
@@ -281,15 +281,48 @@ argument-hint: [letter]"
 both "an argument-hint in brackets, which is how Claude Code's page writes one" 0
 mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." 'description: "true"'
 both "a description that is the word true in quotes is text" 0
-# What YAML does not read, this script's own reader does not read either.
+# What PyYAML's `safe_load` does not read, this script's own reader does not read either. For a tab the message says no
+# more than that: libyaml takes one, and which reader Claude Code uses is not known here.
 mk; edit skills/alpha/SKILL.md "description: Use when" "description:$(printf '\t')Use when"
-both "a tab between a field and its value" 1 "skills/alpha	line 3: a tab stands before the value of \`description\`, and YAML reads no tab there"
+both "a tab between a field and its value" 1 "skills/alpha	line 3: a tab stands before the value of \`description\`\. PyYAML's \`safe_load\` does not read a tab there, and libyaml does\. UNVERIFIED: whether Claude Code does\. Use a space$"
 mk; edit skills/alpha/SKILL.md "Use when the first letter" "Use when$(printf '\t')the first letter"
-both "a tab inside a value that is not in quotes" 1 "skills/alpha	the value of \`description\` holds a tab outside quotes"
+both "a tab inside a value that is not in quotes" 1 "skills/alpha	the value of \`description\` holds a tab outside quotes\. PyYAML's \`safe_load\` does not read a tab there, and libyaml does\. UNVERIFIED: whether Claude Code does\. Use a space, or put the value in quotes$"
 mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." "description: \"Use when$(printf '\t')the first letter is wanted.\""
 both "a tab inside a value in quotes" 0
+# A tab is judged only in a value on the field's own line: the lines after a field are a map or a list, whose quotes
+# this script's own reader does not look at.
+mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+metadata:
+  columns: \"name$(printf '\t')state\""
+both "a tab between quotes in a value of a nested map" 0
 mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." 'description: "Use when \d, a digit, is wanted."'
 both "an escape between double quotes that YAML does not know" 1 "skills/alpha	the value of \`description\` holds \`\\\\d\` between double quotes, which is no escape YAML knows"
+# Every escape PyYAML reads between double quotes is read by this script's own reader too, so the two give one answer.
+for esc in 0 a b t "$(printf '\t')" n v f r e ' ' '"' '\' / N _ L P x41 u0041 U00000041; do
+  mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." "description: \"Use when \\${esc}, an escape, is wanted.\""
+  both "the escape [\\${esc}] between double quotes, which PyYAML reads" 0
+done
+if python3 -c 'import yaml' 2>/dev/null; then
+  is "the escapes this script's own reader knows are the ones in PyYAML's two tables" "$(python3 -c 'import importlib.util, sys
+from yaml.scanner import Scanner
+spec = importlib.util.spec_from_file_location("check_skills", sys.argv[1])
+mine = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mine)
+theirs = set(Scanner.ESCAPE_REPLACEMENTS) | set(Scanner.ESCAPE_CODES)
+print("in PyYAML alone:", sorted(theirs - mine.ESCAPES), "here alone:", sorted(mine.ESCAPES - theirs))' "$C" 2>&1)" "in PyYAML alone: [] here alone: []"
+fi
+# What YAML reads as true or false in capitals, and as a number with a decimal point, is no text either.
+for word in TRUE NO On; do
+  mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." "description: $word"
+  both "a description that is the word $word" 1 "skills/alpha	the value of \`description\` is true or false to YAML, and not text"
+done
+mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." "description: 1.5"
+both "a description that is a number with a decimal point" 1 "skills/alpha	the value of \`description\` is a number to YAML, and not text"
+# A whole number that opens with 0 is one to PyYAML only where the rest is octal.
+mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." "description: 010"
+both "a description that is 010, which PyYAML reads as the number 8" 1 "skills/alpha	the value of \`description\` is a number to YAML, and not text"
+mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." "description: 08"
+both "a description that is 08, which PyYAML reads as text" 0
 mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." 'description: "Use when \\d or \"a\" or \x41 or \/ is wanted."'
 both "the escapes YAML knows, and a backslash written twice" 0
 # What YAML reads, this script's own reader reads too.
@@ -353,16 +386,32 @@ mk; mkdir "$R/skills/gamma/references"; printf '%s\n' 'Field two: awk "{print $2
 broken "a positional token in a Markdown file in a folder of the skill" "skills/gamma/references/guide.md	line 1 holds a positional token\. Claude Code replaces one in a SKILL\.md"
 mk; printf '%s\n' 'Print field two with `awk "{print $2}"`.' >> "$R/skills/gamma/SKILL.md"
 run "$R"; has "a positional token in a SKILL.md: what Claude Code does with it is stated, from its page" "$o" "^FAIL	skills/gamma/SKILL.md	line 7 holds a positional token, which Claude Code replaces with an argument of the call: escape it with a backslash$"
-# The test's exit 0 is no answer by itself: without grep it finds nothing and still exits 0.
+# Without grep the test finds nothing. It says so with exit 2, which the checker takes for "could not tell".
 mkdir "$T/nogrep"; for tool in git dirname; do printf '%s\n' '#!/bin/sh' "exec $(command -v "$tool") \"\$@\"" > "$T/nogrep/$tool"; done
 printf '%s\n' '#!/bin/sh' "exec $BASH \"\$@\"" > "$T/nogrep/bash"; chmod +x "$T/nogrep/git" "$T/nogrep/dirname" "$T/nogrep/bash"
 o="$(PATH="$T/nogrep" "$PY" "$C" check "$R" 2>&1)"; is "no grep for the test that looks for the tokens, over a body that holds one: exit 3, and not a pass" "$?" 3
-has "no grep for the test that looks for the tokens: said in the verdict" "$(tail -n 1 <<<"$o")" "^VERDICT: error \(tests/skill-bodies/test-no-positional-tokens\.sh exited 0 without saying that it read 4 file\(s\): .*grep"
+has "no grep for the test that looks for the tokens: said in the verdict" "$(tail -n 1 <<<"$o")" "^VERDICT: error \(tests/skill-bodies/test-no-positional-tokens\.sh could not tell \(exit 2\): .*grep: command not found"
 mk; printf '%s\n' '#!/usr/bin/env bash' 'echo "ok: no positional tokens in 0 skill bodies"' > "$R/tests/skill-bodies/test-no-positional-tokens.sh"
 run "$R"; is "a test for the tokens that says it read another number of files: exit 3" "$rc" 3
 has "a test for the tokens that says it read another number of files: said" "$o" "^VERDICT: error \(tests/skill-bodies/test-no-positional-tokens\.sh exited 0 without saying that it read 4 file\(s\): ok: no positional tokens in 0 skill bodies\)$"
 mk; rm "$R/tests/skill-bodies/test-no-positional-tokens.sh"
 broken "the test that looks for the tokens is gone" "tests/skill-bodies/test-no-positional-tokens.sh	is missing, so skill bodies were not searched"
+# What a shell writes to stderr as it starts is not the test failing: a locale the machine does not have, which
+# bash 5 warns of, and a startup file that writes there.
+mk; o="$(LC_ALL=xx_YY.UTF-8 python3 "$C" check "$R" 2>&1)"; is "with LC_ALL naming a locale this machine does not have: exit" "$?" 0
+has "with LC_ALL naming a locale this machine does not have: the verdict" "$o" "^VERDICT: no convention broken that a command can check, in 4 skill\(s\)$"
+printf '%s\n' 'echo "a line from a startup file" >&2' > "$T/startup.sh"
+o="$(BASH_ENV="$T/startup.sh" python3 "$C" check "$R" 2>&1)"; is "with a startup file of bash that writes to stderr: exit" "$?" 0
+has "with a startup file of bash that writes to stderr: the verdict" "$o" "^VERDICT: no convention broken that a command can check, in 4 skill\(s\)$"
+printf '%s\n' 'Read $1.' >> "$R/skills/gamma/SKILL.md"
+o="$(BASH_ENV="$T/startup.sh" LC_ALL=xx_YY.UTF-8 python3 "$C" check "$R" 2>&1)"; is "with both, a positional token in a body: exit" "$?" 1
+has "with both, a positional token in a body: named" "$o" "^FAIL	skills/gamma/SKILL.md	line 7 holds a positional token"
+# The test says for itself that it could not search, with exit 2, and the checker takes any exit but 0 and 1 for that.
+o="$(bash "$ROOT/tests/skill-bodies/test-no-positional-tokens.sh" "$R/skills/alpha/SKILL.md" "$T/no-such-file.md" 2>&1)"; is "the test for the tokens, given a file that is not there: exit 2" "$?" 2
+has "the test for the tokens, given a file that is not there: says the search did not run" "$o" "^ERROR: the search did not run \(grep exit 2\), so nothing says that these files hold no positional token$"
+mk; printf '%s\n' '#!/usr/bin/env bash' 'echo "could not look"; exit 2' > "$R/tests/skill-bodies/test-no-positional-tokens.sh"
+run "$R"; is "a test for the tokens that exits 2: exit 3, and not a pass" "$rc" 3
+has "a test for the tokens that exits 2: said in the verdict" "$o" "^VERDICT: error \(tests/skill-bodies/test-no-positional-tokens\.sh could not tell \(exit 2\): could not look\)$"
 
 # --- a bundled script
 mk; chmod -x "$R/skills/alpha/run.sh"
@@ -416,6 +465,17 @@ is "a bold first cell in a table of another kind: nothing is said of it" "$o" "V
 g -C "$R" rm -q -r skills/gamma; run "$R"
 has "with that table there, a removed skill's row in the skills table is still named" "$o" "^FAIL	README.md	has a row for \`gamma\` in its skills table, and skills/gamma holds no skill$"
 lacks "with that table there, a removed skill: the other table's row is not named" "$o" "Note"
+# The skills table is the one whose header row opens `| Skill | Command |`. No other table is read for a skill's row.
+mk; printf '%s\n' '' '| Tool | Calls |' '| --- | --- |' '| **alpha** | its own script |' '| **gh** | the network |' >> "$R/README.md"
+run "$R"; is "a table of another kind that names one skill and one other thing: exit" "$rc" 0
+is "a table of another kind that names one skill and one other thing: nothing is said of it" "$o" "VERDICT: no convention broken that a command can check, in 4 skill(s)"
+mk; edit README.md '| **gamma** | `/acme:gamma` |
+' ''; printf '%s\n' '' '| Tool | Calls |' '| --- | --- |' '| **gamma** | `/acme:gamma` |' >> "$R/README.md"
+broken "a skill whose only row is in a table of another kind" "skills/gamma	README.md has no row for it in the skills table"
+is "a skill whose only row is in a table of another kind: nothing else is said" "$(grep -c '^FAIL' <<<"$o")" 1
+mk; edit README.md '| Skill | Command |' '| Name | Typed as |'
+broken "a README whose table of skills has another header row" "README.md	has no skills table: no line opens \`\| Skill \| Command \|\`"
+is "a README whose table of skills has another header row: said once, and not once for each skill" "$(grep -c '^FAIL' <<<"$o")" 1
 mk; : > "$R/skills/README-of-the-folder.txt"; mkdir "$R/skills/.hidden"
 run "$R"; is "a file beside the skills, and a hidden folder, are no skill folder: exit" "$rc" 0
 mk; mkdir "$R/skills/alpha/scripts"; printf '%s\n' 'if then' > "$R/skills/alpha/scripts/deep.sh"; printf '%s\n' '│   │   └── deep.sh' >> "$R/README.md"
@@ -444,6 +504,11 @@ mk; edit skills/alpha/run.sh '#!/usr/bin/env bash' '#!/bin/ksh'; printf '%s\n' '
 run "$R"; is "a script that ends in .sh and opens with #! for ksh is not parsed by bash: exit" "$rc" 0
 mk; edit skills/alpha/run.sh '#!/usr/bin/env bash' '#!/bin/dash'; printf '%s\n' 'if then' >> "$R/skills/alpha/run.sh"
 broken "a script for dash is parsed" "skills/alpha	run.sh does not parse: "
+mk; printf '%s\n' '#!/usr/bin/env fish' '# swim.sh: prints.' '# Usage: swim.sh' '# Exit 0.' 'if then' 'echo "VERDICT: swum"' > "$R/skills/alpha/swim.sh"; chmod +x "$R/skills/alpha/swim.sh"
+printf '%s\n' 'Then run `swim.sh`.' >> "$R/skills/alpha/SKILL.md"; printf '%s\n' 'test -f skills/alpha/swim.sh' >> "$R/tests/alpha/test-run.sh"; printf '%s\n' '│   │   └── swim.sh' >> "$R/README.md"
+run "$R"; is "a script that ends in .sh and opens with #! for fish, in which bash would find an error: exit" "$rc" 0
+has "a script whose #! names neither Python nor sh, bash, or dash: a note says it was not parsed" "$o" "^note	skills/alpha	swim\.sh opens with a \`#!\` line that names neither Python nor sh, bash, or dash, so it was not parsed"
+has "a script whose #! names neither Python nor sh, bash, or dash: the verdict counts the note" "$o" "^VERDICT: no convention broken that a command can check, in 4 skill\(s\), and 1 note\(s\) to read$"
 mk; printf '%s\n' 'Notes for the skill, with no first line that starts a script.' > "$R/skills/alpha/notes.txt"; printf '%s\n' '│   │   └── notes.txt' >> "$R/README.md"
 run "$R"; is "a file that is no script owes nothing a script owes: exit" "$rc" 0
 mk; ln -s nowhere.sh "$R/skills/alpha/gone.sh"; printf '%s\n' '│   │   └── gone.sh' >> "$R/README.md"
@@ -455,6 +520,8 @@ run "$R"; is "a file and a folder of a skill that are named with a dot: exit" "$
 has "a file of a skill named with a dot: a note says it was not read" "$o" "^note	skills/alpha	\.helper\.sh is named with a dot, so it was not read"
 has "a folder of a skill named with a dot: a note says it was not read" "$o" "^note	skills/alpha	\.cache is named with a dot, so it was not read"
 is "what is named with a dot: two notes, and none for the file inside the folder" "$(grep -c '^note' <<<"$o")" 2
+mk; : > "$R/skills/alpha/.gitkeep"; mkdir "$R/skills/alpha/assets"; : > "$R/skills/alpha/assets/.gitkeep"
+run "$R"; is "an empty file of a skill that is named with a dot holds no script, so nothing is said of it" "$o" "VERDICT: no convention broken that a command can check, in 4 skill(s)"
 mk; mkdir "$R/skills/alpha/__pycache__"; printf 'x' > "$R/skills/alpha/__pycache__/tool.cpython-314.pyc"; chmod +x "$R/skills/alpha/__pycache__/tool.cpython-314.pyc"
 run "$R"; is "what Python keeps in __pycache__ inside a skill is no file of the skill: exit" "$rc" 0
 is "what Python keeps in __pycache__ inside a skill: nothing is said of it" "$o" "VERDICT: no convention broken that a command can check, in 4 skill(s)"
@@ -618,6 +685,13 @@ run --base main~1 "$R"; is "added lines with dashes: exit" "$rc" 0
 has "added lines with dashes: counted, committed or not" "$o" "^note	skills/gamma/SKILL.md	3 line\(s\) added since main~1 hold an em or en dash$"
 has "added lines with dashes: the verdict says there is a note" "$o" "^VERDICT: no convention broken that a command can check, in 4 skill\(s\), and 1 note\(s\) to read$"
 run "$R"; lacks "dashes are not counted without a base" "$o" "dash"
+# Git writes a line that holds a carriage return as one line, and the count of a hunk's lines has to read it as one.
+mk; printf 'a\rb\rc\nA dash \xe2\x80\x94 here.\nAnother \xe2\x80\x93 one.\n' >> "$R/skills/gamma/SKILL.md"; g -C "$R" commit -qam "a carriage return, then dashes"
+run --base main~1 "$R"; has "added lines with dashes after a line that holds carriage returns: counted" "$o" "^note	skills/gamma/SKILL.md	2 line\(s\) added since main~1 hold an em or en dash$"
+# Where the base's last line had no line end, git writes `\ No newline at end of file` into the hunk, which is no line of it.
+mk; printf 'A last line with no line end.' >> "$R/skills/gamma/SKILL.md"; g -C "$R" commit -qam "a last line with no line end"
+printf '\nA dash \xe2\x80\x94 here.\n' >> "$R/skills/gamma/SKILL.md"; g -C "$R" commit -qam "a dash after it"
+run --base main~1 "$R"; has "a line with a dash added after a last line that had no line end: counted" "$o" "^note	skills/gamma/SKILL.md	1 line\(s\) added since main~1 hold an em or en dash$"
 # A file git does not track yet is as new as a committed one: the check is run before the first commit too.
 mk; printf '%s\n' '#!/usr/bin/env bash' '# new.sh: new.' '# Usage: new.sh' '# Exit 0.' 'echo done' > "$R/skills/alpha/new.sh"; chmod +x "$R/skills/alpha/new.sh"
 printf '%s\n' 'Then run `new.sh`.' >> "$R/skills/alpha/SKILL.md"; printf '%s\n' 'test -f skills/alpha/new.sh' >> "$R/tests/alpha/test-run.sh"; printf '%s\n' '│   │   └── new.sh' >> "$R/README.md"
@@ -639,6 +713,15 @@ mk; printf '%s\n' '#!/usr/bin/env python3' '"""later.py: a draft.' '' 'Usage: la
 run --base main "$R"; has "a new Python script whose docstrings alone hold the word: named" "$o" "^FAIL	skills/alpha/later.py	is a new script that prints no \`VERDICT:\` line"
 edit skills/alpha/later.py 'print("done")' 'print(f"VERDICT: {1 + 1} done")'
 run --base main "$R"; lacks "the same with the word in a string it prints: not named" "$o" "later.py	is a new script that prints no"
+mk; printf '%s\n' '#!/usr/bin/env python3' '"""raw.py: prints.' '' 'Usage: raw.py' 'Exit 0.' '"""' 'import sys' '' 'sys.stdout.buffer.write(b"VERDICT: ok\n")' > "$R/skills/alpha/raw.py"; chmod +x "$R/skills/alpha/raw.py"
+run --base main "$R"; lacks "a new Python script that writes its verdict as bytes: not named" "$o" "raw.py	is a new script that prints no"
+edit skills/alpha/raw.py 'b"VERDICT: ok\n"' 'b"done\n"'
+run --base main "$R"; has "the same with other bytes: named" "$o" "^FAIL	skills/alpha/raw.py	is a new script that prints no \`VERDICT:\` line"
+# A docstring is no place a script prints from, whatever holds it: a class and an async function too.
+mk; printf '%s\n' '#!/usr/bin/env python3' '"""classy.py: a draft.' '' 'Usage: classy.py' 'Exit 0.' '"""' '' 'class Report:' '    """Prints a VERDICT: line one day."""' '' 'print("done")' > "$R/skills/alpha/classy.py"
+run --base main "$R"; has "a new Python script whose class docstring alone holds the word: named" "$o" "^FAIL	skills/alpha/classy.py	is a new script that prints no \`VERDICT:\` line"
+mk; printf '%s\n' '#!/usr/bin/env python3' '"""later.py: a draft.' '' 'Usage: later.py' 'Exit 0.' '"""' '' 'async def later():' '    """Prints a VERDICT: line one day."""' '' 'print("done")' > "$R/skills/alpha/later.py"
+run --base main "$R"; has "a new Python script whose async function's docstring alone holds the word: named" "$o" "^FAIL	skills/alpha/later.py	is a new script that prints no \`VERDICT:\` line"
 mk; printf '%s\n' '#!/usr/bin/env bash' '# helper: new.' '# Usage: helper' '# Exit 0.' 'echo done' > "$R/skills/alpha/helper"; chmod +x "$R/skills/alpha/helper"
 printf '%s\n' 'Then run `helper`.' >> "$R/skills/alpha/SKILL.md"; printf '%s\n' 'test -f skills/alpha/helper' >> "$R/tests/alpha/test-run.sh"; printf '%s\n' '│   │   └── helper' >> "$R/README.md"
 g -C "$R" add -A; g -C "$R" commit -qm "a new script with no ending"
@@ -654,6 +737,13 @@ mk; printf '%s\n' 'UNVERIFIED: how long a token lasts.' 'Write UNVERIFIED beside
 run "$R"; is "the word UNVERIFIED in a body: exit" "$rc" 0
 has "the word UNVERIFIED in a body: a note with the count" "$o" "^note	skills/gamma	SKILL.md holds the word UNVERIFIED 2 time\(s\)"
 has "the word UNVERIFIED in a body: the note says on which lines" "$o" "^note	skills/gamma	SKILL.md holds the word UNVERIFIED 2 time\(s\), on line\(s\) 7, 8: "
+# The word is counted where it marks a claim, and not where the text names it: between backticks, and in a fenced block.
+mk; printf '%s\n' 'UNVERIFIED: how long a token lasts.' 'Write `UNVERIFIED` beside a claim with no source, and `UNVERIFIED` in the report.' '```text' 'Claims: <its source, or UNVERIFIED>' '```' >> "$R/skills/gamma/SKILL.md"
+run "$R"; has "the word UNVERIFIED once as a claim, twice between backticks, and once in a fenced block: counted once" "$o" "^note	skills/gamma	SKILL.md holds the word UNVERIFIED 1 time\(s\), on line\(s\) 7: "
+mk; printf '%s\n' 'Write `UNVERIFIED` beside a claim with no source.' '```text' 'Claims: <its source, or UNVERIFIED>' '```' >> "$R/skills/gamma/SKILL.md"
+run "$R"; is "the word UNVERIFIED only where the text names it: no note" "$o" "VERDICT: no convention broken that a command can check, in 4 skill(s)"
+mk; printf '%s\n' 'UNVERIFIED twice on a line: UNVERIFIED.' >> "$R/skills/gamma/SKILL.md"
+run "$R"; has "the word UNVERIFIED twice on one line: counted twice, and the line named once" "$o" "^note	skills/gamma	SKILL.md holds the word UNVERIFIED 2 time\(s\), on line\(s\) 7: "
 # A SKILL.md git does not track yet changed since any base, and so did nothing else of a new skill.
 mk; mkdir "$R/skills/eta"; printf '%s\n' '---' 'name: eta' 'description: Use when the seventh letter is wanted.' '---' 'UNVERIFIED: that there is a seventh letter.' > "$R/skills/eta/SKILL.md"
 run --base main "$R"; has "with a base, a SKILL.md git does not track yet gets the note" "$o" "^note	skills/eta	SKILL.md holds the word UNVERIFIED 1 time\(s\)"
@@ -721,7 +811,7 @@ is "no bash to parse a shell script with: said in one line" "$o" "VERDICT: error
 o="$(PATH="$T/bashonly" "$PY" "$C" check "$R" 2>&1)"; is "no git to list the tracked files with: exit" "$?" 3
 is "no git to list the tracked files with: the last line says so" "$(tail -n 1 <<<"$o")" "VERDICT: error (cannot run git: No such file or directory)"
 lacks "no git: no traceback" "$o" "Traceback"
-mk; printf '%s\n' '#!/usr/bin/env bash' 'echo "could not look"; exit 2' > "$R/tests/skill-bodies/test-no-positional-tokens.sh"
+mk; printf '%s\n' '#!/usr/bin/env bash' 'echo "could not look"; exit 1' > "$R/tests/skill-bodies/test-no-positional-tokens.sh"
 broken "a test for positional tokens that fails and names no line" "tests/skill-bodies/test-no-positional-tokens.sh	failed without naming a line: could not look$"
 
 # --- inventory
@@ -864,7 +954,7 @@ hookin "(delete) $zeros refs/heads/old $ones" "(delete) $zeros refs/heads/older 
 hookin "(delete) $zeros refs/heads/old $ones" "refs/heads/work $(g -C "$R" rev-parse HEAD) refs/heads/work $zeros"; is "hook, a push that deletes one branch and sends another: exit" "$rc" 1
 hookin "refs/heads/work $(g -C "$R" rev-parse HEAD) refs/heads/work $zeros"; is "hook, a push that sends a branch: exit" "$rc" 1
 
-# What is judged is each commit a push sends, whichever branch is checked out.
+# What is judged is the commit each pushed ref names, whichever branch is checked out.
 breaks='| **gamma** | `/acme:gamma` |
 '
 mkh; good="$(g -C "$R" rev-parse HEAD)"; g -C "$R" switch -qc bad; edit README.md "$breaks" ''; g -C "$R" commit -qam "the table loses a row"; bad="$(g -C "$R" rev-parse HEAD)"; g -C "$R" switch -q work
@@ -896,6 +986,77 @@ g -C "$R" commit -qam "a skill changes, and one version moves"; bare="$(g -C "$R
 hookin "refs/heads/bare $bare refs/heads/bare $zeros"; is "hook, a push of that branch after a skill changed and one version of the two moved: exit" "$rc" 1
 has "hook, a push of that branch after a skill changed and one version of the two moved: said, with the commit" "$o" "version mismatch in the pushed commit $bare: plugin.json is 1.0.1 but marketplace.json metadata.version is 1.0.0"
 
+# A commit that has no commit in common with main (a branch started with no history, git's notes) has no version to
+# compare. Git's merge-base exits 1 for it, which must neither refuse the push nor end the hook without a word.
+mkh; g -C "$R" switch -q --orphan pages; printf '%s\n' 'A page.' > "$R/index.html"; g -C "$R" add index.html; g -C "$R" commit -qm "a page"; pages="$(g -C "$R" rev-parse HEAD)"; g -C "$R" switch -q work
+hookin "refs/heads/pages $pages refs/heads/pages $zeros"; is "hook, a push of a branch that has no commit in common with main: exit" "$rc" 0
+has "hook, a push of a branch that has no commit in common with main: a line says there is no version to compare" "$o" "^pre-push: the pushed commit $pages and main have no commit in common in this clone, so there is no version to compare\.$"
+has "hook, a push of a branch that has no commit in common with main: it holds no checker, and a line says so" "$o" "^pre-push: the pushed commit $pages holds no \.claude/skills/develop-skill/check-skills\.py, so the conventions of the skills were not checked\.$"
+is "hook, a push of a branch that has no commit in common with main: those two lines and no other" "$(grep -c '' <<<"$o")" 2
+hookin "refs/heads/work $(g -C "$R" rev-parse work) refs/heads/work $zeros" "refs/heads/pages $pages refs/heads/pages $zeros"; is "hook, such a branch pushed beside one that keeps every convention: exit" "$rc" 0
+g -C "$R" switch -qc bad; edit README.md "$breaks" ''; g -C "$R" commit -qam "the table loses a row"; bad="$(g -C "$R" rev-parse HEAD)"; g -C "$R" switch -q work
+hookin "refs/heads/pages $pages refs/heads/pages $zeros" "refs/heads/bad $bad refs/heads/bad $zeros"; is "hook, such a branch pushed beside one that breaks a convention: exit" "$rc" 1
+has "hook, such a branch pushed beside one that breaks a convention: the commit that breaks it is named" "$o" "is broken in the pushed commit $bad\.$"
+# Any other failure of merge-base is git failing, and blocks with its exit said.
+mkdir "$T/nobase$n"; printf '%s\n' '#!/bin/sh' 'for word in "$@"; do if [ "$word" = merge-base ]; then echo "fatal: this stand-in finds no base" >&2; exit 128; fi; done' "exec $(command -v git) \"\$@\"" > "$T/nobase$n/git"; chmod +x "$T/nobase$n/git"
+o="$(cd "$R" && PATH="$T/nobase$n:$PATH" "$BASH" .githooks/pre-push 2>&1 < /dev/null)"; is "hook, where git fails to say where HEAD and main part: exit" "$?" 1
+has "hook, where git fails to say where HEAD and main part: said, with git's exit" "$o" "pre-push blocked: git could not say where HEAD and main part \(git merge-base exit 128\), so there is no base to judge it from\.$"
+# A tag on a file or on a folder is an object that is there and leads to no commit: it breaks no convention.
+mkh; file="$(g -C "$R" rev-parse HEAD:README.md)"; g -C "$R" tag on-a-file "$file"; g -C "$R" tag on-a-folder "$(g -C "$R" rev-parse 'HEAD^{tree}')"; g -C "$R" tag -a -m "a tag with a message, on a file" noted "$file"
+edit README.md "$breaks" ''; g -C "$R" commit -qam "the table loses a row"
+for tag in on-a-file on-a-folder noted; do
+  hookin "refs/tags/$tag $(g -C "$R" rev-parse "refs/tags/$tag") refs/tags/$tag $zeros"; is "hook, a push of the tag $tag, which leads to no commit, from a HEAD that breaks a convention: exit" "$rc" 0
+  is "hook, a push of the tag $tag: silent" "$o" ""
+done
+hookin "refs/tags/on-a-file $file refs/tags/on-a-file $zeros" "refs/heads/work $(g -C "$R" rev-parse HEAD) refs/heads/work $zeros"; is "hook, such a tag pushed beside a branch that breaks a convention: exit" "$rc" 1
+# The checker and the hook under a locale the machine does not have, which bash 5 warns of on stderr.
+mkh; o="$(cd "$R" && LC_ALL=xx_YY.UTF-8 "$BASH" .githooks/pre-push 2>&1 < /dev/null)"; is "hook, with LC_ALL naming a locale this machine does not have: exit" "$?" 0
+lacks "hook, with LC_ALL naming a locale this machine does not have: the check is not said to have given no answer" "$o" "gave no answer|VERDICT: error"
+# The checker that judges a commit is that commit's own, as the hook's header says: one that passes anything passes.
+mkh; g -C "$R" switch -qc own; edit README.md "$breaks" ''; printf '%s\n' 'print("VERDICT: no convention broken that a command can check, in 0 skill(s)")' > "$R/.claude/skills/develop-skill/check-skills.py"
+g -C "$R" commit -qam "the table loses a row, and the checker passes anything"; own="$(g -C "$R" rev-parse HEAD)"; g -C "$R" switch -q work
+hookin "refs/heads/own $own refs/heads/own $zeros"; is "hook, a push of a branch that breaks a convention and brings a checker that passes anything: it is judged by its own checker, so exit" "$rc" 0
+# A line that holds no id is no line of git's: it is no deletion, and with nothing else on stdin HEAD is judged.
+mkh; edit README.md "$breaks" ''; g -C "$R" commit -qam "the table loses a row"
+hookin ""; is "hook, one empty line on stdin, from a HEAD that breaks a convention: exit" "$rc" 1
+has "hook, one empty line on stdin: HEAD is judged" "$o" "is broken in HEAD\.$"
+# Git starts the hook with the remote's name and address. With those and no line, the push sends nothing.
+o="$(cd "$R" && "$BASH" .githooks/pre-push origin "$T/remote$n.git" 2>&1 < /dev/null)"; is "hook, started as git starts it with nothing to send, from a HEAD that breaks a convention: exit" "$?" 0
+is "hook, started as git starts it with nothing to send: silent" "$o" ""
+o="$(cd "$R" && printf '%s\n' "refs/heads/work $(g -C "$R" rev-parse HEAD) refs/heads/work $zeros" | "$BASH" .githooks/pre-push origin "$T/remote$n.git" 2>&1)"; is "hook, started as git starts it with that HEAD to send: exit" "$?" 1
+# With more than one commit judged, a line says which commit the notes that follow are about.
+mkh; printf 'A dash \xe2\x80\x94 here.\n' >> "$R/README.md"; g -C "$R" commit -qam "a dash"; one="$(g -C "$R" rev-parse HEAD)"
+g -C "$R" switch -qc two main; printf 'Another \xe2\x80\x93 one.\n' >> "$R/README.md"; g -C "$R" commit -qam "another dash"; two="$(g -C "$R" rev-parse HEAD)"; g -C "$R" switch -q work
+hookin "refs/heads/work $one refs/heads/work $zeros" "refs/heads/two $two refs/heads/two $zeros"; is "hook, two commits that each have a note: exit" "$rc" 0
+is "hook, two commits that each have a note: each note stands under a line that names its commit" "$(grep -E '^(pre-push|note)' <<<"$o" | cut -c1-14 | tr '\n' ' ')" "pre-push: note note	README.md pre-push: note note	README.md "
+has "hook, two commits that each have a note: the commit that is checked out is called HEAD" "$o" "^pre-push: notes on HEAD:$"
+has "hook, two commits that each have a note: the other is named by its id" "$o" "^pre-push: notes on the pushed commit $two:$"
+hookin "refs/heads/work $one refs/heads/work $zeros"; lacks "hook, one commit with a note: no line names the commit" "$o" "notes on"
+# The base of a pushed commit is where that commit left main, and not where HEAD did.
+mkh; g -C "$R" switch -qc feat; printf '%s\n' 'One more line.' >> "$R/skills/gamma/SKILL.md"
+edit .claude-plugin/plugin.json '"version": "1.0.0"' '"version": "1.0.1"'; edit .claude-plugin/marketplace.json '"version": "1.0.0"' '"version": "1.0.1"'; g -C "$R" commit -qam "a skill changes, with its version"; feat="$(g -C "$R" rev-parse HEAD)"
+g -C "$R" switch -q main; printf '%s\n' 'Another line.' >> "$R/skills/delta/SKILL.md"
+edit .claude-plugin/plugin.json '"version": "1.0.0"' '"version": "1.0.1"'; edit .claude-plugin/marketplace.json '"version": "1.0.0"' '"version": "1.0.1"'; g -C "$R" commit -qam "main takes the same version"
+hookin "refs/heads/feat $feat refs/heads/feat $zeros"; is "hook, a push of a branch whose version moved since it left main, from a main that has since taken that version: exit" "$rc" 0
+# A HEAD that names no commit yet (a branch started with `git switch --orphan`), whose checkout holds no hook either.
+mkh; kept="$(g -C "$R" rev-parse work)"; cp "$R/.githooks/pre-push" "$T/hook$n"; g -C "$R" switch -q --orphan empty
+o="$(cd "$R" && printf '%s\n' "refs/heads/work $kept refs/heads/work $zeros" | "$BASH" "$T/hook$n" 2>&1)"; is "hook, from a HEAD that names no commit yet, a push of a branch that keeps every convention: exit" "$?" 0
+is "hook, from a HEAD that names no commit yet, a push of a branch that keeps every convention: silent" "$o" ""
+o="$(cd "$R" && "$BASH" "$T/hook$n" 2>&1 < /dev/null)"; is "hook, by hand from a HEAD that names no commit yet: exit" "$?" 1
+is "hook, by hand from a HEAD that names no commit yet: said, and not by git" "$o" "✗ pre-push blocked: HEAD names no commit yet, and no line on stdin names one, so there is nothing to judge."
+# A TERM to the hook does not stop the checker it started, which is a limit its header states. Bash 5.3 ends the hook at
+# once and leaves the checker running, and bash 3.2 ends it when the checker has ended: so the checker is looked for a
+# second after the TERM, and then stopped by this case.
+mkh; printf '%s\n' 'import os, time' "open('$T/checker$n.pid', 'w').write(str(os.getpid()))" 'time.sleep(60)' > "$R/.claude/skills/develop-skill/check-skills.py"; g -C "$R" commit -qam "a checker that waits"
+mkdir "$T/stopped$n"; (cd "$R" && TMPDIR="$T/stopped$n" exec "$BASH" .githooks/pre-push > "$T/stopped$n.out" 2>&1 < /dev/null) & stopped=$!
+tries=0; while [[ ! -s "$T/checker$n.pid" && $tries -lt 300 ]]; do sleep 0.2; tries=$((tries + 1)); done
+waits="$(cat "$T/checker$n.pid" 2>/dev/null)"
+kill -s TERM "$stopped"; sleep 1
+is "hook, sent TERM while the checker runs: the checker it started is still running" "$([[ -n "$waits" ]] && ps -o command= -p "$waits" 2>/dev/null | grep -c 'check-skills\.py check')" 1
+# The checker this case started is stopped by its id, after reading that it is that checker.
+if [[ -n "$waits" && "$(ps -o command= -p "$waits" 2>/dev/null)" == *"check-skills.py check"* ]]; then kill "$waits"; fi
+wait "$stopped" 2>/dev/null; is "hook, sent TERM while the checker runs: exit" "$?" 143
+is "hook, sent TERM while the checker runs: its copy is gone" "$(ls -A "$T/stopped$n")" ""
 # What the hook cannot do is said, and blocks.
 mkh; o="$(cd "$R" && TMPDIR="$T/no-such-folder" "$BASH" .githooks/pre-push 2>&1 < /dev/null)"; is "hook, where no temporary folder can be made: exit" "$?" 1
 has "hook, where no temporary folder can be made: said" "$o" "pre-push blocked: could not make a temporary folder for a copy of HEAD to check\.$"
@@ -941,6 +1102,28 @@ o="$(g -C "$T/linked$n" push origin linked 2>&1)"; is "a push from a linked work
 is "a push from a linked worktree: the branch is on the remote" "$(g -C "$T/remote$n.git" rev-parse refs/heads/linked 2>&1)" "$(g -C "$R" rev-parse linked)"
 is "a push from a linked worktree leaves it on its branch" "$(g -C "$T/linked$n" symbolic-ref --short HEAD 2>&1)" linked
 is "a push from a linked worktree leaves nothing changed in it" "$(g -C "$T/linked$n" status --porcelain)" ""
+# A branch that has no commit in common with origin/main, pushed from a checkout of another branch, and git's notes.
+mkh; g init -q --bare "$T/remote$n.git"; g -C "$R" remote add origin "$T/remote$n.git"; g -C "$R" config core.hooksPath .githooks
+g -C "$R" push -q origin main 2>/dev/null; is "a push of main: the clone now holds origin/main" "$(g -C "$R" rev-parse refs/remotes/origin/main 2>&1)" "$(g -C "$R" rev-parse main)"
+g -C "$R" switch -q --orphan pages; printf '%s\n' 'A page.' > "$R/index.html"; g -C "$R" add index.html; g -C "$R" commit -qm "a page"; pages="$(g -C "$R" rev-parse HEAD)"; g -C "$R" switch -q work
+o="$(g -C "$R" push origin pages 2>&1)"; is "a push of a branch that has no commit in common with origin/main: exit" "$?" 0
+is "a push of a branch that has no commit in common with origin/main: the branch is on the remote" "$(g -C "$T/remote$n.git" rev-parse refs/heads/pages 2>&1)" "$pages"
+has "a push of a branch that has no commit in common with origin/main: the hook says there is no version to compare" "$o" "pre-push: the pushed commit $pages and origin/main have no commit in common in this clone, so there is no version to compare\.$"
+g -C "$R" notes add -m "a note" work
+o="$(g -C "$R" push origin work refs/notes/commits 2>&1)"; is "a push of git's notes beside a branch that keeps every convention: exit" "$?" 0
+is "a push of git's notes beside a branch that keeps every convention: both are on the remote" "$(g -C "$T/remote$n.git" for-each-ref --format='%(refname)' refs/heads/work refs/notes | tr '\n' ' ')" "refs/heads/work refs/notes/commits "
+g -C "$R" tag on-a-file "$(g -C "$R" rev-parse work:README.md)"
+o="$(g -C "$R" push origin on-a-file 2>&1)"; is "a push of a tag on a file: exit" "$?" 0
+is "a push of a tag on a file: the tag is on the remote" "$(g -C "$T/remote$n.git" rev-parse refs/tags/on-a-file 2>&1)" "$(g -C "$R" rev-parse work:README.md)"
+# A push that sends nothing gives the hook no line, and the hook judges nothing: not even a HEAD that breaks a convention.
+g -C "$R" push -q origin work 2>/dev/null; is "the branch is on the remote, so a push of it sends nothing" "$(g -C "$T/remote$n.git" rev-parse refs/heads/work 2>&1)" "$(g -C "$R" rev-parse work)"
+g -C "$R" switch -qc broken work; edit README.md "$breaks" ''; g -C "$R" commit -qam "the table loses a row"; broken="$(g -C "$R" rev-parse HEAD)"
+o="$(g -C "$R" push origin work 2>&1)"; is "a push of a branch that is up to date, from a HEAD that breaks a convention: exit" "$?" 0
+lacks "a push of a branch that is up to date, from a HEAD that breaks a convention: the hook refuses nothing" "$o" "pre-push blocked"
+# "Whichever branch is checked out" holds where the checkout has the hook: git finds none in one that has no .githooks/pre-push.
+g -C "$R" switch -q pages
+o="$(g -C "$R" push origin broken 2>&1)"; is "a push from a checkout that holds no .githooks/pre-push, of a branch that breaks a convention: git runs no hook, so exit" "$?" 0
+is "a push from a checkout that holds no .githooks/pre-push: the branch is on the remote, unjudged" "$(g -C "$T/remote$n.git" rev-parse refs/heads/broken 2>&1)" "$broken"
 
 # --- this repository
 o="$(python3 "$C" check 2>&1)"; rc=$?

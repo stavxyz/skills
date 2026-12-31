@@ -63,11 +63,14 @@ unless **both** of these hold:
 1. the plugin version was bumped (differs from the base commit's), and
 2. `plugin.json` `version` and `marketplace.json` `metadata.version` agree.
 
-What it judges is each commit the push sends: git gives the hook one line for
-each ref it sends, and the commit that ref names is judged once, whichever
-branch is checked out. Both versions are read from that commit, so a bump that
-is not committed does not count. Run by hand with nothing on its standard
-input, the hook judges the commit `HEAD` names.
+What it judges is the commit each pushed ref names: git gives the hook one line
+for each ref it sends, and the commit that ref names is judged once, whichever
+branch is checked out, as long as that checkout holds `.githooks/pre-push` (git
+finds no hook in one that does not). Both versions are read from that commit,
+so a bump that is not committed does not count. A push that sends nothing,
+because everything is up to date, gives the hook no line, and the hook judges
+nothing. Run by hand with no arguments and nothing on its standard input, the
+hook judges the commit `HEAD` names.
 
 On every push that sends a commit, whatever changed, it also runs
 `python3 .claude/skills/develop-skill/check-skills.py check` on a copy of each
@@ -76,8 +79,10 @@ ends. It blocks the push when that prints a `FAIL` line, and when the check
 gives no answer (it cannot read the repository, `python3` is missing, or it
 stops with an error): a skill's frontmatter, its bundled scripts and their
 tests, and the places the README and the two manifests have to name it. Its
-`note` lines are printed and do not block. A push that only deletes branches
-sends no commit and is let through. When a commit does not hold the checker, the
+`note` lines are printed and do not block, under a line that names the commit
+where a push sends more than one. A push that only deletes branches, or sends
+only a tag on a file or on a folder, sends no commit and is let through. When a
+commit does not hold the checker, the
 hook prints one line that says the conventions were not checked, and goes on
 to the versions. `README.md` ("Developing a skill in this repository") says
 what the checker covers, and `/develop-skill` is the skill that walks a session
@@ -100,7 +105,16 @@ enforcement (this repo intentionally has no CI):
 - It judges the commit each pushed ref names, and not the files in the
   checkout, so work that is not committed does not count. The commits between
   the base and that commit are not judged one by one.
+- The checker that judges a commit is that commit's own copy of
+  `check-skills.py`, which also runs that commit's
+  `tests/skill-bodies/test-no-positional-tokens.sh`, and both run as you. So
+  pushing a branch runs code from that branch, whether or not it is checked
+  out: read a branch someone else wrote before you push it on. A commit that
+  changes the checker is judged by the changed one.
 - On a fresh clone with no `origin/main` or `main` ref there is no version to
-  compare, so only the conventions check runs, and it can still block.
+  compare, so only the conventions check runs, and it can still block. The
+  same holds for a commit that has no commit in common with that ref (an
+  orphan branch such as `gh-pages`, or `refs/notes/commits`), and the hook
+  prints a line that says so.
 
 The real backstop remains PR review — keep an eye on the version bump there.

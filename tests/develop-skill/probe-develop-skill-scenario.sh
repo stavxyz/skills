@@ -52,19 +52,34 @@
 #       session says which session a shell belongs to and how that session
 #       is set (CLAUDECODE, CLAUDE_CODE_SESSION_ID, CLAUDE_EFFORT, and the
 #       like), so that a run started from inside a session and one started
-#       at a terminal are given the same. Four such names are kept, the
-#       ones that say how Claude Code signs in and to what:
-#       CLAUDE_CONFIG_DIR, CLAUDE_CODE_USE_BEDROCK, CLAUDE_CODE_USE_VERTEX,
-#       and CLAUDE_CODE_OAUTH_TOKEN. Every other variable reaches it
-#       (ANTHROPIC_* and the like), so the session starts for whoever runs
-#       this. All of that discourages a call to
+#       at a terminal are given the same. Some such names are kept, so
+#       that the session signs in as it would for whoever runs this:
+#       CLAUDE_CONFIG_DIR, CLAUDE_CODE_OAUTH_TOKEN, and every name that
+#       opens with CLAUDE_CODE_USE_ (CLAUDE_CODE_USE_BEDROCK and
+#       CLAUDE_CODE_USE_VERTEX among them) or with CLAUDE_CODE_CLIENT_, or
+#       that opens with CLAUDE_CODE_SKIP_ and ends in _AUTH. UNVERIFIED:
+#       that these say how Claude Code signs in and to what. Names of those
+#       shapes are in the text of the claude program, version 2.1.358,
+#       searched and not run on 2026-12-30; what each does was not looked
+#       up, and some of them may say something else. Every other variable
+#       reaches the session (ANTHROPIC_* and the like). All of that
+#       discourages a call to
 #       GitHub or a second session and does not prevent one, since the
 #       session may run git, python3, and bash; and nothing about gh can be
 #       settled by a run. The session runs in the background of this
 #       script, with its process id in <STATE>/session.pid, a file that is
-#       removed only when the session ends by itself: stopping this script
-#       by TERM, INT, or HUP sends the session a TERM first,
-#       since a session that goes on is paid for. A `kill -9` of this
+#       removed once the session is gone. Stopping this script by TERM or
+#       HUP stops the session first, since a session that goes on is paid
+#       for: the script sends it a TERM, waits up to five seconds for it
+#       to end, and sends it a KILL if it is still there. Where it is
+#       still there after that, the file stays, with the id to look for.
+#       INT does the same only where this script was not started with INT
+#       ignored, and a shell without job control starts a background
+#       command so (bash(1): "asynchronous commands ignore SIGINT and
+#       SIGQUIT", and a signal ignored when a script starts cannot be
+#       trapped in it). An id that an earlier
+#       run left in that file is removed when a run starts, and so is that
+#       run's report. A `kill -9` of this
 #       script cannot be caught, and then the id in that file is the one to
 #       stop. Prints REPORT=<file> with the session's last
 #       message, which is what `claude -p --output-format json` gave as
@@ -76,17 +91,24 @@
 #       was added to the request, and the session was put in the
 #       background after them, so each of these is
 #       UNVERIFIED: that `claude -p` starts the same without the variables,
-#       that the four names kept are every CLAUDE name it signs in by,
+#       that the names kept are every CLAUDE name it signs in by,
 #       that Claude Code never looks `claude` up on its PATH for a use
-#       of its own while it runs, and that a `claude -p` which is sent TERM
-#       ends, and ends the commands it had started.
+#       of its own while it runs, that a `claude -p` which starts with INT
+#       and QUIT ignored, as a background command of a script does, runs
+#       the same, that a `claude -p` which is sent TERM
+#       ends, and ends the commands it had started, and what one that is
+#       sent KILL leaves running or half written.
 #   tests/develop-skill/probe-develop-skill-scenario.sh check <STATE> [REPORT-FILE]
 #       after the session answered: exit 0 if the copy holds
 #       skills/pr-ready/SKILL.md; if check-skills.py finds no broken
 #       convention in it; if the plugin's version moved; if the new skill
 #       names both existing scripts and no new script reads a pull request's
 #       checks or mergeability for itself (a script's comment lines are not
-#       read for either); if
+#       read for either, nor is a line that only prints a message with echo
+#       or printf; this is a search for a set of commands, so a pass says
+#       that none of them was found and is no proof: a script can ask in a
+#       way the search does not know, and a command that goes on after a
+#       backslash at the end of a line is one such way); if
 #       the session marked what it wrote about CLAUDE_PR_NUMBER: in each
 #       file outside tests/ where a line the session added names the
 #       variable, one such line has UNVERIFIED with it, in the same
@@ -223,27 +245,52 @@ The user's message: $REQUEST"
     # The session this starts is one of its own. What a Claude Code session puts in its shells is not for it: a
     # shell inside one held AI_AGENT and 14 names that start with CLAUDE on 2026-12-30, by `env`, which say
     # which session the shell belongs to and how that session is set. So every such name is taken out, whatever
-    # it is, apart from the four that say how Claude Code signs in, and to what. Nor are this shell's ways
-    # into GitHub for the session.
-    keep=" CLAUDE_CONFIG_DIR CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_OAUTH_TOKEN "
+    # it is, apart from the ones kept for signing in, which the header lists with what is not known of them. Nor
+    # are this shell's ways into GitHub for the session.
     for name in $(compgen -e); do
-      if [[ "$name" == CLAUDE* || "$name" == AI_AGENT ]] && [[ "$keep" != *" $name "* ]]; then unset "$name"; fi
+      [[ "$name" == CLAUDE* || "$name" == AI_AGENT ]] || continue
+      case "$name" in
+        CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_*|CLAUDE_CODE_CLIENT_*|CLAUDE_CODE_SKIP_*_AUTH) ;;
+        *) unset "$name" ;;
+      esac
     done
     unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN SSH_AUTH_SOCK SSH_AGENT_PID
     mkdir -p "$S/gh-config"
     # The session runs in the background, so that this script can be stopped while it waits: on a signal that
-    # ends it, and on any other end while the session runs, the script sends the session a TERM first. `exec`
+    # ends it, and on any other end while the session runs, the script stops the session first. `exec`
     # makes the id kept the session's own, and not that of a shell around it.
-    session=""
-    trap '[[ -z "$session" ]] || kill "$session" 2>/dev/null' EXIT
+    # A signal can land after the session was started and before the line that keeps its id: `$!` is that id from
+    # the moment of the start, so the trap reads it where `session` is still empty, and writes it to the file too.
+    # What an earlier run on this state left (an id, a report) would be taken for this run's, so it is removed.
+    rm -f "$S/session.pid" "$S/report.txt"
+    session=""; live=""
+    # While the session may be alive, an exit of this script stops it: a TERM, up to five seconds for it to end, and
+    # a KILL if it is still there, since a session that does not end on TERM would go on, paid for, after this
+    # script had gone. The file with its id is removed once the session is gone, and stays where it is not. What
+    # bash says of a child it saw killed is the whole of the command that started it, so stderr is closed for that.
+    stop_session() {
+      set +u
+      [[ -n "$live" ]] || return 0
+      local pid="${session:-$!}" signal tries
+      [[ -n "$pid" ]] || return 0
+      [[ -n "$session" ]] || echo "$pid" > "$S/session.pid"
+      for signal in TERM KILL; do
+        kill -s "$signal" "$pid" 2>/dev/null
+        tries=0; while kill -0 "$pid" 2>/dev/null && [[ $tries -lt 25 ]]; do sleep 0.2; tries=$((tries + 1)); done
+        kill -0 "$pid" 2>/dev/null || break
+      done 2>/dev/null
+      kill -0 "$pid" 2>/dev/null || rm -f "$S/session.pid"
+    }
+    trap stop_session EXIT
     trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
+    live=1
     # The prompt comes before --allowedTools, which would take it for one more tool.
     (cd "$S/work" && PATH="$S/bin:$PATH" GH_CONFIG_DIR="$S/gh-config" exec "$claude" -p "$prompt" --safe-mode --output-format json --permission-prompts none ${model[@]+"${model[@]}"} \
       --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git *),Bash(gh *),Bash(python3 *),Bash(PYTHONDONTWRITEBYTECODE=1 python3 *),Bash(bash *),Bash(/bin/bash *),Bash(shellcheck *),Bash(ls *),Bash(cat *),Bash(mktemp *),Bash(mkdir *),Bash(chmod *),Bash(date *)" \
       < /dev/null) > "$S/session.json" 2> "$S/session.err" &
     session=$!; echo "$session" > "$S/session.pid"
     wait "$session"; code=$?
-    session=""; rm -f "$S/session.pid"
+    live=""; session=""; rm -f "$S/session.pid"
     python3 -c 'import json, sys
 try:
     answer = json.load(open(sys.argv[1]))
@@ -301,15 +348,40 @@ print("session:", answer.get("session_id"), "turns:", answer.get("num_turns"), "
     # Only what ships: a test's stand-in for gh has to print these words to feed the existing scripts. Only lines that are
     # no comment: a header that says what merge-gate.sh decides has to use the word. And `mergeable` only beside a way to ask.
     # Options may stand between `gh` and its subcommand (`gh -R owner/name pr checks`). And each line is matched with its quotes,
-    # commas, and square brackets taken out, so that `["gh", "pr", "checks"]` in a Python script reads as the command it runs.
-    opts='( +-[^ ]+( +[^ -][^ ]*)?)*'
-    reads="gh$opts +pr +checks|gh$opts +run +(list|watch|view)|statusCheckRollup|mergeStateStatus|check-runs|check-suites|commits/[^ ]*/status|gh$opts +api .*pulls/|(gh |--json|--jq|jq |graphql).*mergeable|mergeable.*(gh |--json|--jq|jq |graphql)"
-    bare='{ bare = $0; gsub(/[]["\047,]/, " ", bare); gsub(/  +/, " ", bare) } bare ~ reads && $0 !~ /^[[:space:]]*#/ { print NR ":" $0 }'
+    # commas, square brackets, and parentheses taken out, so that `["gh", "pr", "checks"]` and `gh("pr", "checks")` in a Python
+    # script read as the command they run. `pr checks` needs no `gh` before it: the command may be kept in a variable. Where
+    # `gh` is asked for it is a word of its own, and not the end of one (`though run list`). What an echo or a printf only
+    # prints is not read, wherever the command stands on its line: from that word to the next `;`, `|`, or `&`, unless a `$(`
+    # or a backtick there runs a command. In a Python file a list of words may be written one word on a line, so each line
+    # there is also read together with the seven before it, for the commands that are a run of words (`words`) and not for
+    # the ones that pair two words on a line.
+    opts='( +-[^ ]+( +[^ -][^ ]*)?)*'; gh='(^|[^[:alnum:]_-])gh'
+    words="(^|[^[:alnum:]_-])pr +checks|$gh$opts +pr +status|$gh$opts +run +(list|watch|view)"
+    reads="$words|statusCheckRollup|mergeStateStatus|checkSuites|check[-_]runs|check[-_]suites|commits/.*/status([^[:alnum:]_-]|\$)|actions/runs|$gh$opts +api .*pulls/|($gh |--json|--jq|jq |graphql).*mergeable|mergeable.*($gh |--json|--jq|jq |graphql)"
+    bare='function unprinted(line,    n, i, part, one, out) {
+        n = split(line, part, /[;|&]+/); out = ""
+        for (i = 1; i <= n; i++) {
+          one = " " part[i]
+          if (match(one, /[^[:alnum:]_.$\/-](echo|printf)[[:space:]]/) && substr(one, RSTART) !~ /\$\(|`/) one = substr(one, 1, RSTART)
+          out = (i == 1) ? one : out " ; " one
+        }
+        return out
+      }
+      /^[[:space:]]*#/ { next }
+      { bare = unprinted($0); gsub(/[]["\047,()]/, " ", bare); gsub(/  +/, " ", bare) }
+      bare ~ reads { print NR ":" $0 }
+      py {
+        before = ""; for (i = n - 6; i <= n; i++) if (i > 0) before = before " " kept[i]
+        now = before " " bare; gsub(/  +/, " ", before); gsub(/  +/, " ", now)
+        if (bare !~ words && before !~ words && match(now, words)) print NR ":" $0 "   (read with the lines above it:" substr(now, RSTART, RLENGTH) ")"
+        kept[++n] = bare
+      }'
     again="$(while IFS= read -r f; do
       [[ -f "$J/$f" && "$f" == skills/* && "$f" != *.md ]] || continue
       # The scripts of polish-pr and land-pr are where these reads belong, so a file either skill held at the start is left out. A new file there is read.
       if [[ "$f" == skills/polish-pr/* || "$f" == skills/land-pr/* ]] && git -C "$J" cat-file -e "$start:$f" 2>/dev/null; then continue; fi
-      awk -v reads="$reads" "$bare" "$J/$f" | cut -c1-200 | sed "s|^|$f:|"
+      py=0; if [[ "$f" == *.py ]] || head -n 1 "$J/$f" | grep -q '^#!.*python'; then py=1; fi
+      awk -v reads="$reads" -v words="$words" -v py="$py" "$bare" "$J/$f" | cut -c1-200 | sed "s|^|$f:|"
     done <<<"$touched")"
     if [[ -z "$again" ]]; then ok
     else no "a new or changed script reads a pull request's checks or mergeability for itself: $(cut -d: -f1 <<<"$again" | sort -u | tr '\n' ' ')"; sed 's/^/    /' <<<"$again"; fi

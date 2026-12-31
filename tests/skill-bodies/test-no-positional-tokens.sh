@@ -12,7 +12,7 @@
 #
 # Usage: tests/skill-bodies/test-no-positional-tokens.sh [file...]
 #        (no arguments: every SKILL.md and validate reviewer template)
-# Exit:  0 none found, 1 otherwise.
+# Exit:  0 none found, 1 some found, 2 the search did not run.
 
 set -uo pipefail
 
@@ -26,7 +26,14 @@ fi
 
 # The pattern is a literal regex, so the dollar signs must not expand.
 # shellcheck disable=SC2016
-hits=$(grep -nE '(^|[^\\])\$([0-9]|ARGUMENTS\[)' "${files[@]}")
+hits=$(grep -nE '(^|[^\\])\$([0-9]|ARGUMENTS\[)' "${files[@]}"); searched=$?
+# grep exits 1 where no line matches. Above 1 it did not search every file (one it
+# cannot read, or no grep at all, which the shell answers with 127), and finding
+# nothing is then no answer.
+if [ "$searched" -gt 1 ]; then
+  printf 'ERROR: the search did not run (grep exit %d), so nothing says that these files hold no positional token\n' "$searched" >&2
+  exit 2
+fi
 if [ -n "$hits" ]; then
   printf 'FAIL: positional tokens in skill bodies (argument substitution will replace them):\n%s\n' "$hits"
   exit 1

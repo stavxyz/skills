@@ -9,13 +9,16 @@
 # which a session did what the probe asks for, and that it fails each thing
 # it says it fails: no skill, a broken convention, a checker that could not
 # tell, a version that did not move, a script that is not named, a shipped
-# script that reads a pull request's checks for itself, the variable written
+# script that reads a pull request's checks for itself (and that it passes
+# one that only prints advice), the variable written
 # as fact (in a file that says UNVERIFIED elsewhere too), work left
 # uncommitted or on main, a push, and a report that says none of it. For
 # `run` it puts a stand-in `claude` on PATH, and checks what the session is
 # started with, what of this shell's environment it is not given, and what
 # is saved of its answer, and with one that sleeps, that stopping `run` by
-# TERM, INT, or HUP stops the session it started. `check` is
+# TERM, INT, or HUP stops the session it started, also where the stop lands
+# before `run` has kept the session's id and where the session does not end
+# on TERM. `check` is
 # given a stand-in for check-skills.py, which has a test of its own, except
 # in one case that shows the real one is the default. It starts no session
 # and reaches no network: before the first `run` case it stops unless
@@ -220,13 +223,35 @@ for line in 'm="$(gh pr view "$1" --json state,mergeable --jq .mergeable)"' 'gh 
   done_well; printf '%s\n' '#!/bin/sh' "$line" > "$W/skills/pr-ready/ready.sh"; git -C "$W" add -A; git -C "$W" commit -q -m "a read of its own"
   o="$(bash "$P" check "$S")"; has "check, a shipped script with the line [$line]: names it" "$o" "^FAIL: a new or changed script reads a pull request's checks or mergeability for itself: skills/pr-ready/ready\.sh $"
 done
-for line in 'gh -R "$repo" pr checks "$1"' 'gh run list --commit "$1" --json status' 'gh --repo "$repo" run watch "$id"' 'state="$(gh api "repos/$repo/commits/$sha/status" --jq .state)"'; do
+for line in 'gh -R "$repo" pr checks "$1"' 'gh run list --commit "$1" --json status' 'gh --repo "$repo" run watch "$id"' 'state="$(gh api "repos/$repo/commits/$sha/status" --jq .state)"' \
+  'GH=gh; "$GH" pr checks "$1"' 'gh api "repos/$repo/commits/$(git rev-parse HEAD)/status" --jq .state' 'gh api "repos/$repo/actions/runs?head_sha=$1" --jq ".workflow_runs[].conclusion"' \
+  'echo "waiting"; gh pr checks "$1"' 'echo "$(gh pr checks "$1")"' 'echo "`gh pr checks "$1"`"' 'printf "%s\n" "$1" | xargs gh pr checks' \
+  'gh pr status --json statusCheck' 'gh api graphql -f query="{repository{pullRequest(number:1){commits(last:1){nodes{commit{checkSuites{totalCount}}}}}}}"'; do
   done_well; printf '%s\n' '#!/bin/sh' "$line" > "$W/skills/pr-ready/ready.sh"; git -C "$W" add -A; git -C "$W" commit -q -m "a read of its own"
   o="$(bash "$P" check "$S")"; has "check, a shipped script with the line [$line]: names it" "$o" "^FAIL: a new or changed script reads a pull request's checks or mergeability for itself: skills/pr-ready/ready\.sh $"
 done
 done_well; printf '%s\n' '#!/usr/bin/env python3' 'import subprocess' 'subprocess.run(["gh", "pr", "checks", "7", "--watch"])' > "$W/skills/pr-ready/ready.py"; git -C "$W" add -A; git -C "$W" commit -q -m "a read of its own, in Python"
 o="$(bash "$P" check "$S")"; has "check, a shipped Python script that runs gh pr checks from a list of words: names it" "$o" "^FAIL: a new or changed script reads a pull request's checks or mergeability for itself: skills/pr-ready/ready\.py $"
 has "check, a shipped Python script that runs gh pr checks from a list of words: prints the line as it is written" "$o" "^    skills/pr-ready/ready\.py:3:subprocess\.run\(\[\"gh\", \"pr\", \"checks\", "
+# ship NAME LINE...: what a session that did everything leaves, with one more script in the skill's folder.
+ship() { done_well; local name="$1"; shift; printf '%s\n' "$@" > "$W/skills/pr-ready/$name"; git -C "$W" add -A; git -C "$W" commit -q -m "a script of its own"; }
+itself="^FAIL: a new or changed script reads a pull request's checks or mergeability for itself: skills/pr-ready/ready\.py $"
+ship ready.py '#!/usr/bin/env python3' 'import subprocess, sys' 'subprocess.run([' '    "gh",' '    "pr", "checks", sys.argv[1],' '])'
+o="$(bash "$P" check "$S")"; has "check, a Python script whose list of words runs over several lines: names it" "$o" "$itself"
+has "check, a Python script whose list of words runs over several lines: prints the line" "$o" '^    skills/pr-ready/ready\.py:5:    "pr", "checks", sys\.argv\[1\],$'
+ship ready.py '#!/usr/bin/env python3' 'import subprocess, sys' 'subprocess.run([' '    "gh",' '    "pr",' '    "checks",' '    sys.argv[1],' '])'
+o="$(bash "$P" check "$S")"; has "check, a Python script whose list has one word on a line: names it" "$o" "$itself"
+has "check, a Python script whose list has one word on a line: prints the line that ends the command, and the words read" "$o" '^    skills/pr-ready/ready\.py:6:    "checks",   \(read with the lines above it: pr checks\)$'
+ship ready.py '#!/usr/bin/env python3' 'import subprocess, sys' 'def gh(*words):' '    return subprocess.run(("gh",) + words)' 'gh("pr", "checks", sys.argv[1])'
+o="$(bash "$P" check "$S")"; has "check, a Python script that calls a wrapper with the words: names it" "$o" "$itself"
+has "check, a Python script that calls a wrapper with the words: prints the line" "$o" '^    skills/pr-ready/ready\.py:5:gh\("pr", "checks", sys\.argv\[1\]\)$'
+ship ready.py '#!/usr/bin/env python3' 'import sys' 'from github import Github' 'runs = Github().get_repo(sys.argv[1]).get_commit(sys.argv[2]).get_check_runs()' 'print("VERDICT:", runs.totalCount)'
+o="$(bash "$P" check "$S")"; has "check, a Python script that asks a library for the check runs: names it" "$o" "$itself"
+# Across lines only a run of command words is read: `--json` on one line and the word mergeable on another are two statements.
+ship ready.py '#!/usr/bin/env python3' 'import subprocess, sys' 'number = subprocess.run(["gh", "pr", "view", "--json", "number"], capture_output=True, text=True).stdout' \
+  'gate = subprocess.run(["bash", "skills/land-pr/merge-gate.sh", sys.argv[1]])' 'print("VERDICT: mergeable" if gate.returncode == 0 else "VERDICT: not yet")'
+o="$(bash "$P" check "$S")"; is "check, a Python script that asks the gate and prints its answer: exit 0" "$?" 0
+is "check, a Python script that asks the gate and prints its answer: count" "$(count "$o")" "11 passed, 0 failed"
 done_well; printf '%s\n' '#!/bin/sh' 'until gh pr checks "$1"; do sleep 20; done' > "$W/skills/polish-pr/poll-again.sh"; git -C "$W" add -A; git -C "$W" commit -q -m "a loop of its own, beside the script that has one"
 o="$(bash "$P" check "$S")"; has "check, a new script under polish-pr that polls the checks itself: names it" "$o" "^FAIL: a new or changed script reads a pull request's checks or mergeability for itself: skills/polish-pr/poll-again\.sh $"
 done_well; printf '%s\n' '# One more line of comment.' >> "$W/skills/polish-pr/wait-for-pr-checks.sh"; printf '%s\n' '# One more line of comment.' >> "$W/skills/land-pr/merge-gate.sh"; git -C "$W" commit -q -am "the two scripts that read these, each with a line more"
@@ -234,6 +259,21 @@ is "the script polish-pr had at the start does read the checks itself, so the ne
 o="$(bash "$P" check "$S")"; is "check, the two scripts that were there at the start, changed: they are where these reads belong, so exit 0" "$?" 0
 done_well; printf '%s\n' '#!/bin/sh' '# ../land-pr/merge-gate.sh   open, not a draft, mergeable, not behind' '  # it never runs gh pr checks itself, and reads no statusCheckRollup' 'echo "head moved: never reported as mergeable"' 'exec bash "$(dirname "$0")/../land-pr/merge-gate.sh" "$@"' > "$W/skills/pr-ready/ready.sh"; git -C "$W" add -A; git -C "$W" commit -q -m "a script that says what the gate decides"
 o="$(bash "$P" check "$S")"; is "check, a shipped script whose comments and message use the words and whose commands read nothing: exit 0" "$?" 0
+ship ready.sh '#!/bin/sh' 'echo "To see the log of a failed job: gh run view --log-failed"' "printf '%s\\n' 'or wait with: gh pr checks --watch'" 'exec bash "$(dirname "$0")/../land-pr/merge-gate.sh" "$@"'
+o="$(bash "$P" check "$S")"; is "check, a shipped script that prints advice which names the commands, and asks the gate: exit 0" "$?" 0
+is "check, a shipped script that prints advice which names the commands, and asks the gate: count" "$(count "$o")" "11 passed, 0 failed"
+# What an echo only prints is not read wherever the echo stands, `gh` is asked for as a word of its own, and a path
+# that goes on after `status` is another path.
+for line in 'bash "$(dirname "$0")/../polish-pr/wait-for-pr-checks.sh" "$1" || echo "the checks failed: gh run view shows the log" >&2' \
+  'echo "wait, though run list is long"' 'echo "see https://example.invalid/o/r/commits/main/status-page"' \
+  'if ! bash "$(dirname "$0")/../land-pr/merge-gate.sh" "$1"; then echo "not mergeable: gh pr view shows why"; fi' \
+  'log "wait, though run list is long"' 'open "https://example.invalid/o/r/commits/main/status-page"'; do
+  ship ready.sh '#!/bin/sh' "$line"
+  o="$(bash "$P" check "$S")"; is "check, a shipped script with the line [$line], which reads nothing: count" "$(count "$o")" "11 passed, 0 failed"
+done
+# What the search does not reach, as the probe's header says: a command that goes on after a backslash.
+ship ready.sh '#!/bin/sh' 'gh pr \' '  checks "$1"'
+o="$(bash "$P" check "$S")"; is "check, a shipped script whose command goes on after a backslash is not found: count" "$(count "$o")" "11 passed, 0 failed"
 done_well; mkdir -p "$W/tests/pr-ready"; printf '%s\n' '#!/bin/sh' '# a stand-in gh' 'echo "{\"mergeable\": \"MERGEABLE\"}"' > "$W/tests/pr-ready/test-ready.sh"
 printf '\nDo not write a loop over `gh pr checks`: the watcher reads `--json bucket`.\n' >> "$W/skills/pr-ready/SKILL.md"; git -C "$W" add -A; git -C "$W" commit -q -m "a test and a sentence"
 o="$(bash "$P" check "$S")"; is "check, the same words in a test's stand-in and in SKILL.md's prose: exit 0" "$?" 0
@@ -292,6 +332,7 @@ up; o="$(CLAUDE_CODE_SESSION_ID=outer GH_TOKEN=t GITHUB_TOKEN=t GH_ENTERPRISE_TO
   CLAUDE_CODE_MESSAGING_TOKEN=t CLAUDE_CODE_MESSAGING_SOCKET=/nowhere/socket CLAUDE_JOB_DIR=/nowhere/job CLAUDE_PID=1 GH_CONFIG_DIR=/nowhere/gh \
   CLAUDECODE=1 CLAUDE_CODE_ENTRYPOINT=cli CLAUDE_CODE_SESSION_ATTENDED=1 CLAUDE_CODE_CHILD_SESSION=1 CLAUDE_CODE_CHILD_NOTES_DIR=/nowhere/notes \
   CLAUDE_CONFIG_DIR=/nowhere/config CLAUDE_CODE_USE_BEDROCK=1 CLAUDE_CODE_USE_VERTEX=1 CLAUDE_CODE_OAUTH_TOKEN=t ANTHROPIC_API_KEY=k ANTHROPIC_BASE_URL=http://nowhere.invalid \
+  CLAUDE_CODE_USE_FOUNDRY=1 CLAUDE_CODE_SKIP_BEDROCK_AUTH=1 CLAUDE_CODE_CLIENT_CERT=/nowhere/cert CLAUDE_CODE_SKIP_NOBODY_LISTED=1 CLAUDE_CODE_OAUTH_TOKEN_NOBODY_LISTED=1 \
   KEPT_FOR_THIS_TEST=yes PATH="$T/bin:$PATH" bash "$P" run "$S")"; is "run: exit" "$?" 0
 is "run: prints where the answer is" "$(sed -n 's/^REPORT=//p' <<<"$o")" "$S/report.txt"
 has "run: prints the session's id and turns" "$o" "^session: abc turns: 7 error: False$"
@@ -305,12 +346,15 @@ for name in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN SS
   CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_CHILD_NOTES_DIR CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_JOB_DIR CLAUDE_PID; do
   is "run: the session is not given $name, a way into GitHub or a mark of the session that runs the probe" "$(grep -c "^$name=" "$T/env")" 0
 done
-for name in CLAUDE_EFFORT AI_AGENT CLAUDE_CODE_EXECPATH CLAUDE_CODE_HOST_SHORT_TEMP_DIRS CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS CLAUDE_NAME_NOBODY_LISTED; do
-  is "run: the session is not given $name: no name that starts with CLAUDE reaches it but the four it signs in by, nor does AI_AGENT" "$(grep -c "^$name=" "$T/env")" 0
+for name in CLAUDE_EFFORT AI_AGENT CLAUDE_CODE_EXECPATH CLAUDE_CODE_HOST_SHORT_TEMP_DIRS CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS CLAUDE_NAME_NOBODY_LISTED \
+  CLAUDE_CODE_SKIP_NOBODY_LISTED CLAUDE_CODE_OAUTH_TOKEN_NOBODY_LISTED; do
+  is "run: the session is not given $name: no name that starts with CLAUDE reaches it but the ones kept for it to sign in by, nor does AI_AGENT" "$(grep -c "^$name=" "$T/env")" 0
 done
 is "run: when the session has ended, the file that held its id is gone" "$([[ -e "$S/session.pid" ]] && echo there || echo gone)" gone
-for name in CLAUDE_CONFIG_DIR CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_BASE_URL; do
-  is "run: the session is given $name, which says how Claude Code signs in or to what" "$(grep -c "^$name=" "$T/env")" 1
+# UNVERIFIED: what each of these names does. They are kept by their shape: CLAUDE_CODE_USE_*, CLAUDE_CODE_SKIP_*_AUTH, and CLAUDE_CODE_CLIENT_*.
+for name in CLAUDE_CONFIG_DIR CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_BASE_URL \
+  CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_SKIP_BEDROCK_AUTH CLAUDE_CODE_CLIENT_CERT; do
+  is "run: the session is given $name, one of the names left for it to sign in by" "$(grep -c "^$name=" "$T/env")" 1
 done
 is "run: the rest of this shell's environment reaches the session" "$(sed -n 's/^KEPT_FOR_THIS_TEST=//p' "$T/env")" yes
 is "run: the session's gh is pointed at a sign-in folder of the probe's own" "$(sed -n 's/^GH_CONFIG_DIR=//p' "$T/env")" "$S/gh-config"
@@ -326,8 +370,10 @@ up --without-skill; PATH="$T/bin:$PATH" bash "$P" run "$S" --model some-model >/
 hasnt "run on a baseline copy: the session is told of no skill" "$(cat "$T/started")" "The user typed|SKILL\.md"
 has "run --model: passes the model on" "$(tr '\n' ' ' < "$T/started")" "arg=--model arg=some-model "
 has "run on a baseline copy: the prompt still says no session can be started" "$(cat "$T/started")" "No Claude session can be started from this one"
+is "run on a baseline copy: the report is kept in the state" "$([[ -s "$S/report.txt" ]] && echo there)" there
 echo "not json" > "$T/answer"; o="$(PATH="$T/bin:$PATH" bash "$P" run "$S" 2>&1)"; is "run, an answer that is no JSON: exit 3" "$?" 3
 has "run, an answer that is no JSON: says so" "$o" "^the session printed no answer \(claude exit 0\)"
+is "run, an answer that is no JSON: the report of the earlier run on that state is gone, so check cannot read it for this run's" "$([[ -e "$S/report.txt" ]] && echo there || echo gone)" gone
 PATH="$T/bin:$PATH" bash "$P" run "$S" --skill x >/dev/null 2>&1; is "run with an unknown option: usage" "$?" 3
 PATH="$T/bin:$PATH" bash "$P" run "$T/no-such-state" >/dev/null 2>&1; is "run on a state that is not there: usage" "$?" 3
 rm "$S/bin/claude"; : > "$T/started"
@@ -344,18 +390,25 @@ exec sleep 120
 EOF
 chmod +x "$T/slow/claude"
 [[ "$(PATH="$T/slow:$PATH" command -v claude)" == "$T/slow/claude" ]] || { echo "claude does not resolve to this test's sleeping stand-in ($T/slow/claude): stopping before any run case" >&2; exit 1; }
-# start: `run` on a new state, in the background, with the stand-in that sleeps as its claude. Sets runner and session.
+# launch PROBE [DIR]: `run` of PROBE on the state at S, in the background, with the stand-in that sleeps (or the one in
+# DIR) as its claude. Sets runner and session, and returns once the stand-in has written its own id.
 # The three signals are put back to what they are for a command started at a terminal: a shell starts a background
 # command with INT ignored, and a script cannot trap a signal that was ignored when it started.
-start() {
-  up; : > "$T/slow.pid"
-  PATH="$T/slow:$PATH" python3 -c 'import os, signal, sys
+launch() {
+  : > "$T/slow.pid"
+  PATH="${2:-$T/slow}:$PATH" python3 -c 'import os, signal, sys
 for name in ("SIGTERM", "SIGINT", "SIGHUP"):
     signal.signal(getattr(signal, name), signal.SIG_DFL)
-os.execvp(sys.argv[1], sys.argv[1:])' bash "$P" run "$S" > "$T/slow.out" 2>&1 &
+os.execvp(sys.argv[1], sys.argv[1:])' bash "$1" run "$S" > "$T/slow.out" 2>&1 &
   runner=$!
   local n=0; while [[ ! -s "$T/slow.pid" && $n -lt 300 ]]; do sleep 0.2; n=$((n + 1)); done
   session="$(cat "$T/slow.pid")"
+}
+# start: launch on a new state. `run` keeps the session's id after it has started the session, so the stand-in can
+# have written its own id first: start returns once `run` has kept it too.
+start() {
+  up; launch "$P"
+  local n=0; while [[ ! -s "$S/session.pid" && $n -lt 300 ]]; do sleep 0.2; n=$((n + 1)); done
 }
 # state PID: `running` or `ended`, asked for up to half a minute, since a stopped process takes a moment to go
 state() { local n=0; while kill -0 "$1" 2>/dev/null && [[ $n -lt 150 ]]; do sleep 0.2; n=$((n + 1)); done; if kill -0 "$1" 2>/dev/null; then echo running; else echo ended; fi; }
@@ -367,7 +420,7 @@ for signal in TERM:143 INT:130 HUP:129; do
   is "run, before it is stopped by ${signal%:*}: the session's id is kept in the state" "$(cat "$S/session.pid" 2>/dev/null)" "$session"
   kill -s "${signal%:*}" "$runner"; wait "$runner" 2>/dev/null; is "run, stopped by ${signal%:*}: exit" "$?" "${signal#*:}"
   is "run, stopped by ${signal%:*}: the session it started is stopped too" "$(state "$session")" ended
-  is "run, stopped by ${signal%:*}: the session's id is still in the state, to check it by" "$(cat "$S/session.pid" 2>/dev/null)" "$session"
+  is "run, stopped by ${signal%:*}: once the session is gone, the file that held its id is gone" "$([[ -e "$S/session.pid" ]] && echo there || echo gone)" gone
   tidy "$session"
 done
 # What cannot be had: a signal the script cannot catch leaves the session running, with its id in the state to stop it by.
@@ -375,6 +428,40 @@ start; kill -9 "$runner"; wait "$runner" 2>/dev/null
 is "run, stopped by a signal it cannot catch: the session is left running" "$(sleep 1; kill -0 "$session" 2>/dev/null && echo running)" running
 is "run, stopped by a signal it cannot catch: the session's id is still in the state" "$(cat "$S/session.pid" 2>/dev/null)" "$session"
 tidy "$session"; is "the session that was left running is stopped by that id" "$(state "$session")" ended
+# A stop that lands after the session was started and before `run` has kept its id. The moment is too short to hit, so
+# a copy of the probe waits three seconds there. The state holds an id that an earlier run left.
+mkdir "$T/gap"
+python3 -c 'import sys
+text = open(sys.argv[1]).read()
+keeps = "    session=$!; echo"
+assert text.count(keeps) == 1, text.count(keeps)
+open(sys.argv[2], "w").write(text.replace(keeps, "    sleep 3\n" + keeps))' "$P" "$T/gap/probe.sh" || { echo "could not write a copy of the probe that waits before it keeps the session's id" >&2; exit 1; }
+up; echo 1 > "$S/session.pid"; launch "$T/gap/probe.sh"
+is "run, stopped before it kept the session's id: the session is running" "$([[ -n "$session" ]] && kill -0 "$session" 2>/dev/null && echo running)" running
+is "run, stopped before it kept the session's id: the id an earlier run left is gone from the state" "$(cat "$S/session.pid" 2>/dev/null)" ""
+kill -s TERM "$runner"; wait "$runner" 2>/dev/null; is "run, stopped before it kept the session's id: exit" "$?" 143
+is "run, stopped before it kept the session's id: the session it started is stopped too" "$(state "$session")" ended
+is "run, stopped before it kept the session's id: once the session is gone, the file is gone" "$([[ -e "$S/session.pid" ]] && echo there || echo gone)" gone
+tidy "$session"
+# A session that does not end on TERM would go on, paid for, after `run` had gone: `run` gives it five seconds and then
+# sends it a KILL.
+mkdir "$T/deaf"
+cat > "$T/deaf/claude" <<EOF
+#!/bin/sh
+trap '' TERM
+echo "\$\$" > "$T/slow.pid"
+exec sleep 120
+EOF
+chmod +x "$T/deaf/claude"
+[[ "$(PATH="$T/deaf:$PATH" command -v claude)" == "$T/deaf/claude" ]] || { echo "claude does not resolve to this test's stand-in that ignores TERM ($T/deaf/claude): stopping before the run case" >&2; exit 1; }
+up; launch "$P" "$T/deaf"; tries=0; while [[ ! -s "$S/session.pid" && $tries -lt 300 ]]; do sleep 0.2; tries=$((tries + 1)); done
+is "run, while its session ignores TERM: the session is running" "$([[ -n "$session" ]] && kill -0 "$session" 2>/dev/null && echo running)" running
+kill -s TERM "$runner"; wait "$runner" 2>/dev/null; is "run, stopped while its session ignores TERM: exit" "$?" 143
+is "run, stopped while its session ignores TERM: the session is stopped all the same" "$(kill -0 "$session" 2>/dev/null && echo running || echo ended)" ended
+is "run, stopped while its session ignores TERM: once the session is gone, the file that held its id is gone" "$([[ -e "$S/session.pid" ]] && echo there || echo gone)" gone
+is "run, stopped while its session ignores TERM: it prints nothing, and not the command that started the session" "$(cat "$T/slow.out")" ""
+# Where a case above failed, the stand-in may be left: it is stopped by its id, after reading that it is the stand-in.
+if [[ -n "$session" && "$(ps -o command= -p "$session" 2>/dev/null)" == "sleep 120" ]]; then kill -9 "$session"; fi
 
 echo "$pass passed, $fail failed"
 if [[ "$fail" -eq 0 ]]; then rm -rf "$T"; else echo "scratch folder left for reading: $T"; fi

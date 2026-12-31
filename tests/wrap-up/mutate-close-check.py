@@ -18,9 +18,20 @@ rewritten. The unchanged script is run first: if its test fails, no
 mutation's result would mean anything, and the run stops. Nothing in the
 repository is changed. Every test run gets its own
 process group, which is stopped when the run ends or when this script is
-interrupted, and its own temp folder inside the scratch folder, which is left
-under the system temp folder. A test that is stopped cannot make readable
-again a folder it had locked, so this script does that for it.
+interrupted, and its own folder, with a temp folder in it, inside a scratch
+folder that this script makes under the system temp folder. A test that is
+stopped cannot make readable again a folder it had locked, so this script
+does that for it.
+
+A test's folder holds everything its test wrote, and is removed as soon as
+the test has ended, unless a printed line names it: the folder of a MISSED
+or a KILLED mutation stays to be read, and so does the one of the unchanged
+script when its test fails. When the run ends, by its verdict, by an error,
+or by an interrupt, every test's folder that no line names is removed, and
+the scratch folder with them when nothing is left in it. Where something
+stays, a line `kept<TAB>the scratch folder<TAB>N folder(s) named above` is
+printed before the verdict. A run that is ended by SIGKILL removes nothing
+more: the folders of the tests that were running then are left.
 
 --fuzz       break tests/wrap-up/fuzz-branches.py, the check that judges
              `branches` on random histories, and run test-fuzz-branches.sh
@@ -51,11 +62,13 @@ unchanged script.
 """
 import concurrent.futures
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = "skills/wrap-up/close-check.py"
@@ -405,6 +418,7 @@ LIVE = set()   # the process groups of the tests that are running now
 LIVE_LOCK = threading.Lock()
 STOPPING = threading.Event()
 STARTING = False   # the main thread is between starting a test and noting its process group
+NAMED = set()   # the folders of the tests that a printed line names: they stay to be read
 
 
 class Interrupted(Exception):
@@ -452,16 +466,48 @@ def stop_all():
             stop_group(pgid)
 
 
+def discard(d):
+    """Removes the folder of a test that has ended and that no printed line names, having opened what the test
+    had locked. shutil.rmtree follows no link, so nothing outside the folder is removed, and a link that stands
+    where the folder was is left as it is."""
+    if os.path.islink(d) or not os.path.isdir(d):
+        return
+    unlock(d)
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def finish(scratch):
+    """Ends a run: removes every test's folder in the scratch folder that no printed line names, and the scratch
+    folder itself when nothing is left in it. Where something is left, a line says where, and it is printed before
+    the verdict. A test's folder is made under the same lock, so none appears while these are removed. A test
+    that was stopped a moment ago may still write a file as its folder is emptied, so what is left is tried
+    again."""
+    with LIVE_LOCK:
+        for _ in range(10):
+            try:
+                names = os.listdir(scratch)
+            except OSError:
+                return   # it is gone already, or was never made
+            rest = [name for name in names if os.path.join(scratch, name) not in NAMED]
+            for name in rest:
+                if name.startswith("mut."):   # what run_test made, and nothing else
+                    discard(os.path.join(scratch, name))
+            try:
+                os.rmdir(scratch)
+                return
+            except OSError:
+                if not rest or not any(os.path.lexists(os.path.join(scratch, name)) for name in rest):
+                    break
+                time.sleep(0.2)
+        named = sum(os.path.join(scratch, name) in NAMED for name in names)
+        more = len([name for name in rest if os.path.lexists(os.path.join(scratch, name))])
+        print(f"kept\t{scratch}\t{named} folder(s) named above{f', and {more} that could not be removed' if more else ''}", flush=True)
+
+
 def run_test(script, test, beside, scratch):
     """(exit code or None if it hung, FAIL lines, the folder it ran in) for one copy of the script.
     beside is ((path, text), ...) for what else the test reads: every run gets the text that
     was read when this script started, whatever the file holds by now."""
-    d = tempfile.mkdtemp(prefix="mut.", dir=scratch)
-    for rel, text in ((SCRIPT, script), (TEST, test), *beside):
-        os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
-        with open(os.path.join(d, rel), "w") as f:
-            f.write(text)
-    os.mkdir(os.path.join(d, "tmp"))
     # The signals are not blocked for this: a test started with them blocked would inherit
     # that, and could not stop its own processes.
     global STARTING
@@ -469,6 +515,15 @@ def run_test(script, test, beside, scratch):
     with LIVE_LOCK:
         if STOPPING.is_set():
             raise Interrupted()
+        # The folder is made under the lock: the end of a run removes folders under it, and must not miss one.
+        d = tempfile.mkdtemp(prefix="mut.", dir=scratch)
+        for rel, text in ((SCRIPT, script), (TEST, test), *beside):
+            os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+            with open(os.path.join(d, rel), "w") as f:
+                f.write(text)
+        # A temp folder for this test alone: several tests run at a time, each is stopped by its process group
+        # and unlocked by its folder, and what one leaves there goes when its folder is removed.
+        os.mkdir(os.path.join(d, "tmp"))
         STARTING = in_main
         try:
             proc = subprocess.Popen(["bash", os.path.join(d, TEST)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -505,16 +560,21 @@ def stopped_by(code, fails):
 
 
 def try_one(label, old, new, script, test, beside, scratch):
+    """(the state, the label, what the line says of it, and the test's folder where the line names it) for one
+    mutation. A folder that the line does not name is removed here. One that it names is kept by whoever prints
+    the line: a result that an interrupt leaves unprinted names nothing."""
     if script.count(old) != 1:
-        return "STALE", label, f"its text occurs {script.count(old)} time(s) in {SCRIPT}"
+        return "STALE", label, f"its text occurs {script.count(old)} time(s) in {SCRIPT}", None
     code, fails, d = run_test(script.replace(old, new), test, beside, scratch)
     if code is None:
-        return "HUNG", label, f"the test did not finish in {TIMEOUT}s"
+        discard(d)
+        return "HUNG", label, f"the test did not finish in {TIMEOUT}s", None
     if code == 0:
-        return "MISSED", label, d
+        return "MISSED", label, d, d
     if stopped_by(code, fails):
-        return "KILLED", label, f"signal {stopped_by(code, fails)} stopped the test, in {d}"
-    return "CAUGHT", label, fails[0][:120] if fails else f"the test exited {code}"
+        return "KILLED", label, f"signal {stopped_by(code, fails)} stopped the test, in {d}", d
+    discard(d)
+    return "CAUGHT", label, fails[0][:120] if fails else f"the test exited {code}", None
 
 
 def main(argv):
@@ -544,33 +604,45 @@ def main(argv):
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     try:
-        return mutate(chosen, script, test, beside, scratch, jobs)
+        code, verdict = mutate(chosen, script, test, beside, scratch, jobs)
+        finish(scratch)
     except Interrupted:
         stop_all()
         unlock(scratch)
+        finish(scratch)
         print("VERDICT: error (interrupted)", flush=True)
         os._exit(3)   # worker threads may still be reading from the tests that were just stopped
+    except BaseException:   # an error of Python's: the run ends all the same, and leaves no folder that no line names
+        STOPPING.set()
+        stop_all()
+        finish(scratch)
+        raise
+    print(verdict)
+    return code
 
 
 def mutate(chosen, script, test, beside, scratch, jobs):
+    """(the exit code, the verdict) of a run, which prints a line for each mutation and leaves the verdict to its
+    caller: what the run's end says of the folders it keeps comes before it."""
     code, fails, d = run_test(script, test, beside, scratch)
     if code != 0:
+        NAMED.add(d)
         why = ("did not finish" if code is None else f"was stopped by signal {stopped_by(code, fails)}" if stopped_by(code, fails)
                else f"exited {code}" + (f": {fails[0][:120]}" if fails else ""))
-        print(f"VERDICT: error (the test fails on the unchanged script, in {d}: it {why})")
-        return 3
+        return 3, f"VERDICT: error (the test fails on the unchanged script, in {d}: it {why})"
+    discard(d)
     counts = {"CAUGHT": 0, "MISSED": 0, "HUNG": 0, "STALE": 0, "KILLED": 0}
     # No `with`: leaving one on an interrupt would wait for every running test to finish.
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
-    for state, label, detail in pool.map(lambda m: try_one(*m, script, test, beside, scratch), chosen):
+    for state, label, detail, named in pool.map(lambda m: try_one(*m, script, test, beside, scratch), chosen):
         counts[state] += 1
+        if named:
+            NAMED.add(named)
         print(f"{state}\t{label}\t{detail}", flush=True)
     pool.shutdown()
     if counts["MISSED"] or counts["HUNG"] or counts["STALE"] or counts["KILLED"]:
-        print(f"VERDICT: {counts['MISSED']} missed, {counts['HUNG']} hung, {counts['STALE']} stale, {counts['KILLED']} stopped by a signal")
-        return 1
-    print(f"VERDICT: all {counts['CAUGHT']} mutations caught")
-    return 0
+        return 1, f"VERDICT: {counts['MISSED']} missed, {counts['HUNG']} hung, {counts['STALE']} stale, {counts['KILLED']} stopped by a signal"
+    return 0, f"VERDICT: all {counts['CAUGHT']} mutations caught"
 
 
 if __name__ == "__main__":

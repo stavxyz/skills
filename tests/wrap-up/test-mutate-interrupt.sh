@@ -2,7 +2,7 @@
 # test-mutate-interrupt.sh: does mutate-close-check.py stop its tests when it is interrupted?
 #
 # Usage: tests/wrap-up/test-mutate-interrupt.sh
-# Seven checks of the harness, the first two on a run of two mutations:
+# Eight checks of the harness, the first two on a run of two mutations:
 #   1. SIGTERM while the unchanged script's test is running. The main thread
 #      is waiting on that test, and stops it as it unwinds.
 #   2. SIGTERM after the mutation runs have started. Worker threads are
@@ -17,6 +17,9 @@
 #      A signal that stopped one command inside a test is not seen.
 #   7. What the test reads beside the script is the text read at the start,
 #      for every run.
+#   8. What a run leaves in the temp folder: nothing where every mutation is
+#      caught, the folder of a MISSED mutation and no other, with a line that
+#      says where before the verdict, and nothing after an interrupt.
 # In 1 and 2 the harness must exit 3 and end with
 # `VERDICT: error (interrupted)`, and the processes of its tests that were
 # listed just before the signal must be gone five seconds after it exits.
@@ -68,10 +71,11 @@ interrupt() {
   is "$name: last line" "$(tail -n 1 "$dir.out")" "VERDICT: error (interrupted)"
   is "$name: the processes listed before the signal were gone five seconds after the harness" "$left" ""
   is "$name: no process is left in its scratch folder" "$(python3 "$C" processes "$dir" 2>&1 | tail -n 1)" "VERDICT: clean"
+  is "$name: no line names a test's folder, and none is left in the temp folder" "$(grep -c '^kept' "$dir.out") $(find "$dir" -maxdepth 1 -name 'mutate-close-check.*' | wc -l | tr -d ' ')" "0 0"
 }
 
 a_test_is_running() { python3 "$C" processes "$1" >/dev/null 2>&1; [[ $? -eq 1 ]]; }
-# The first folder is the unchanged script's run; a second one is a mutation's.
+# The folder of the unchanged script's run is removed once its test has passed, so two folders are the two mutations'.
 mutations_have_started() { [[ "$(find "$1" -maxdepth 2 -name 'mut.*' | wc -l)" -ge 2 ]] && a_test_is_running "$1"; }
 
 interrupt "during the unchanged script's test" control 120 a_test_is_running
@@ -160,15 +164,15 @@ esac
 beside = ((harness.BESIDE[0], "as it was read\n"),)
 for new in ("stops-itself", "stops-its-last-command", "fails-and-says-so", "fails-with-a-high-code-and-says-so", "fails-without-a-word",
             "exits-255-without-a-word", "loses-a-command-to-a-signal", "plain"):
-    state, _, detail = harness.try_one(new, "plain", new, "plain\n", test, beside, scratch)
+    state, _, detail, _ = harness.try_one(new, "plain", new, "plain\n", test, beside, scratch)
     print(new, state, "" if state == "MISSED" else detail.split(", in ")[0])
 
 
 def verdict(mutations, script="plain\n"):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        code = harness.mutate([(new, "plain", new) for new in mutations], script, test, beside, scratch, 2)
-    print("run", "+".join(mutations), code, re.sub(r", in \S+:", ":", out.getvalue().strip().split("\n")[-1]))
+        code, said = harness.mutate([(new, "plain", new) for new in mutations], script, test, beside, scratch, 2)
+    print("run", "+".join(mutations), code, re.sub(r", in \S+:", ":", said))
 
 
 verdict(["fails-and-says-so", "fails-without-a-word"])
@@ -187,6 +191,36 @@ is "a test that passes on a changed script has MISSED it, and each run was given
 is "a run in which every mutation is caught: exit 0" "$(grep '^run fails-and-says-so+fails-without-a-word ' <<<"$toy")" "run fails-and-says-so+fails-without-a-word 0 VERDICT: all 2 mutations caught"
 is "a run in which a signal stopped one test: exit 1, and the verdict counts it" "$(grep '^run fails-and-says-so+stops-itself ' <<<"$toy")" "run fails-and-says-so+stops-itself 1 VERDICT: 0 missed, 0 hung, 0 stale, 1 stopped by a signal"
 is "a signal that stops the unchanged script's test: exit 3, and the verdict names the signal" "$(grep '^run fails-and-says-so 3 ' <<<"$toy")" "run fails-and-says-so 3 VERDICT: error (the test fails on the unchanged script: it was stopped by signal 15)"
+
+# What a run leaves in the temp folder. A toy repository stands for this one: its test fails when its script holds `broken`, and
+# leaves a locked folder in its temp folder, as a test that is stopped does. Each run is given a temp folder of its own.
+toyroot="$T/toy-root"; mkdir -p "$toyroot/skills/wrap-up" "$toyroot/tests/wrap-up" "$T/tmp-caught" "$T/tmp-missed"
+echo plain > "$toyroot/skills/wrap-up/close-check.py"; echo beside > "$toyroot/skills/wrap-up/SKILL.md"; echo beside > "$toyroot/tests/wrap-up/probe-processes-names.py"
+printf '%s\n' 'here="$(cd "$(dirname "$0")/../.." && pwd)"' 'mkdir -p "$TMPDIR/made/locked"; echo x > "$TMPDIR/made/locked/file"; chmod 000 "$TMPDIR/made/locked"' \
+  'case "$(cat "$here/skills/wrap-up/close-check.py")" in *broken*) echo "FAIL: it is broken"; exit 1;; esac' > "$toyroot/tests/wrap-up/test-close-check.sh"
+# ran TMPDIR TEXT...: a run of the harness on the toy repository, with one mutation for each text, which takes the place of
+# `plain` in the script. What the run printed, and its exit code on a last line.
+ran() {
+  TMPDIR="$1" PYTHONDONTWRITEBYTECODE=1 python3 - "$H" "$toyroot" "${@:2}" 2>&1 <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("harness", sys.argv[1])
+harness = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(harness)
+harness.ROOT = sys.argv[2]
+harness.MUTATIONS = [(f"toy: {new}", "plain", new) for new in sys.argv[3:]]
+code = harness.main(["mutate-close-check.py", "--jobs", "2"])
+sys.stdout.flush()
+print(f"exit {code}")
+PYEOF
+}
+caught="$(ran "$T/tmp-caught" broken-one broken-two)"
+is "a run in which every mutation is caught: the verdict is the last line it prints, and no line says that something is kept" "$(tail -n 2 <<<"$caught" | tr '\n' '|') $(grep -c '^kept' <<<"$caught")" "VERDICT: all 2 mutations caught|exit 0| 0"
+is "a run in which every mutation is caught leaves nothing in the temp folder" "$(find "$T/tmp-caught" -mindepth 1 | wc -l | tr -d ' ')" 0
+missed="$(ran "$T/tmp-missed" broken-one unseen broken-two)"
+named="$(awk -F'\t' '$1 == "MISSED" {print $3}' <<<"$missed")"
+is "a run with a MISSED mutation: a line before the verdict says where its folder is kept" "$(tail -n 3 <<<"$missed" | tr '\n' '|')" "kept"$'\t'"$(dirname "$named")"$'\t'"1 folder(s) named above|VERDICT: 1 missed, 0 hung, 0 stale, 0 stopped by a signal|exit 1|"
+is "the folder kept is the one that the MISSED line names, and the only one" "$(find "$T/tmp-missed" -mindepth 2 -maxdepth 2) $(find "$T/tmp-missed" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" "$named 1"
+is "what its test had locked in that folder can be read" "$(cat "$named/tmp/made/locked/file" 2>&1)" x
 
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

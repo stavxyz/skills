@@ -7,7 +7,9 @@
 # stops every process it starts, on an interrupt too. Scratch directories are
 # left under the system temp folder, readable again if it locked one. A
 # SIGKILL runs none of that: mutate-close-check.py, which stops tests that
-# way, stops their processes and unlocks their folders itself.
+# way, stops their processes and unlocks their folders itself. Every process
+# a case starts also ends by itself, within 900 seconds, so a test that
+# anything else stops that way leaves none running for good.
 #
 # Where there is no /proc, `processes` goes by how lsof prints a name, and
 # cases here compare that with what this machine's lsof prints: run this
@@ -1614,8 +1616,8 @@ is "stop with the printed start time: verdict" "$(verdict "$o")" "VERDICT: stopp
 kill -KILL "$in_dir" 2>/dev/null; wait "$in_dir" 2>/dev/null; forget "$in_dir"   # the kill is for a failed stop, which would otherwise hang this wait
 is "the others were left alone" "$(kill -0 "$by_cmd" 2>/dev/null && kill -0 "$other" 2>/dev/null && echo yes || echo no)" yes
 o="$(python3 "$C" stop "$in_dir" "$start")"; is "stop a pid that has gone: exit" "$?" 0; has "stop a pid that has gone: said so" "$o" "^VERDICT: gone"
-bash -c 'trap "echo term > \"$0\"; exit 0" TERM; while :; do sleep 0.2; done' "$S/term.flag" & polite=$!; started="$started $polite"
-bash -c 'trap "" TERM; while :; do sleep 0.2; done' & deaf=$!; started="$started $deaf"; sleep 0.5
+bash -c 'trap "echo term > \"$0\"; exit 0" TERM; while [ "$SECONDS" -lt 300 ]; do sleep 0.2; done' "$S/term.flag" & polite=$!; started="$started $polite"
+bash -c 'trap "" TERM; while [ "$SECONDS" -lt 300 ]; do sleep 0.2; done' & deaf=$!; started="$started $deaf"; sleep 0.5
 polite_start="$(started_at "$polite")"
 o="$(python3 "$C" stop "$polite" "${polite_start/ /   }")"; is "a start time with extra spaces is the same start time" "$(verdict "$o")" "VERDICT: stopped (pid $polite)"
 is "the signal sent is the one a process can catch" "$(cat "$S/term.flag" 2>/dev/null)" term

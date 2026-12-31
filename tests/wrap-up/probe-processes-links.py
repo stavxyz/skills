@@ -8,15 +8,16 @@ It makes OUTDIR, which must not exist, and in it four folders (`real`, `real/sub
 relative one, a link to the first link, and a link in `other` to `real/sub`. It starts a
 `sleep` in `real` and in `other`, entered by their own names; in `real` through each of
 the three links to it; and in `real/sub` and `real/sub/deep` through a link, which are
-entered by no name of their own. Under each other spelling the system has for OUTDIR (on macOS, `/tmp` and `/var` for
-`/private/tmp` and `/private/var`, and `/System/Volumes/Data` before any path) it starts
-one in `real` and one in `link/sub`. It then asks `processes` for the folders in `given`,
-by their own names, through links, with a slash at the end, and with a `..`; and, under
-OUTDIR's own spelling and each other one, for OUTDIR itself, `real`, `link`, and
-`link/sub`. It compares the processes listed with the ones that are in the folder asked
-for or below it. It asks under /usr/bin/python3 and under the Python running the probe,
-in the C locale and in en_US.UTF-8, and prints a `not asked` line for one of those that the
-system does not have; --quick asks only under the Python running it and in the C locale.
+entered by no name of their own. Under each other spelling the system has for OUTDIR (on
+macOS, `/tmp` and `/var` for `/private/tmp` and `/private/var`, and `/System/Volumes/Data`
+before any path) it starts one in `real` and one in `link/sub`. It then asks `processes`
+for the folders in `given`, by their own names, through links, with a slash at the end,
+and with a `..`; and, under OUTDIR's own spelling and each other one, for OUTDIR itself,
+`real`, `link`, and `link/sub`. It compares the processes listed with the ones that are in
+the folder asked for or below it. It asks under /usr/bin/python3 and under the Python
+running the probe, in the C locale and in en_US.UTF-8, and prints a `not asked` line for
+one of those that the system does not have; --quick asks only under the Python running it
+and in the C locale.
 
   MISSED  a process in the folder asked for, or below it, was not listed: a `clean` over a
           live process.

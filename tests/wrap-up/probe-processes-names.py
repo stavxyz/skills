@@ -171,8 +171,9 @@ def stated(shown, asked, holds, out):
     second pair is told by the folder's own name, where the path lsof prints before that name
     is OUTDIR: lsof prints that path as the filesystem holds it, which is not always as OUTDIR
     was given, so the filesystem is asked whether the two are one folder. Under an OUTDIR
-    whose own path lsof prints another way, the path before the name is no folder, and no
-    listing is stated by a folder's name there (probe-names-stated.py asks)."""
+    whose own path lsof prints another way, the path before the name is OUTDIR only where
+    someone has made a link to it under that printed name: with none, no listing is stated
+    by a folder's name there (probe-names-stated.py asks, under paths that can hold none)."""
     before, name = os.path.split(shown[holds])
     return shown[holds] == shown[asked] or ("^\\" in shown[holds] and name == asked and same_folder(before, out))
 

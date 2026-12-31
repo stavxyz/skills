@@ -33,11 +33,13 @@ which includes a script that lists no process in another folder under one of the
 OUTDIR: a script that lists nothing shows nothing about what it lists.
 It took under a second on 2026-12-30.
 
-None of the folders named here is made. `stated` asks the filesystem whether the path lsof
-prints before a folder's name is OUTDIR only where the two differ as text. Here they differ
-only under the last three kinds of OUTDIR, whose own path lsof prints another way, and what
-lsof prints for it is the path of no folder. That the filesystem is asked, and rightly,
-where OUTDIR was given in another case than it is held in, is a case of
+None of the folders named here is made, and none can be: each is under /dev/null, which
+holds no folder. `stated` asks the filesystem whether the path lsof prints before a
+folder's name is OUTDIR only where the two differ as text. Here they differ only under the
+last three kinds of OUTDIR, whose own path lsof prints another way, and the filesystem
+answers that the two are not one folder, as it does wherever nobody has made a link to
+OUTDIR under the name lsof prints for it. That the filesystem is asked, and rightly, where
+OUTDIR was given in another case than it is held in, is a case of
 tests/wrap-up/test-close-check.sh.
 
 Run it after changing `stated` or the names in probe-processes-names.py, or `is_under`,
@@ -51,10 +53,11 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-OUTDIRS = (("an ordinary OUTDIR", "/private/tmp/x/out"),
-           ("an OUTDIR with U+001C in its path", "/private/tmp/x\x1cy/out"),
-           ("an OUTDIR with a caret and a backslash in its path", "/private/tmp/x^\\y/out"),
-           ("an OUTDIR with an accented letter in its path", "/private/tmp/x\u00e9y/out"))
+# Under /dev/null, where no folder can be made: what `stated` asks the filesystem about these has one answer.
+OUTDIRS = (("an ordinary OUTDIR", "/dev/null/x/out"),
+           ("an OUTDIR with U+001C in its path", "/dev/null/x\x1cy/out"),
+           ("an OUTDIR with a caret and a backslash in its path", "/dev/null/x^\\y/out"),
+           ("an OUTDIR with an accented letter in its path", "/dev/null/x\u00e9y/out"))
 
 
 class CouldNot(Exception):

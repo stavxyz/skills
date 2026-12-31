@@ -223,9 +223,11 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   for each mutation, so start it in the background; run both after any change to
                            #   the script or its tests; a test that a signal stopped is KILLED, which is no
                            #   result: run that mutation again, and a signal that stops only one command inside
-                           #   a test is not seen); a test that
-                           #   the harness stops its test runs when it is interrupted and tells a stopped test
-                           #   from a failed one; fuzz-branches.py, which builds random branches and bases and
+                           #   a test is not seen; it removes each test's folder when the test has ended, and keeps
+                           #   the ones that its output names); a test that
+                           #   the harness stops its test runs when it is interrupted, tells a stopped test from a
+                           #   failed one, and leaves no folder that its output does not name; fuzz-branches.py,
+                           #   which builds random branches and bases and
                            #   checks every `removable` answer against a rule of its own (run it after changing
                            #   how a branch is compared with its base), with a test that it cannot pass on
                            #   nothing or on histories it could not build, and `mutate-close-check.py --fuzz`,
@@ -243,8 +245,8 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   probe-boxes-github.py (does `boxes` list every box GitHub shows as an open
                            #   checkbox where a byte-order mark stands before a box, a fence, or a comment; it
                            #   sends its own texts to GitHub's Markdown API through gh, or reads the renderings
-                           #   kept in rendered-by-github, and refuses one whose text has changed since it was
-                           #   rendered; after changing how `boxes` reads a description),
+                           #   kept in rendered-by-github, and refuses one whose text or file is no longer the one
+                           #   that was kept; after changing how `boxes` reads a description),
                            #   probe-scratch-signals.py (is the temporary folder of `marked` removed, with the
                            #   right exit, when a signal arrives at each moment of its life; after changing
                            #   `Scratch` or the signal handling, and after a Python update),

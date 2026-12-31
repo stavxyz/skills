@@ -9,9 +9,11 @@ texts are in this file and hold nothing of any repository, and nothing else is s
 GitHub rendered is kept in OUTDIR/rendered, with the time it was asked. The open checkboxes
 are read from it, and `boxes` is asked for the same text through a stand-in `gh` in
 OUTDIR/bin. With --rendered DIR nothing is contacted: the renderings an earlier run kept in
-DIR are read. DIR/TEXTS holds a hash of each text as it was sent, and a rendering is
-refused when its text here is no longer that one, since it would be compared with a text
-GitHub was never asked about. tests/wrap-up/rendered-by-github holds those of 2026-12-30.
+DIR are read. DIR/TEXTS holds, for each text, a hash of it as it was sent and a hash of the
+rendering that came back. A rendering is refused when its text here is no longer that one,
+since it would be compared with a text GitHub was never asked about, and when its file is
+no longer that one, as when two renderings have changed names.
+tests/wrap-up/rendered-by-github holds those of 2026-12-30.
 
   MISSED  GitHub shows an open checkbox that `boxes` did not list: a `clean` over a box that
           is owed.
@@ -21,10 +23,11 @@ GitHub was never asked about. tests/wrap-up/rendered-by-github holds those of 20
 
 Exit 0 when nothing was missed and nothing was extra, 1 when something was, and 3 when it
 could not run: no gh, a gh that is not signed in, a GitHub that was not reached, a
-rendering that is not there or is of another text, or a `boxes` that prints a row of fewer
-than three columns. It starts no process that outlives it and removes nothing:
-OUTDIR stays to be read. What the API renders is not shown to be what the page of a pull
-request renders: the page was not read. All of it took 12 seconds on 2026-12-30.
+rendering that is not there, is of another text, or is not the file that was kept, a TEXTS
+file that cannot be read, or a `boxes` that prints a row of fewer than three columns. It
+starts no process that outlives it and removes nothing: OUTDIR stays to be read. What the
+API renders is not shown to be what the page of a pull request renders: the page was not
+read. All of it took 12 seconds on 2026-12-30.
 
 Run it after changing `unticked_boxes` in close-check.py, and again some months on: GitHub
 may come to read a mark another way, and the comment on `BOM` there says what that API did
@@ -97,15 +100,40 @@ def sent(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def changed(kept):
-    """The names of the texts whose hash in the folder kept is not the one of the text here. None when the folder
-    holds no TEXTS file."""
+def noted(kept):
+    """{name: (the hash of the text that was sent, the hash of the rendering's file)} as the TEXTS file of the
+    folder kept holds them, one `TEXT-HASH  RENDERING-HASH  NAME` to a line. None when the folder holds no TEXTS
+    file."""
     try:
-        with open(os.path.join(kept, "TEXTS"), encoding="utf-8") as f:
-            hashes = dict(reversed(line.split("  ", 1)) for line in f.read().split("\n") if "  " in line)
+        with open(os.path.join(kept, "TEXTS"), "rb") as f:
+            lines = f.read().decode("utf-8").split("\n")
     except OSError:
         return None
-    return [name for name, (text, _) in TEXTS.items() if hashes.get(name) != sent(text)]
+    except UnicodeDecodeError:
+        raise CouldNot(f"the TEXTS file in {kept} is not UTF-8")
+    return {parts[2]: (parts[0], parts[1]) for parts in (line.split("  ", 2) for line in lines) if len(parts) == 3}
+
+
+def refusal(kept):
+    """Why the renderings in the folder kept cannot be compared with the texts here, or None when they can be:
+    each must be noted in TEXTS with the hash of the text here and the hash of the file as it is."""
+    notes = noted(kept)
+    if notes is None:
+        return f"{kept} holds no TEXTS file, which says what text each rendering is of"
+    missing = [name for name in TEXTS if name not in notes]
+    if missing:
+        return f"the TEXTS file in {kept} has no line for {', '.join(missing)}"
+    others = [name for name, (text, _) in TEXTS.items() if notes[name][0] != sent(text)]
+    if others:
+        return f"{kept} holds a rendering of another text than the one here for {', '.join(others)}: ask GitHub again, without --rendered"
+    moved = []
+    for name in TEXTS:
+        with open(os.path.join(kept, name + ".html"), "rb") as f:
+            if hashlib.sha256(f.read()).hexdigest() != notes[name][1]:
+                moved.append(name)
+    if moved:
+        return f"{kept} holds a file for {', '.join(moved)} that is not the rendering its TEXTS file notes: ask GitHub again, without --rendered"
+    return None
 
 
 def shown_open(rendered):
@@ -170,12 +198,9 @@ def main(argv):
     elif not all(os.path.isfile(os.path.join(kept, name + ".html")) for name in TEXTS):
         raise CouldNot(f"{kept} does not hold a rendering of each text")
     else:
-        others = changed(kept)
-        if others is None:
-            raise CouldNot(f"{kept} holds no TEXTS file, which says what text each rendering is of")
-        if others:
-            raise CouldNot(f"{kept} holds a rendering of another text than the one here for {', '.join(others)}: "
-                           "ask GitHub again, without --rendered")
+        why = refusal(kept)
+        if why:
+            raise CouldNot(why)
     try:
         os.makedirs(rest[0])   # refuses a folder that is there: nothing of anyone else's is written into
     except OSError as e:
@@ -187,16 +212,19 @@ def main(argv):
         f.write('#!/bin/sh\n# A stand-in for `gh pr view N --json body,state`: it prints the answer kept for N.\ncat "$GH_CANNED/$3.json"\n')
     os.chmod(os.path.join(out, "bin", "gh"), 0o755)
     missed = extra = stated = 0
+    notes = []
     for number, (name, (text, states)) in enumerate(TEXTS.items(), 1):
         with open(os.path.join(out, "pr", f"{number}.json"), "w") as f:
             json.dump({"state": "OPEN", "body": text}, f)
         if kept is None:
-            rendered = render(gh, text)
+            data = render(gh, text).encode("utf-8")
         else:
-            with open(os.path.join(kept, name + ".html"), encoding="utf-8") as f:
-                rendered = f.read()
-        with open(os.path.join(out, "rendered", name + ".html"), "w", encoding="utf-8") as f:
-            f.write(rendered)
+            with open(os.path.join(kept, name + ".html"), "rb") as f:
+                data = f.read()
+        with open(os.path.join(out, "rendered", name + ".html"), "wb") as f:
+            f.write(data)
+        notes.append(f"{sent(text)}  {hashlib.sha256(data).hexdigest()}  {name}\n")
+        rendered = data.decode("utf-8", "replace")
         if "<" not in rendered:
             raise CouldNot(f"the rendering of {name} holds no HTML")
         shown, got = shown_open(rendered), listed(script, out, number)
@@ -213,7 +241,7 @@ def main(argv):
                 extra += 1
                 print(f"EXTRA\t{name}\t`boxes` listed {box!r}, and GitHub shows the open checkboxes {shown!r}")
     with open(os.path.join(out, "rendered", "TEXTS"), "w", encoding="utf-8") as f:
-        f.write("".join(f"{sent(text)}  {name}\n" for name, (text, _) in TEXTS.items()))
+        f.write("".join(notes))
     with open(os.path.join(out, "rendered", "ASKED"), "w") as f:
         when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
         f.write(f"copied from {kept}\n" if kept is not None else f"GitHub's Markdown API, POST /markdown in gfm mode, asked at {when}\n")

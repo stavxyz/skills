@@ -6,17 +6,19 @@ Usage: tests/wrap-up/probe-ledger-boxes-text.py [--script PATH] OUTDIR
 It makes OUTDIR, which must not exist, and in it files for `ledger` and pull request
 descriptions for `boxes`: lines that end in each of the three ways and in mixtures, a
 byte-order mark at the start of a file and of a later line, files saved as UTF-16 and UTF-32,
-a stray NUL byte, every control character, and bytes that are not UTF-8. `boxes` reads the
-descriptions through a stand-in `gh` in OUTDIR/bin, so no remote is contacted. Each file and
-description is asked under /usr/bin/python3 and under the Python running the probe, and a
-`not asked` line is printed where there is no /usr/bin/python3.
+a stray NUL byte, every control character, and bytes that are not UTF-8. `ledger` is given
+each file through a symbolic link in OUTDIR whose name holds a control character, so that
+the path it was given, the path it must print, and the file's own path are three. `boxes`
+reads the descriptions through a stand-in `gh` in OUTDIR/bin, so no remote is contacted.
+Each file and description is asked under /usr/bin/python3 and under the Python running the
+probe, and a `not asked` line is printed where there is no /usr/bin/python3.
 
   WRONG  what was listed is not what the file or description holds open, which for `ledger`
-         includes the number of the line it is on, as `grep -n` numbers the file, and the
-         file's name before that number; the count in the verdict is not the number of
-         lines printed; a control character other than a tab was printed; the exit code is
-         not the one the usage text gives; or a file that holds a NUL byte was read, or
-         another file was refused.
+         includes the number of the line it is on, as `grep -n` numbers the file, and before
+         that number the path the file was given by, with a `?` for each control character
+         in it; the count in the verdict is not the number of lines printed; a control
+         character other than a tab was printed; the exit code is not the one the usage
+         text gives; or a file that holds a NUL byte was read, or another file was refused.
 
 Exit 0 when nothing was wrong, 1 when something was, and 3 when it could not run. It starts
 no process that outlives it and removes nothing: OUTDIR stays to be read. All of it took
@@ -35,6 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MARK = "\ufeff"
 ENDS = {"lf": "\n", "crlf": "\r\n", "cr": "\r"}
 CONTROLS = "".join(chr(c) for c in [*range(1, 0x20), *range(0x7f, 0xa0)] if chr(c) not in "\n\r\t")
+LINK = "by\x1blink"     # the symbolic link to OUTDIR/led that `ledger` is given each file through
 REFUSED = "refused"     # `ledger` must refuse the file, with exit 3
 UNJUDGED = "unjudged"   # what is listed is not judged: the count, the exit code, and the control characters are
 
@@ -83,6 +86,7 @@ def ledger_files():
         "lf-then-cr": (b"- [x] a\n\r- [ ] b\n\r", [(2, "- [ ] b")]),
         "no-end-after-the-last-line": (b"- [x] a\r- [ ] b", [(1, "- [ ] b")]),
         "space-around-a-line": (b"  - [ ] behind two spaces  \n\t- [ ] behind a tab\t\n", [(1, "- [ ] behind two spaces"), (2, "- [ ] behind a tab")]),
+        "empty-line-before-a-box": (b"- [x] built\n\n- [ ] shipped\n", [(3, "- [ ] shipped")]),
     })
     return files
 
@@ -132,9 +136,9 @@ def ask(python, script, out, args):
 def faults(done, want, column, exits, named=None):
     """What is wrong with one answer, each as a few words. column is the tab-separated column
     at which a row's text starts, and exits maps a number of rows to the exit code wanted.
-    named is the file `ledger` was given: each row is then read with the number that ends
-    its first column, after a colon, and what stands before that colon must be the file's
-    name, with a `?` for each control character in it, as the script prints a path."""
+    named is the path `ledger` was given the file by: each row is then read with the number
+    that ends its first column, after a colon, and what stands before that colon must be
+    that path, with a `?` for each control character in it, as the script prints a path."""
     lines = done.stdout.decode("utf-8", "replace").split("\n")[:-1]
     verdict, rows = (lines[-1] if lines else ""), lines[:-1]
     if want is REFUSED:
@@ -192,6 +196,7 @@ def main(argv):
     with open(os.path.join(out, "bin", "gh"), "w") as f:
         f.write('#!/bin/sh\n# A stand-in for `gh pr view N --json body,state`: it prints the answer kept for N.\ncat "$GH_CANNED/$3.json"\n')
     os.chmod(os.path.join(out, "bin", "gh"), 0o755)
+    os.symlink("led", os.path.join(out, LINK))
     for name, (data, _) in files.items():
         with open(os.path.join(out, "led", name + ".md"), "wb") as f:
             f.write(data)
@@ -207,7 +212,7 @@ def main(argv):
     for python in pythons:
         good = 0
         for name, (_, want) in files.items():
-            path = os.path.join(out, "led", name + ".md")
+            path = os.path.join(out, LINK, name + ".md")
             found = faults(ask(python, script, out, ["ledger", path]), want, 1, lambda rows: 0, named=path)
             if found:
                 print(f"WRONG\t{python}\tledger {name}\t{'; '.join(found)}")

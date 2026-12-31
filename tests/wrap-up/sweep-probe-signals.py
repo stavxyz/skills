@@ -12,46 +12,65 @@ runs for the first time. So it covers the lines that ran in that first run, with
 given, of the functions named, and no other: a line of another function, and a branch that
 the first run did not take (a refused argument, a `MISSED` line, what --quick leaves out),
 has no signal sent before it. A signal that the sweep's caller ignores, as HUP is under
-nohup, is set back to its default in the run first, so that what is sent arrives. After
-each run it looks for a process that is still running: by the pids in the PIDS file that
-the probe keeps in its folder, and by asking the system (/proc, or lsof where there is
-none) for every process whose working directory is in the run's folder, since a process
-that was started and not yet noted is in no file.
+nohup, is set back to its default in the run first, so that what is sent arrives.
 
-  LEFT    a process the probe started was still running when the probe had ended. The sweep
-          stops it, by its pid, and only where ps shows that pid as `/bin/sleep 900`.
-  ODD     the run ended with an exit that is none of: one of the probe's own (0, 1, and 3),
-          128 and the signal's number, and a death by the signal itself, which is how a
-          probe ends before it has set its handler.
+After each run it asks the system (/proc, or lsof where there is none) for every process
+whose working directory is the run's folder or under it: a process that was started and not
+yet noted is in no file of the probe's. The system does not always spell OUTDIR as it was
+given (a folder above it in another case, /System/Volumes/Data before it, a character that
+lsof prints another way), so for each asking the sweep starts a process of its own in
+OUTDIR and reads OUTDIR's spelling from what the same answer shows for that one. An answer
+that does not show it is believed for no other process either, and the sweep ends with
+exit 3.
+
+  LEFT    a process was still running in the run's folder when the probe had ended. The
+          sweep stops it, by its pid, where ps shows it as `/bin/sleep 900`, which is what
+          both probes start. Any other is counted, named with its command, and left
+          running: the sweep cannot tell whose it is.
+  ODD     the run ended with an exit that is none of the probe's own (0, 1, and 3) and,
+          where the signal was sent, neither 128 and the signal's number nor a death by the
+          signal itself, which is how a probe ends before it has set its handler.
   HUNG    the run had not ended after the limit (600 seconds, or the --limit given). The
-          sweep stops the probe and what it left running, and goes on with the next line.
+          sweep sends the probe TERM, which a probe that starts processes answers by
+          stopping them and the script it is waiting for, and KILL ten seconds later if it
+          is still there. What ps showed the probe to have started, its children and
+          theirs, is then stopped too, and named where it was in no run's folder. The sweep
+          goes on with the next line.
   UNSENT  the line did not run this time, so no signal was sent and the run says nothing
-          about it. The count is in the last two lines.
+          about it. It ended with 0, 1, or 3 and left nothing: a run that did otherwise is
+          one of the three above. The count is in the last two lines.
 
 Exit 0 when no run left a process, ended oddly, or did not end, 1 when one did, and 3 when
 it could not run, which is also when the first run did not end with 0 or 1, or not within
-the limit, and when no signal was sent in any run. Sent HUP, INT, or TERM itself, it sends
-the probe that is running TERM, waits for it as long as the limit allows, stops what that
-run left, and exits with 128 and the signal's number, without a verdict. It removes
-nothing: OUTDIR stays to be read, with each run's output beside its folder. On a system
-with neither /proc nor lsof it reads PIDS alone, and says so. It was written for
-probe-processes-names.py and probe-processes-links.py, which keep the pids of what they
-start in OUTDIR/PIDS:
+the limit, or left a process, and when no signal was sent in any run. The verdict is
+`clean` only where the signal was sent before every line: with lines it was not sent
+before, the verdict is `clean, with N line(s) not sent to`, and the exit is still 0. Sent
+HUP, INT, or TERM itself, it sends the probe that is running TERM, waits for it as long as
+the limit allows, stops what that run left, and exits with 128 and the signal's number,
+without a verdict. It removes nothing: OUTDIR stays to be read, with each run's output
+beside its folder. On a system with neither /proc nor lsof it says so, and counts the pids
+in the PIDS file a probe keeps in its folder that ps shows as `/bin/sleep 900`. It was
+written for probe-processes-names.py and probe-processes-links.py:
 
   tests/wrap-up/sweep-probe-signals.py OUTDIR tests/wrap-up/probe-processes-names.py --quick --only 1
   tests/wrap-up/sweep-probe-signals.py OUTDIR tests/wrap-up/probe-processes-links.py --quick
 
-The first took 16 seconds for 75 lines, and the second 53 seconds for 74 lines, on
-2026-12-30, on a 10-core Mac at a load average of 7 to 10.
+The first took 106 seconds for 75 lines, and the second 289 seconds for 74 lines, on
+2026-12-30, on a 10-core Mac at a load average of 70. Each run asks the system about every
+process once, so a sweep takes longer where more are running.
 
 Run it after changing how either probe starts or stops its processes, or handles a signal.
 """
 import os
+import re
 import signal
 import subprocess
 import sys
+import time
 
 STOPS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+GRACE = 10.0                # seconds a probe that did not end has to answer TERM, before KILL
+THEIRS = "/bin/sleep 900"   # what both probes start, and the one command the sweep stops a process for being
 CHILD = []     # the probe that is running, while one is
 STOPPED = []   # the signals that reached the sweep itself
 
@@ -112,8 +131,53 @@ def passed_on(signum, _frame):
             pass
 
 
+def command_of(pid):
+    """The command ps shows for a running process, or "" where no process has that pid, or the one that has it
+    has ended and is only not yet waited for."""
+    shown = subprocess.run(["ps", "-ww", "-o", "stat=,command=", "-p", str(pid)], capture_output=True, text=True, errors="replace").stdout.strip()
+    state, _, command = shown.partition(" ")
+    return "" if state.startswith("Z") else command.strip()
+
+
+def started_by(pid):
+    """[(pid, command)] of the processes that pid started, and theirs in turn, as ps shows them now."""
+    shown = subprocess.run(["ps", "-ww", "-A", "-o", "pid=,ppid=,stat=,command="], capture_output=True, text=True, errors="replace").stdout
+    children, commands = {}, {}
+    for line in shown.split("\n"):
+        parts = line.split(None, 3)
+        if len(parts) == 4 and parts[0].isdigit() and parts[1].isdigit() and not parts[2].startswith("Z"):
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+            commands[int(parts[0])] = parts[3].strip()
+    found, todo = [], [pid]
+    while todo:
+        for child in children.get(todo.pop(), []):
+            found.append((child, commands[child]))
+            todo.append(child)
+    return found
+
+
+def halted(child):
+    """Stops a probe that did not end, and returns [(pid, command)] of what it had started, as ps showed that
+    before each signal. TERM comes first: a probe that starts processes answers it by stopping them, and with them
+    the script it is waiting for, which a KILL would leave running with no parent. KILL follows GRACE seconds
+    later: a probe may hold a handler for every signal it can, and that one it cannot."""
+    started = started_by(child.pid)
+    try:
+        child.send_signal(signal.SIGTERM)
+    except OSError:
+        pass
+    try:
+        child.wait(timeout=GRACE)
+    except subprocess.TimeoutExpired:
+        started += [one for one in started_by(child.pid) if one not in started]
+        child.kill()
+        child.wait()
+    return started
+
+
 def run(mode, spot, log, probe, args, folder, env, limit):
-    """The exit of one run of the probe, or None when it had not ended after limit seconds and was stopped."""
+    """(the exit of one run of the probe, []), or (None, what the probe had started) when it had not ended after
+    limit seconds and was stopped."""
     with open(folder + ".out", "wb") as out:   # a file, not a pipe: a process left running would hold a pipe open
         child = subprocess.Popen([sys.executable, "-c", TRACER, mode, spot, log, probe, *args, folder], stdout=out, stderr=subprocess.STDOUT, env=env)
         CHILD.append(child)
@@ -123,63 +187,126 @@ def run(mode, spot, log, probe, args, folder, env, limit):
             except OSError:
                 pass
         try:
-            return child.wait(timeout=limit)
+            return child.wait(timeout=limit), []
         except subprocess.TimeoutExpired:
-            child.kill()   # it may hold a handler for every signal it can: this one it cannot
-            child.wait()
-            return None
+            return None, halted(child)
         finally:
             CHILD.clear()
 
 
-def in_folder(folder):
-    """The pids of the processes whose working directory is folder or under it, or None where the system cannot be
-    asked. Only `sleep` processes are asked for where lsof is what answers."""
-    under, found = os.path.realpath(folder), []
+def working_dirs():
+    """{pid: its working directory, as the system prints it} of every process the system shows one for, or None
+    where the system has neither /proc nor lsof. lsof is asked in the C locale: how it prints a character outside
+    ASCII goes by the locale, and a path it prints is compared here only with another of the same answer."""
+    found = {}
     if os.path.isdir("/proc/self"):
         for name in os.listdir("/proc"):
             if name.isdigit():
                 try:
-                    cwd = os.readlink(f"/proc/{name}/cwd")
+                    found[int(name)] = os.readlink(f"/proc/{name}/cwd")
                 except OSError:
                     continue
-                if cwd == under or cwd.startswith(under + os.sep):
-                    found.append(int(name))
         return found
     try:
-        shown = subprocess.run(["lsof", "-a", "-c", "sleep", "-d", "cwd", "-Fpn"], capture_output=True, text=True, errors="replace").stdout
+        shown = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fpn"], capture_output=True, text=True, errors="replace",
+                               env={**os.environ, "LC_ALL": "C"}).stdout
     except OSError:
         return None
     pid = None
     for line in shown.split("\n"):
         if line[:1] == "p" and line[1:].isdigit():
             pid = int(line[1:])
-        elif line[:1] == "n" and pid is not None and (line[1:] == under or line[1:].startswith(under + os.sep)):
-            found.append(pid)
+        elif line[:1] == "n" and pid is not None:
+            found[pid] = line[1:]
     return found
 
 
-def left_running(folder):
-    """The pids that are still a running `/bin/sleep 900`, of those in the run's PIDS file and those the system
-    shows with a working directory in the run's folder. Each is stopped."""
-    pids = []
+def in_folder(out, name):
+    """The pids of the processes whose working directory is the folder name of OUTDIR or under it, or None where
+    the system cannot be asked. OUTDIR is compared as the system spells it, which is read from the answer itself:
+    a process of the sweep's own is started in OUTDIR for the asking, and stopped after it. Where the answer does
+    not show that process (an lsof that fails, or one that cannot read this user's processes), it shows nothing
+    that could be believed of a probe's, and the sweep cannot run."""
+    mark = subprocess.Popen(["/bin/sleep", "300"], cwd=out)
     try:
-        with open(os.path.join(folder, "PIDS")) as f:
-            pids = [int(line) for line in f.read().split()]
-    except (OSError, ValueError):
-        pass
-    pids += [pid for pid in in_folder(folder) or [] if pid not in pids]
+        dirs = working_dirs()
+    finally:
+        mark.kill()
+        mark.wait()
+    if dirs is None:
+        return None
+    if mark.pid not in dirs:
+        raise CouldNot(f"the system showed no working directory for a process that the sweep started in {out} (pid {mark.pid}), "
+                       "so what it shows of a probe's processes cannot be believed")
+    under = f"{dirs[mark.pid]}/{name}"
+    return [pid for pid, cwd in dirs.items() if cwd == under or cwd.startswith(under + "/")]
+
+
+def left_running(out, name, own=()):
+    """[(pid, command, whether the sweep stopped it)] of what is still running of the run in the folder name of
+    OUTDIR: every process the system shows with a working directory in that folder. One is stopped where ps shows
+    it as `/bin/sleep 900`, or where it is in own, the pids the probe was seen to have started. Where the system
+    cannot be asked, these are the pids in the run's PIDS file that ps shows as `/bin/sleep 900`. Where it can be,
+    that file is not read: the probe has waited for its processes, so the system may have given a pid in it to
+    another process since, and one in the run's folder is found without it."""
+    found = in_folder(out, name)
+    if found is None:
+        try:
+            with open(os.path.join(out, name, "PIDS")) as f:
+                found = [int(line) for line in f.read().split()]
+        except (OSError, ValueError):
+            found = []
+        found = [pid for pid in found if command_of(pid) == THEIRS]
+    if found:
+        time.sleep(0.3)   # one that the probe sent KILL as it ended may be a moment in going
     left = []
-    for pid in pids:
-        shown = subprocess.run(["ps", "-o", "stat=,command=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-        state, _, command = shown.partition(" ")
-        if shown and not state.startswith("Z") and command.strip() == "/bin/sleep 900":
-            left.append(pid)
+    for pid in found:
+        command = command_of(pid)
+        if not command:
+            continue
+        stop = command == THEIRS or pid in own
+        if stop:
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
+        left.append((pid, command, stop))
     return left
+
+
+def rest_of(started, left):
+    """[(pid, command, whether it is gone now)] of what a probe that did not end was seen to have started and that
+    is still running, outside the run's folder: left holds what was found in it. Each is sent KILL, by its pid,
+    where ps still shows the command it was seen with."""
+    rest, known = [], {pid for pid, _, _ in left}
+    for pid, command in started:
+        if pid in known or command_of(pid) != command:
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        for _ in range(30):
+            if not command_of(pid):
+                break
+            time.sleep(0.1)
+        rest.append((pid, command, not command_of(pid)))
+    return rest
+
+
+def told(left, rest=()):
+    """What is said of the processes a run left: the pids the sweep stopped, and with its command each one it did
+    not stop, and each one outside the run's folder that a probe which did not end had started. "" for none."""
+    def named(some):
+        return ", ".join(f"pid {pid} ({re.sub(r'[^ -~]', '?', command)[:200]})" for pid, command in some)
+    stopped = [str(pid) for pid, _, was in left if was]
+    parts = [f"pids {', '.join(stopped)}"] if stopped else []
+    for some, words in (([one[:2] for one in left if not one[2]], f"not stopped, as no `{THEIRS}`: "),
+                        ([one[:2] for one in rest if one[2]], "of what it had started elsewhere, the sweep stopped "),
+                        ([one[:2] for one in rest if not one[2]], "of what it had started elsewhere, still running after a KILL: ")):
+        if some:
+            parts.append(words + named(some))
+    return "; ".join(parts)
 
 
 def main(argv):
@@ -216,18 +343,20 @@ def main(argv):
     for sig in STOPS:
         if signal.getsignal(sig) is not signal.SIG_IGN:
             signal.signal(sig, passed_on)
-    if in_folder(out) is None:
-        print("note: this system has neither /proc nor lsof, so only the pids a probe wrote in PIDS are looked at")
+    if in_folder(out, "first") is None:   # asked before any run: a system that cannot be believed is found out here
+        print(f"note: this system has neither /proc nor lsof, so only the pids a probe wrote in PIDS are looked at, and of those the ones ps shows as `{THEIRS}`")
     log = os.path.join(out, "LINES")
-    code = run("note", "-", log, probe, args, os.path.join(out, "first"), env, limit)
-    stray = left_running(os.path.join(out, "first"))
+    code, started = run("note", "-", log, probe, args, os.path.join(out, "first"), env, limit)
+    stray = left_running(out, "first", {pid for pid, _ in started})
+    said = told(stray, rest_of(started, stray))
+    said = f" ({said})" if said else ""
     if STOPPED:
         raise Stopped
     if code is None:
-        raise CouldNot(f"the first run, with no signal, had not ended after {limit:g} seconds and was stopped, with {len(stray)} that it left running: "
+        raise CouldNot(f"the first run, with no signal, had not ended after {limit:g} seconds and was stopped, with {len(stray)} that it left running{said}: "
                        f"see {os.path.join(out, 'first.out')}")
     if code not in (0, 1) or stray:
-        raise CouldNot(f"the first run, with no signal, ended with exit {code} and left {len(stray)} running: see {os.path.join(out, 'first.out')}")
+        raise CouldNot(f"the first run, with no signal, ended with exit {code} and left {len(stray)} running{said}: see {os.path.join(out, 'first.out')}")
     try:
         with open(log) as f:
             spots = f.read().split()
@@ -239,30 +368,32 @@ def main(argv):
     wanted, wrong, unsent = (0, 1, 3, 128 + number_of, -number_of), 0, 0
     for number, spot in enumerate(spots, 1):
         folder = os.path.join(out, f"run{number}")
-        code = run("send", spot, folder + ".sent", probe, args, folder, env, limit)
-        left = left_running(folder)
+        code, started = run("send", spot, folder + ".sent", probe, args, folder, env, limit)
+        left = left_running(out, f"run{number}", {pid for pid, _ in started})
+        said = told(left, rest_of(started, left))
+        said = f": {said}" if said else ""
         if STOPPED:
             raise Stopped
         was_sent = os.path.exists(folder + ".sent")
         unsent += not was_sent
-        pids = f": pids {', '.join(map(str, left))}" if left else ""
         if code is None:
             wrong += 1
             print(f"HUNG\t{spot}\tno exit after {limit:g} seconds{'' if was_sent else ', and no signal was sent'}\t"
-                  f"stopped by the sweep, with {len(left)} that it left running{pids}")
+                  f"stopped by the sweep, with {len(left)} that it left running{said}")
         elif left:
             wrong += 1
-            print(f"LEFT\t{spot}\texit {code}\t{len(left)} running, and stopped by the sweep{pids}")
+            print(f"LEFT\t{spot}\texit {code}{'' if was_sent else ', and no signal was sent'}\t"
+                  f"{len(left)} running{', and stopped by the sweep' if any(was for _, _, was in left) else ''}{said}")
+        elif code not in (wanted if was_sent else (0, 1, 3)):
+            wrong += 1
+            print(f"ODD\t{spot}\texit {code}{'' if was_sent else ', and no signal was sent'}\tsee {folder}.out")
         elif not was_sent:
             print(f"UNSENT\t{spot}\texit {code}\tthe line did not run this time, so no signal was sent")
-        elif code not in wanted:
-            wrong += 1
-            print(f"ODD\t{spot}\texit {code}\tsee {folder}.out")
     if unsent == len(spots):
         raise CouldNot(f"no signal was sent: none of the {len(spots)} lines of the first run ran again")
     print(f"{len(spots)} lines, {name} before each: {wrong} left a process running, ended oddly, or did not end")
     print(f"{len(spots) - unsent} of them had the signal sent, and {unsent} did not run again")
-    print(f"VERDICT: {'clean' if not wrong else f'{wrong} wrong'}")
+    print(f"VERDICT: {f'{wrong} wrong' if wrong else 'clean' if not unsent else f'clean, with {unsent} line(s) not sent to'}")
     return 1 if wrong else 0
 
 

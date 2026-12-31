@@ -311,8 +311,8 @@ MUTATIONS = {
         '''*@", out):''',
         '''*@", ""):'''),
     "76-password-with-a-space-in-it-not-seen": (
-        '''    if re.search(r"://[^/\\x00\\n]*:[^\\x00\\n]*@", out):''',
-        '''    if re.search(r"://[^/\\s\\x00]*:[^\\s\\x00]*@", out):'''),
+        '''    if re.search(r"://[^/\\x00\\n]*:[^\\x00\\n]*@|''',
+        '''    if re.search(r"://[^/\\s\\x00]*:[^\\s\\x00]*@|'''),
     "77-what-git-said-printed-where-the-settings-cannot-be-listed": (
         '''    if code != 0:
         return "what git said is not printed: the settings git reads for this repository could not be listed, so whether an address in them holds a password is not known"
@@ -344,10 +344,10 @@ def words('''),
         '''        if mode in (None,):
             # A folder'''),
     "83-password-with-a-slash-in-it-not-seen": (
-        '''*:[^\\x00\\n]*@", out):''',
-        '''*:[^/\\x00\\n]*@", out):'''),
+        '''*:[^\\x00\\n]*@|(?i''',
+        '''*:[^/\\x00\\n]*@|(?i'''),
     "84-no-note-of-where-a-link-leads-on-the-base": (
-        '''    for link, old, new in moved[:SHOWN]:''',
+        '''    for link, old, new in moved:''',
         '''    for link, old, new in moved[:0]:'''),
     "85-link-that-one-commit-holds-as-no-link-not-said-to-lead-elsewhere": (
         '''for link, at in ends.items() if at.get(commits[0]) != at.get(commits[1])]''',
@@ -364,6 +364,49 @@ def words('''),
     "89-place-given-in-full-as-refs-heads-heads-name-asked-as-name-too": (
         '''if name and name.startswith("heads/") and not dst.startswith("refs/") else [name]''',
         '''if name and name.startswith("heads/") else [name]'''),
+    # One for each fix of the eighth review round
+    "90-rest-of-a-way-into-a-submodule-dropped": (
+        '''            return "module", path, "/".join(todo)''',
+        '''            return "module", path, ""'''),
+    "91-rest-of-a-way-that-leaves-the-repository-dropped": (
+        '''                return "outside", None, "/".join([".."] + todo)''',
+        '''                return "outside", None, ""'''),
+    "92-full-path-a-link-holds-outside-the-checkout-dropped": (
+        '''        return ("outside", None, text) if text else''',
+        '''        return ("outside", None, "") if text else'''),
+    "93-full-path-a-folder-on-the-way-holds-outside-the-checkout-dropped": (
+        '''                return ("outside", None, posixpath.join(more, *todo)) if more else''',
+        '''                return ("outside", None, "") if more else'''),
+    "94-link-that-leads-elsewhere-with-no-file-differing-is-exit-0": (
+        '''    if moved and not differ:''',
+        '''    if False:'''),
+    "95-name-before-the-host-of-an-http-address-not-seen": (
+        '''|(?i:https?)://[^/\\x00\\n]*@|''',
+        '''|'''),
+    "96-colon-written-percent-3a-not-seen": (
+        '''|://[^/\\x00\\n]*%3[Aa][^\\x00\\n]*@", out):''',
+        '''", out):'''),
+    "97-links-that-lead-elsewhere-past-the-twentieth-get-no-note": (
+        '''    for link, old, new in moved:''',
+        '''    for link, old, new in moved[:SHOWN]:'''),
+    "98-gits-words-printed-for-an-upstream-read-by-its-own-name-at-a-named-remote": (
+        '''if address else words(repo, err)''',
+        '''if address else first_line(err)'''),
+    "99-link-that-only-the-base-holds-not-said-to-lead-elsewhere": (
+        '''for link, at in ends.items() if at.get(commits[0]) != at.get(commits[1])]''',
+        '''for link, at in ends.items() if commits[0] in at and at.get(commits[0]) != at.get(commits[1])]'''),
+    "100-way-through-more-than-forty-links-said-in-other-words": (
+        '''"endless": f"leads through more than {LINKS} links",''',
+        '''"endless": "leads round in a ring",'''),
+    "101-name-the-commit-holds-in-another-case-as-a-link-or-a-file-stepped-over": (
+        '''    if any(name.casefold() == part.casefold() and mode not in ("040000", "160000") for name, (mode, _) in held.items()):''',
+        '''    if False:'''),
+    "102-link-in-the-checkout-that-is-not-committed-stepped-over": (
+        ''' and os.path.islink(os.path.join(top.strip(), *at, part))''',
+        ''' and False'''),
+    "103-folder-or-submodule-the-commit-holds-in-another-case-not-stepped-over": (
+        '''part.casefold() and mode not in ("040000", "160000") for''',
+        '''part.casefold() for'''),
 }
 
 

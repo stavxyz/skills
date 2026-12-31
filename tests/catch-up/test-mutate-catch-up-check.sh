@@ -6,7 +6,9 @@
 # of a few lines, so it takes a minute or two: the real suite is run on the real trees
 # by `mutate-catch-up-check.py WORKTREE OUT --run JOBS`. It writes only under
 # a scratch folder of the system temp folder. A run in which every case passes
-# removes it, and a run with a failing case leaves it there.
+# removes it, and a run with a failing case leaves it there. With
+# CATCH_UP_TEST_KEEP=1 set, a passing run leaves it there too, and prints its
+# path before the count.
 
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
@@ -32,11 +34,12 @@ is "the script holds mutations to count" "$((MANY > 6))" 1
 # --- arguments that are wrong: exit 2, and nothing written
 worktree plain 'echo "1 passed, 0 failed"'
 mkdir "$S/none"
-for wrong in "" "$S/plain" "$S/plain $S/none extra" "$S/plain $S/none --run" "$S/plain $S/none --run 0" "$S/plain $S/none --run x" "$S/plain $S/none --run 2 --suite-seconds 0" "$S/plain $S/none --nope"; do
-  # shellcheck disable=SC2086  # the words of one case
-  o="$(mutate $wrong 2>&1)"; is "arguments [$wrong]: exit" "$?" 2
-  has "arguments [$wrong]: the usage line" "$o" "^usage: python3 tests/catch-up/mutate-catch-up-check.py WORKTREE OUT \[--run JOBS \[--suite-seconds N\]\]$"
-done
+wrong() { # wrong ARGS...: each is one argument, so a temp folder with a space in its path stays one word
+  local o; o="$(mutate "$@" 2>&1)"; is "arguments [$*]: exit" "$?" 2
+  has "arguments [$*]: the usage line" "$o" "^usage: python3 tests/catch-up/mutate-catch-up-check.py WORKTREE OUT \[--run JOBS \[--suite-seconds N\]\]$"
+}
+wrong; wrong "$S/plain"; wrong "$S/plain" "$S/none" extra; wrong "$S/plain" "$S/none" --run; wrong "$S/plain" "$S/none" --run 0
+wrong "$S/plain" "$S/none" --run x; wrong "$S/plain" "$S/none" --run 2 --suite-seconds 0; wrong "$S/plain" "$S/none" --nope
 is "arguments that are wrong: nothing is written" "$(find "$S/none" -mindepth 1 | wc -l | tr -d ' ')" 0
 # A WORKTREE that lacks a file a tree is made of
 worktree lacking 'echo "1 passed, 0 failed"'; rm "$S/lacking/README.md" "$S/lacking/skills/catch-up/catch-up-check.py"
@@ -186,7 +189,9 @@ PYEOF
 # A ps that takes 0.2 s longer is first on the run's PATH. The run lists every process once for each suite it stops, so
 # the signals after the first reach it while it is at that work on a quick machine too.
 mkdir "$S/slowps"; printf '%s\n' '#!/bin/sh' 'sleep 0.2' "exec \"$(command -v ps)\" \"\$@\"" > "$S/slowps/ps"; chmod +x "$S/slowps/ps"
-for sig in HUP:129 INT:130 TERM,TERM,TERM,TERM,TERM,TERM,TERM,TERM,TERM,TERM:143 TERM,HUP,INT,TERM,HUP,INT,TERM,HUP,INT:143; do
+# In the mixed row the signal with the lowest number comes first: when the first two wait together, that is the one
+# Python handles first, so the exit is 129 in either order.
+for sig in HUP:129 INT:130 TERM,TERM,TERM,TERM,TERM,TERM,TERM,TERM,TERM,TERM:143 HUP,INT,TERM,HUP,INT,TERM,HUP,INT,TERM:129; do
   name="${sig%%:*}"; want="${sig##*:}"; out="$S/sent-$want-${#name}"; mkdir "$out"
   o="$(PATH="$S/slowps:$PATH" python3 "$S/send.py" "$out" 4 "$name" python3 "$M" "$S/hung" "$out" --run 2)"
   is "--run, sent $name: it exits with 128 plus the number of the first signal" "$o" "$want"
@@ -202,6 +207,6 @@ sleep 1
 is "--run under nohup, sent HUP and then TERM: nothing its suites started is left, in their group or out of it" "$(pgrep -f "$S/sent-nohup" | wc -l | tr -d ' ')" 0
 
 # A failing case can name a path in the scratch folder, so only a run without one removes it.
-if [[ "$fail" -eq 0 && -d "$S" ]]; then rm -rf "$S"; fi
+if [[ "${CATCH_UP_TEST_KEEP:-}" == 1 ]]; then echo "the scratch folder is kept: $S"; elif [[ "$fail" -eq 0 && -d "$S" ]]; then rm -rf "$S"; fi
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

@@ -11,6 +11,8 @@
 # It starts no session and reaches no network. Every scenario it builds goes
 # under one folder of its own in the system temp folder. A run in which every
 # case passes removes that folder, and a run with a failing case leaves it.
+# With CATCH_UP_TEST_KEEP=1 set, a passing run leaves it too, and prints its
+# path before the count.
 
 set -uo pipefail
 # shellcheck disable=SC2046  # the names are git's own, one word each
@@ -130,6 +132,6 @@ else
 fi
 
 # A failing case can name a path in a scenario, so only a run without one removes them.
-if [[ "$fail" -eq 0 && -d "$HOLD" ]]; then rm -rf "$HOLD"; fi
+if [[ "${CATCH_UP_TEST_KEEP:-}" == 1 ]]; then echo "the folder of scenarios is kept: $HOLD"; elif [[ "$fail" -eq 0 && -d "$HOLD" ]]; then rm -rf "$HOLD"; fi
 echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

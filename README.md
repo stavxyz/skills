@@ -208,6 +208,10 @@ Installed this way they are **user skills**, which are not namespaced, so you in
 │   └── run-in-subagent/
 │       └── SKILL.md
 └── tests/                 # dev-only, not part of the installed plugin
+    ├── scratch-left.sh    # runs each test script given with a temp folder of its own, and says what the run left
+    │                      #   there (run it after changing how a test makes or removes its scratch folder: the
+    │                      #   tests of catch-up remove theirs when every case passes, and keep it when
+    │                      #   CATCH_UP_TEST_KEEP=1 is set); test-scratch-left.sh tests it
     ├── validate/          # automated tests for check-citations.py and check-currency.sh; test-reviewer-template.sh,
     │                      #   which pins the fact-check reviewer's external-system rules; and probe-currency-live.sh,
     │                      #   which runs check-currency.sh against the real remote (run it after changing the script,

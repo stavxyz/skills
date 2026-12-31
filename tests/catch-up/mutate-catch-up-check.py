@@ -7,12 +7,15 @@ tests/catch-up/test-catch-up-check.sh must fail.
 With --run, a tree with no change is written as well, each tree's suite is run, JOBS of them at a time, and a line is
 printed for each: CAUGHT (with the suite's last line), MISSED (the suite passed), BROKEN (the suite did not end on its
 line of counts, its exit did not agree with that line, or no case passed, so nothing can be read from it), or HUNG (no
-answer in N seconds, 1800 unless given: the suite takes four minutes alone; it is stopped with every process it started
+answer in N seconds, 1800 unless given: alone, the suite took 454 to 603 seconds on a busy ten-core machine on
+2026-12-30, and several at a time take longer each; it is stopped with every process it started
 and theirs in turn, as ps lists them at that moment). The exit is 0 only when the unchanged tree passes and every
 other one is CAUGHT. A suite's output is kept as suite.out in its tree, and its scratch repositories under tmp/ there.
 A run that is itself stopped (SIGTERM, SIGHUP as a closed terminal sends it, or SIGINT as Ctrl-C sends it) stops the
-suites in flight in the same way, and exits with 128 plus the signal's number. A second signal while it does so is not
-acted on: the first is already stopping everything.
+suites in flight in the same way, and exits with 128 plus the number of the signal it handled. A further signal while
+it does so is not acted on: the first to be handled is already stopping everything. (Python runs the handlers of
+signals that wait together in the order of their numbers, and not in the order they came.) A run started with SIGHUP
+ignored, as nohup starts one, goes on through a SIGHUP: that is what its caller asked for.
 
 OUT must not hold a tree of the same name yet: nothing is overwritten, and nothing outside OUT is written. Exit 2 for
 that, for a WORKTREE that lacks one of the four files a tree is made of, for a mutation that no longer applies to the
@@ -194,11 +197,11 @@ MUTATIONS = {
         '''{"HEAD", "@"}'''),
     "44-first-push-setting-only": (
         '''        names += [place for place in places if place and place != branch and valid_branch(place)]
-    return [name''',
+    return list(''',
         '''        names += [place for place in places if place and place != branch and valid_branch(place)]
         if names:
             break
-    return [name'''),
+    return list('''),
     "45-place-outside-refs-heads-asked-as-a-branch": (
         '''else None if dst.startswith("refs/") or dst in ("HEAD", "@") else dst''',
         '''else dst'''),
@@ -299,18 +302,67 @@ MUTATIONS = {
     "73-rewritten-form-of-an-address-not-hidden": (
         '''    forms = [address, aliased(repo, address, "insteadof") or address]''',
         '''    forms = [address]'''),
-    "74-ref-that-no-push-writes-asked-for": (
-        '''if not any(fits(pattern, f"refs/heads/{name}") for pattern in barred)], unread''',
-        '''if name], unread'''),
-    "75-pattern-of-refs-that-no-push-writes-passed-over": (
-        '''    barred = [value[1:] for value in settings(repo, f"remote.{remote}.push") if value.startswith("^")]''',
-        '''    barred = [value[1:] for value in settings(repo, f"remote.{remote}.push") if value.startswith("^") and "*" not in value]'''),
-    "76-short-name-taken-for-a-ref-that-no-push-writes": (
-        '''if not any(fits(pattern, f"refs/heads/{name}") for pattern in barred)], unread''',
-        '''if not any(fits(pattern, f"refs/heads/{name}") or fits(pattern, name) for pattern in barred)], unread'''),
-    "77-name-and-password-that-git-prints-left-in": (
-        '''    return p.returncode, unnamed(repo, err) if p.returncode else err''',
-        '''    return p.returncode, err'''),
+    # One for each fix of the seventh review round
+    "74-setting-that-keeps-a-push-from-a-ref-taken-for-one-that-cannot-be-read": (
+        '''        if not src or src.startswith("^"):   # every''',
+        '''        if not src:   # every'''),
+    "75-what-git-said-printed-though-an-address-holds-a-password": (
+        '''*@", out):''',
+        '''*@", ""):'''),
+    "76-password-with-a-space-in-it-not-seen": (
+        '''    if re.search(r"://[^/\\x00\\n]*:[^\\x00\\n]*@", out):''',
+        '''    if re.search(r"://[^/\\s\\x00]*:[^\\s\\x00]*@", out):'''),
+    "77-what-git-said-printed-where-the-settings-cannot-be-listed": (
+        '''    if code != 0:
+        return "what git said is not printed: the settings git reads for this repository could not be listed, so whether an address in them holds a password is not known"
+''',
+        ''''''),
+    "78-what-git-said-changed-before-the-script-reads-it": (
+        '''    return p.returncode, err
+
+
+def words(''',
+        '''    return p.returncode, re.sub(r"[^/\\s@]+@", "", err)
+
+
+def words('''),
+    "79-address-fetched-from-that-failed-said-not-to-hold-the-branch": (
+        '''if fetched is not False else''',
+        '''if fetched else'''),
+    "80-folder-that-is-not-committed-not-stepped-over": (
+        '''        if mode in (None, "160000"):
+            # A folder''',
+        '''        if mode in ():
+            # A folder'''),
+    "81-only-a-dot-dot-right-after-such-a-folder-steps-over-it": (
+        '''            while depth and n < len(todo):''',
+        '''            while depth and n < 1:'''),
+    "82-submodule-with-a-dot-dot-after-it-not-stepped-over": (
+        '''        if mode in (None, "160000"):
+            # A folder''',
+        '''        if mode in (None,):
+            # A folder'''),
+    "83-password-with-a-slash-in-it-not-seen": (
+        '''*:[^\\x00\\n]*@", out):''',
+        '''*:[^/\\x00\\n]*@", out):'''),
+    "84-no-note-of-where-a-link-leads-on-the-base": (
+        '''    for link, old, new in moved[:SHOWN]:''',
+        '''    for link, old, new in moved[:0]:'''),
+    "85-link-that-one-commit-holds-as-no-link-not-said-to-lead-elsewhere": (
+        '''for link, at in ends.items() if at.get(commits[0]) != at.get(commits[1])]''',
+        '''for link, at in ends.items() if len(at) == 2 and at.get(commits[0]) != at.get(commits[1])]'''),
+    "86-unreadable-setting-counts-only-for-the-full-and-the-short-name": (
+        '''[0] in forms | {""}:''',
+        '''[0] in {full, branch, ""}:'''),
+    "87-link-passed-on-a-way-that-ends-in-a-submodule-or-outside-not-compared": (
+        '''                    through += [(link, passed) for passed in dict.fromkeys(via) if (link, passed) not in through]''',
+        '''                    through += [(link, passed) for passed in dict.fromkeys(via) if (link, passed) not in through and led[0] not in ("module", "outside")]'''),
+    "88-link-passed-in-both-commits-named-twice": (
+        '''                    through += [(link, passed) for passed in dict.fromkeys(via) if (link, passed) not in through]''',
+        '''                    through += [(link, passed) for passed in via]'''),
+    "89-place-given-in-full-as-refs-heads-heads-name-asked-as-name-too": (
+        '''if name and name.startswith("heads/") and not dst.startswith("refs/") else [name]''',
+        '''if name and name.startswith("heads/") else [name]'''),
 }
 
 
@@ -375,7 +427,8 @@ def stopped(signum, _):
     """The run itself is stopped: no further suite starts, and the ones in flight are stopped with what they started.
     A handler runs in the main thread, on top of whatever that was doing. A second signal would run this again on top
     of itself and wait for ever for the lock it holds, with suites held where they are, so further signals are
-    ignored first."""
+    ignored first. The exit names the first signal handled, which of several that wait together is the one with the
+    lowest number, and not the one that came first."""
     for other in STOPS:
         signal.signal(other, signal.SIG_IGN)
     with STARTING:
@@ -451,7 +504,8 @@ def main(args):
         return 0
     wrong = 0
     for other in STOPS:
-        signal.signal(other, stopped)
+        if other != signal.SIGHUP or signal.getsignal(other) != signal.SIG_IGN:   # nohup: the caller wants a run that outlives its terminal
+            signal.signal(other, stopped)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         for name, (what, last) in zip(names, pool.map(lambda tree: run(tree, given.suite_seconds), trees.values())):
             if name == UNCHANGED:

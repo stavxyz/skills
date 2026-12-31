@@ -694,8 +694,10 @@ has "the usage text says that an address a push goes to is read as it is written
 has "the usage text says that each address a remote is pushed to is read" "$o" "the copy at each address it is pushed to is read as well, since a push of someone else's lands there, and a copy is gone only when no address has it"
 has "the usage text says that what a link leads to is compared" "$o" "A link among them is compared as the link it is, and what it leads to is compared as well, when a commit holds that"
 has "the usage text says that where a link leads is worked out in the commits" "$o" "Where a link leads is worked out in each of the two commits, through any folder on the way that is itself a link, and never from the files in the checkout"
-has "the usage text says that a folder on a link's way that is a link is compared too" "$o" "Such a folder is compared as the link it is too: when BASE points it somewhere else, the file at the end reads differently though no file changed\. A .note. names each link followed, and each link it passes through"
-has "the usage text says that a way through more than 40 links is not compared" "$o" "and each one whose way passes through more than 40 links\. The last three kinds are not compared, and the .note. says so"
+has "the usage text says that a folder on a link's way that is a link is compared too" "$o" "Such a folder is compared as the link it is too: when BASE points it somewhere else, the file at the end reads differently though no file changed\."
+has "the usage text says that a folder the commit does not hold, left again by .., is stepped over" "$o" "A folder on the way that the commit does not hold as one \(it is not committed, or is a submodule\) and that a .\.\.. further on leaves again is stepped over, as the checkout steps over it\."
+has "the usage text says which links get a note, and which of them are not compared" "$o" "A .note. names each link followed, and each link it passes through; each one that leads into a submodule, of which the commit it is at is compared and no file in it; and each one that in neither commit leads to a place that can be compared, because it points outside the repository, where nothing is on BASE to compare, leads to nothing the commit holds, or passes through more than 40 links\. Those are not compared, and the .note. says so\."
+has "the usage text says that a link that leads elsewhere on the base gets a note of both places" "$o" "Where a link leads to another place on BASE than at the starting point, a .note. says both \(.on BASE, CLAUDE\.md leads to v2/rules\.md; at the starting point it leads to v1/rules\.md.\), so that the rules are read where BASE has them\."
 has "the usage text says that a remote's branch is refused as the starting point, and why" "$o" "A remote's branch \(origin/main\) is refused as the starting point: every fetch moves that name"
 
 # --- rules: a PATH that is a link, one under a linked folder, a submodule, one the base removed, and one that only this checkout holds
@@ -1668,12 +1670,13 @@ is "a remote with two url values: a fetch reads the first, and does not see a pu
 o="$(nb urls)"; is "someone pushed to the second of a remote's two url values: exit" "$?" 1
 has "a remote with two url values: the first, which a fetch reads, is level" "$o" "^pushed	origin/urls	0	commit\(s\) there that urls lacks$"
 is "someone pushed to the second of a remote's two url values: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/urls at the address this checkout pushes to that urls lacks"
-# An address with a name and a password in it, at a port nothing listens on: git prints the address with those two
-# taken out, and neither form is printed. The host's name alone can still be in what git says of the connection.
+# An address with a name and a password in it, at a port nothing listens on: none of what git says of the failed fetch
+# is printed, since git does not leave a password out of everything it says (see the cases with a stand-in for git below).
 mine5 creds; git -C "$S/n/creds" config branch.creds.pushRemote 'http://alice:S3cret@127.0.0.1:9/hidden-path.git'
 o="$(python3 "$C" base "$S/n/creds" origin/main creds --fetch-timeout 20 2>&1)"; is "an address with a password that cannot be reached: it cannot tell" "$?" 3
 has "an address with a password that cannot be reached: a note says what could not be read" "$o" "^note	refs/heads/creds at the address creds is set to be pushed to could not be read \("
 is "an address with a password: its name, its password, and its path are not printed" "$(grep -cE 'alice|S3cret|hidden-path' <<<"$o")" 0
+has "an address with a password: the note says that git's words are not printed" "$o" "^note	refs/heads/creds at the address creds is set to be pushed to could not be read \(.*: what git said is not printed, since an address in the settings git reads for this repository may hold a password: the same fetch by hand shows it\)$"
 # A branch set to merge from two, the second of which has no copy here: the verdict says which upstream it means.
 mine5 pair; g -C "$S/n/pair" push -q origin pair:pair-one pair:pair-two; git -C "$S/n/pair" fetch -q
 git -C "$S/n/pair" config branch.pair.remote origin; git -C "$S/n/pair" config --add branch.pair.merge refs/heads/pair-one; git -C "$S/n/pair" config --add branch.pair.merge refs/heads/pair-two
@@ -1816,6 +1819,13 @@ printf 'decoy\n' > "$QO/rules.md"; printf 'r\n' > "$QO/docs/r.md"; printf 'f\n' 
 ln -s v1 "$QO/current"; ln -s current/rules.md "$QO/CLAUDE.md"; ln -s v1 "$QO/going"; ln -s going/rules.md "$QO/AGENTS.md"
 # A file of another name that leads through a third such folder, which the base will point outside the repository.
 ln -s v1 "$QO/out"; ln -s out/rules.md "$QO/ext.md"
+# A link whose own text the base will change, one the base will replace with a file, one whose way goes through a folder
+# that leads into one submodule and then into another, and one whose way goes through a folder that leads outside the
+# repository, to one place and then to another. Each is given as a PATH, so no count below moves.
+ln -s v1/rules.md "$QO/swap.md"; ln -s v1/rules.md "$QO/plain.md"; mkdir "$QO/sub1" "$QO/sub2"
+git -C "$QO" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,sub1
+git -C "$QO" update-index --add --cacheinfo 160000,2222222222222222222222222222222222222222,sub2
+ln -s sub1 "$QO/modway"; ln -s modway/docs/rules.md "$QO/mod.md"; ln -s ../one "$QO/away"; ln -s away/rules.md "$QO/far.md"
 # A full path with .. after a folder that is a link: `deep` leads to a/b, so deep/../rules.md is a/rules.md, and not the rules.md at the top.
 ln -s a/b "$QO/deep"; ln -s "$S/q/work/deep/../rules.md" "$QO/full.md"
 # Two folders that are links on one way; parts of a link that are empty or a dot; a file where a folder is wanted; and forty and forty-one links on one way.
@@ -1828,9 +1838,10 @@ o="$(qr full.md two.md dots.md under-a-file.md forty.md forty-one.md)"; is "rule
 has "rules, a link through a folder that is a link: a note names the folder, which is compared as the link it is" "$o" "^note	CLAUDE.md is a link that passes through the link current, which is compared as well$"
 has "rules, a link through forty links: it is followed to its end" "$o" "^note	forty.md is a link to d0/r, which is compared as well$"
 has "rules, a link through forty-one links: the note says its end is not looked for, and that it is not compared" "$o" "^note	forty-one.md is a link to d41/r, by way of more than 40 links, so its end is not looked for \(links that lead to each other have none\): it is not compared$"
+hasnt "rules, nothing moved: no note says that a link leads elsewhere on the base" "$o" "^note	on origin/main, "
 hasnt "rules, a link through forty-one links is not said to lead to what neither commit holds" "$o" "^note	forty-one.md .*neither commit holds"
 is "rules, more links passed through than are listed: twenty are named" "$(grep -c ' is a link that passes through the link ' <<<"$o")" 20
-has "rules, more links passed through than are listed: the rest are counted" "$o" "^note	[0-9]+ more link\(s\) pass through another link, and are not listed$"
+has "rules, more links passed through than are listed: the rest are counted" "$o" "^note	66 more link\(s\) pass through another link, and are not listed$"
 has "rules, a link under a file: it leads to nothing either commit holds" "$o" "^note	under-a-file.md is a link to file/r.md, which neither commit holds "
 # A PATH with .. after a name is refused: where it leads depends on whether the name is a link, in each commit.
 o="$(qr deep/../rules.md 2>/dev/null)"; is "rules, a PATH with .. after a name: exit" "$?" 3
@@ -1846,7 +1857,7 @@ has "rules, git cannot list a folder on a link's way: it could not tell, and say
 o="$(GIT_FAILS="* $(git -C "$QO" rev-parse "$Q1:current") *" PATH="$S/q/bin:$PATH" qr 2>/dev/null)"; is "rules, git cannot read a link on another link's way: exit" "$?" 3
 has "rules, git cannot read a link on another link's way: it could not tell, and names the link" "$(verdict "$o")" "^VERDICT: error \(git could not read the link (current|going|out) in [0-9a-f]{12} of $S/q/work: fatal: unable to read it "
 # The base moves: one folder that is a link points elsewhere, one is gone, and the files behind the other links change.
-ln -sfn v2 "$QO/current"; git -C "$QO" rm -q going; ln -sfn ../elsewhere "$QO/out"; printf 'r2\n' > "$QO/a/rules.md"; printf 'r, changed\n' > "$QO/docs/r.md"; printf 'f, changed\n' > "$QO/file"; printf '2\n' > "$QO/d0/r"
+ln -sfn v2 "$QO/current"; git -C "$QO" rm -q going; ln -sfn ../elsewhere "$QO/out"; ln -sfn v2/rules.md "$QO/swap.md"; rm "$QO/plain.md"; printf 'plain\n' > "$QO/plain.md"; ln -sfn sub2 "$QO/modway"; ln -sfn ../two "$QO/away"; printf 'r2\n' > "$QO/a/rules.md"; printf 'r, changed\n' > "$QO/docs/r.md"; printf 'f, changed\n' > "$QO/file"; printf '2\n' > "$QO/d0/r"
 WHO="Someone Else" commit "$QO" 2026-12-05T10:00:00Z "the folders that are links moved"; g -C "$QO" push -q origin main
 is "a folder that is a link was pointed elsewhere: CLAUDE.md reads differently on the base, and no file behind it changed" "$(cat "$S/q/work/CLAUDE.md")|$(cat "$QO/CLAUDE.md")|$(git -C "$QO" diff --name-only "$Q1" HEAD -- v1 v2 | wc -l | tr -d ' ')" "do this|stop|0"
 o="$(qr)"; is "rules, the base points a folder on a link's way elsewhere, and removes another: exit" "$?" 1
@@ -1857,6 +1868,20 @@ has "rules, a folder on a link's way that the base points elsewhere: the place i
 has "rules, a folder on a link's way that the base points elsewhere: the place it leads to now is named" "$o" "^note	CLAUDE.md is a link to v2/rules.md, which is compared as well$"
 has "rules, a folder on a link's way that the base removed: a note names it" "$o" "^note	AGENTS.md is a link that passes through the link going, which is compared as well$"
 has "rules, a folder on a link's way that the base points elsewhere: the commit is listed" "$o" "^rule	[0-9a-f]{12}	2026-12-05T10:00:00Z	Someone Else	the folders that are links moved	current, going$"
+# The notes above name both places and not which is which: one more note says where the link leads on the base.
+has "rules, a link whose way the base moved: a note says where it leads on the base, and where it led" "$o" "^note	on origin/main, CLAUDE.md leads to v2/rules.md; at the starting point it leads to v1/rules.md$"
+has "rules, a link whose way the base cut: the note says that the commit does not hold the place" "$o" "^note	on origin/main, AGENTS.md leads to going/rules.md, which the commit does not hold; at the starting point it leads to v1/rules.md$"
+is "rules, a link that passes through one link in both commits: the note of that is printed once" "$(grep -c '^note	CLAUDE.md is a link that passes through the link current, ' <<<"$o")" 1
+o="$(qr ext.md swap.md plain.md mod.md far.md)"; is "rules, links that the base leads elsewhere, each in its own way: exit" "$?" 1
+has "rules, a link whose way the base leads outside the repository: the note says so" "$o" "^note	on origin/main, ext.md leads outside the repository; at the starting point it leads to v1/rules.md$"
+has "rules, a link whose own text the base changed: the note says where it leads on the base, and where it led" "$o" "^note	on origin/main, swap.md leads to v2/rules.md; at the starting point it leads to v1/rules.md$"
+has "rules, a link the base replaced with a file: the note says it is no link there" "$o" "^note	on origin/main, plain.md is no link; at the starting point it leads to v1/rules.md$"
+has "rules, a link whose way the base leads into another submodule: the note names both" "$o" "^note	on origin/main, mod.md leads into the submodule sub2; at the starting point it leads into the submodule sub1$"
+has "rules, a folder on a way that ends in a submodule, pointed into another: the folder is to be read again" "$o" "^reread	modway$"
+has "rules, a folder on a way that ends in a submodule: a note names the folder" "$o" "^note	mod.md is a link that passes through the link modway, which is compared as well$"
+has "rules, a folder on a way that ends outside the repository, pointed at another place outside: the folder is to be read again" "$o" "^reread	away$"
+has "rules, a folder on a way that ends outside the repository: a note names the folder" "$o" "^note	far.md is a link that passes through the link away, which is compared as well$"
+hasnt "rules, a link that leads outside the repository in both commits: no note says that it leads elsewhere on the base" "$o" "^note	on origin/main, far.md "
 # The folder on the way of a PATH the caller gave, which the base points outside the repository: nothing is there on the
 # base to compare, and the folder itself reads differently.
 o="$(qr ext.md)"; is "rules, a PATH whose way goes through a folder that the base points outside the repository: exit" "$?" 1
@@ -1875,6 +1900,32 @@ has "rules, a link under a file, after the file changed: it still leads to nothi
 o="$(qr forty.md)"; has "rules, a link through forty links: the file at the end is to be read again" "$o" "^reread	d0/r$"
 o="$(qr forty-one.md)"; hasnt "rules, a link through forty-one links: the file at the end is not compared for it" "$o" "^reread	d0/r$"
 has "rules, a link through forty-one links, after the file changed: the note still says it is not compared" "$o" "^note	forty-one.md is a link to d41/r, by way of more than 40 links, "
+# A committed link whose text has .. after a folder that the commit does not hold as one (it is not committed, or is a
+# submodule): the checkout steps over such a folder, so the file the link reads there is the one that is compared.
+# hl NAME TEXT makes a remote whose CLAUDE.md holds TEXT, with CHECKOUT in it standing for the checkout's own path, a
+# checkout of it that has the folders node_modules and build/gen, which are not committed, and a base on which house.md
+# then changes, and runs rules there.
+hl() {
+  local o="$S/q/h-$1-o" w="$S/q/h-$1"
+  git init -q "$o"; git -C "$o" symbolic-ref HEAD refs/heads/main; printf 'always rebase\n' > "$o/house.md"; printf 'f\n' > "$o/file"; printf 'node_modules/\nbuild/\n' > "$o/.gitignore"
+  mkdir "$o/sub"; git -C "$o" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,sub
+  ln -s "${2//CHECKOUT/$w}" "$o/CLAUDE.md"; commit "$o" 2026-12-01T10:00:00Z "start"
+  git clone -q "$o" "$w"; git -C "$w" checkout -q -b topic; mkdir -p "$w/node_modules" "$w/build/gen"
+  printf 'never rebase\n' > "$o/house.md"; WHO="Someone Else" commit "$o" 2026-12-05T10:00:00Z "the house rules changed"
+  python3 "$C" rules "$w" origin/main --since "$(git -C "$w" rev-parse HEAD)"
+}
+for row in 'full-ignored|CHECKOUT/node_modules/../house.md' 'rel-ignored|node_modules/../house.md' 'full-sub|CHECKOUT/sub/../house.md' 'deep|build/gen/../../house.md' 'sub-deep|sub/x/../../house.md'; do
+  o="$(hl "${row%%|*}" "${row##*|}")"; is "rules, a link written ${row##*|}, and the file it reads in the checkout changed on the base: exit" "$?" 1
+  has "rules, a link written ${row##*|}: the file it reads in the checkout is to be read again" "$o" "^reread	house.md$"
+  has "rules, a link written ${row##*|}: the note names that file" "$o" "^note	CLAUDE.md is a link to house.md, which is compared as well$"
+done
+is "the checkout reads such a link through the folder that is not committed" "$(cat "$S/q/h-full-ignored/CLAUDE.md")|$(cat "$S/q/h-deep/CLAUDE.md")|$(cat "$S/q/h-full-sub/CLAUDE.md")" "always rebase|always rebase|always rebase"
+o="$(hl file 'file/../house.md')"; is "rules, a link with .. after a committed file, which the checkout cannot read either: exit" "$?" 0
+has "rules, a link with .. after a committed file: it leads to nothing either commit holds" "$o" "^note	CLAUDE.md is a link to file/\.\./house\.md, which neither commit holds "
+o="$(hl stays 'node_modules/x.md')"; is "rules, a link into a folder that is not committed, with no .. after it: exit" "$?" 0
+has "rules, a link into a folder that is not committed: it leads to nothing either commit holds" "$o" "^note	CLAUDE.md is a link to node_modules/x\.md, which neither commit holds "
+o="$(hl into 'sub/x.md')"; is "rules, a link into a submodule, with no .. after it: exit" "$?" 0
+has "rules, a link into a submodule, with no .. after it: the note says it leads into the submodule" "$o" "^note	CLAUDE.md is a link into the submodule sub, "
 # base: each checkout has a branch of its own name, as above.
 qmine() { git clone -q "$QR" "$S/q/$1"; git -C "$S/q/$1" checkout -q -b "$1"; printf 'mine\n' > "$S/q/$1/m.txt"; commit "$S/q/$1" 2026-12-06T10:00:00Z "my work"; }
 qtheirs() { # qtheirs NAME ADDRESS REF: someone else adds a commit to the branch NAME of the checkout NAME, and pushes it to REF at ADDRESS
@@ -1892,6 +1943,11 @@ qmine pub2; git -C "$S/q/pub2" config remote.origin.push refs/heads/pub2:heads/f
 is "a push setting to heads/fresh, and the remote holds no branch fresh: git pushes to the branch heads/fresh" "$(g -C "$S/q/pub2" push --dry-run --porcelain 2>/dev/null | grep -c ':refs/heads/heads/fresh	')" 1
 g -C "$S/q/pub2" push -q origin; qtheirs pub2 "$QR" refs/heads/heads/fresh
 o="$(qb pub2)"; is "someone pushed to the branch heads/fresh: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/heads/fresh that pub2 lacks"
+# A place given in full as refs/heads/heads/<name> is that branch and no other: a branch <name> beside it is nobody's copy of this one.
+qmine pub3; git -C "$S/q/pub3" config remote.origin.push refs/heads/pub3:refs/heads/heads/held; qtheirs pub3 "$QR" refs/heads/held
+is "a push setting to refs/heads/heads/held: git pushes to the branch heads/held" "$(g -C "$S/q/pub3" push --dry-run --porcelain 2>/dev/null | grep -c ':refs/heads/heads/held	')" 1
+o="$(qb pub3)"; is "a place given in full as refs/heads/heads/held, beside someone's branch held: exit" "$?" 0
+hasnt "a place given in full as refs/heads/heads/held: the branch held is not taken for a copy" "$o" "^pushed	origin/held	"
 # A push setting that names another branch's commit pushes nothing of this branch's, and is passed over. One that names
 # no branch at all (@{u}) may be this branch's, and is still one the script cannot read.
 qmine snap; git -C "$S/q/snap" config remote.origin.push 'main~0:refs/heads/snap-of-main'
@@ -1900,6 +1956,12 @@ hasnt "a push setting this script cannot read, of another branch: no note of it"
 git -C "$S/q/snap" config --replace-all remote.origin.push '@{u}:refs/heads/snap-up'
 o="$(qb snap 2>/dev/null)"; is "a push setting this script cannot read, which names no branch: it cannot tell" "$?" 3
 has "a push setting this script cannot read, which names no branch: a note names it" "$o" "^note	a push setting of the remote snap is pushed to is one this script cannot read \(@\{u\}:refs/heads/snap-up\), "
+# The branch can be named HEAD or @ while it is checked out, and heads/<name>: a setting with something after one of those is this branch's too.
+for src in 'HEAD~0' '@~0' 'heads/snap~0' 'refs/heads/snap~0'; do
+  git -C "$S/q/snap" config --replace-all remote.origin.push "$src:refs/heads/snap-up"
+  o="$(qb snap 2>/dev/null)"; is "a push setting this script cannot read, which names the branch as $src: it cannot tell" "$?" 3
+  has "a push setting this script cannot read, which names the branch as $src: a note names it" "$o" "^note	a push setting of the remote snap is pushed to is one this script cannot read \($src:refs/heads/snap-up\), "
+done
 # A remote that cannot be fetched from, and is pushed to at another address: that address is still read.
 git init -q --bare "$S/q/push.git"; qmine down; g -C "$S/q/down" push -q "$S/q/push.git" down
 git -C "$S/q/down" remote add fork "$S/q/gone.git"; git -C "$S/q/down" config remote.fork.pushurl "$S/q/push.git"; git -C "$S/q/down" config branch.down.pushRemote fork
@@ -1910,6 +1972,11 @@ o="$(qb down)"; is "a remote that cannot be fetched from, and someone pushed to 
 is "a remote that cannot be fetched from, and someone pushed to the address it is pushed to: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on fork/down at the address this checkout pushes to that down lacks"
 has "a remote that cannot be fetched from: the note of that is still printed" "$o" "^note	fork could not be fetched from, so the branch's copy there is not compared "
 is "a remote that cannot be fetched from: the address pushed to is not printed" "$(grep -cF "$S/q/push.git" <<<"$o")" 0
+# A remote that answers at neither address: the branch is not said to be missing from the one fetched from, which never answered.
+qmine both; git -C "$S/q/both" remote add fork "$S/q/gone.git"; git -C "$S/q/both" config remote.fork.pushurl "$S/q/gone2.git"; git -C "$S/q/both" config branch.both.pushRemote fork
+o="$(qb both 2>/dev/null)"; is "a remote that answers at neither address: it cannot tell" "$?" 3
+has "a remote that answers at neither address: a note for the address it is pushed to" "$o" "^note	fork/both at the address this checkout pushes to could not be read \("
+hasnt "a remote that answers at neither address: the branch is not said to be missing from the address fetched from" "$o" "is not at the address this checkout fetches from"
 # The same for an upstream that is read by its own name, with no copy kept here.
 qmine down2; g -C "$S/q/down2" push -q "$S/q/push.git" down2:refs/pull/1/head
 git -C "$S/q/down2" remote add fork "$S/q/gone.git"; git -C "$S/q/down2" config remote.fork.pushurl "$S/q/push.git"
@@ -1934,39 +2001,88 @@ is "an upstream at an address that is rewritten: neither the address nor the pla
 # What git prints for a path that is a link, which SKILL.md's reading of a `reread` line rests on: where the link points,
 # and not the file behind it.
 is "git show of a path that is a link prints where it points, and not the file behind it" "$(git -C "$S/q/work" show origin/main:CLAUDE.md)|$(git -C "$S/q/work" show origin/main:current)" "current/rules.md|v2"
+# The place a link names can pass through a folder that is a link, and git follows none: SKILL.md has the session show
+# that folder and go on from the place it prints.
+o="$(git -C "$S/q/work" show origin/main:current/rules.md 2>&1)"; is "git show of a place through a folder that is a link: exit" "$?" 128
+has "git show of a place through a folder that is a link: git says the path is not in the base, in one of its two wordings" "$o" "^fatal: path 'current/rules.md' (does not exist in|exists on disk, but not in) 'origin/main'$"
+is "git show of the same place, by the folder the link leads to: the rules on the base" "$(git -C "$S/q/work" show origin/main:v2/rules.md)" "stop"
+# A commit a repository does not hold, which SKILL.md has the session ask for before it reads a submodule's file at one:
+# cat-file -e exits 1, and show says only that the path is on disk and not in the commit.
+lacked=0123456789abcdef0123456789abcdef01234567
+git -C "$S/q/work" cat-file -e "$lacked" 2>/dev/null; is "git cat-file -e of a commit the repository lacks: exit" "$?" 1
+git -C "$S/q/work" cat-file -e "$Q1"; is "git cat-file -e of a commit the repository holds: exit" "$?" 0
+has "git show of a file at a commit the repository lacks: git's words name the path, and not the missing commit" "$(git -C "$S/q/work" show "$lacked:rules.md" 2>&1)" "^fatal: path 'rules.md' exists on disk, but not in '$lacked'$"
+# A submodule that is not checked out is a folder of the repository around it, and git answers there from that
+# repository: SKILL.md has the session ask where it is, and for the commit, before it reads a file at one. The clone
+# holds sub1 as git made it, an empty folder, and sub2 with a repository of its own in it.
+git clone -q "$QR" "$S/q/subs"; git init -q "$S/q/subs/sub2"; printf 's\n' > "$S/q/subs/sub2/s.txt"; commit "$S/q/subs/sub2" 2026-12-01T09:00:00Z "sub"
+at1=1111111111111111111111111111111111111111; at2="$(git -C "$S/q/subs/sub2" rev-parse HEAD)"
+is "git rev-parse --show-prefix in a submodule that is not checked out: its path in the repository around it" "$(git -C "$S/q/subs/sub1" rev-parse --show-prefix)" "sub1/"
+git -C "$S/q/subs/sub1" cat-file -e "$at1^{commit}" 2>/dev/null; is "git cat-file -e of a submodule's commit, where it is not checked out: exit" "$?" 128
+has "git show of a file at a submodule's commit, where it is not checked out: git says only that the commit lacks the path" "$(git -C "$S/q/subs/sub1" show "$at1:docs/rules.md" 2>&1)" "^fatal: path 'docs/rules.md' (does not exist in|exists on disk, but not in) '$at1'$"
+is "git rev-parse --show-prefix in a submodule with a repository of its own: an empty line" "$(git -C "$S/q/subs/sub2" rev-parse --show-prefix)|" "|"
+git -C "$S/q/subs/sub2" cat-file -e "$at2^{commit}"; is "git cat-file -e of a commit the submodule's own repository holds: exit" "$?" 0
+is "git show of a file at that commit: the file" "$(git -C "$S/q/subs/sub2" show "$at2:s.txt")" "s"
 # A remote's branch with @{0} after it, in a clone that has no record of a fetch yet: git names no ref for it and exits
 # 128 there, and it is refused as the starting point all the same, by the name before the @{.
 git clone -q "$QR" "$S/q/fresh"
 git -C "$S/q/fresh" rev-parse --symbolic-full-name 'origin/main@{0}' >/dev/null 2>&1; is "a remote's branch with @{0} after it, in a fresh clone: git exits 128 for it" "$?" 128
 o="$(python3 "$C" rules "$S/q/fresh" origin/main --since 'origin/main@{0}' 2>/dev/null)"; is "rules, --since origin/main@{0} in a fresh clone: exit" "$?" 3
 has "rules, --since origin/main@{0} in a fresh clone: refused as a remote's branch" "$(verdict "$o")" "^VERDICT: error \(usage: --since origin/main@\{0\} names a remote's branch, which every fetch moves"
-# A push setting that begins with ^ names a ref of the remote that no push writes, by its full name or by a pattern. A
-# branch it names is not where this branch goes, so someone else's commits there are not a push to this branch's copy.
+# A push setting that begins with ^ keeps a push made by the settings from a ref of the remote. It is passed over: the
+# branch may have been pushed to that ref before the setting was made, or by a push that names the place, so the branch
+# a pattern names is asked for all the same. (One round of this script left such a branch out, and someone else's commits
+# on it read as "no copy of it on a remote is ahead".)
 qmine neg; git -C "$S/q/neg" config remote.origin.push 'refs/heads/*:refs/heads/me/*'; qtheirs neg "$QR" refs/heads/me/neg
 is "a pattern that sends the branch to me/neg: git pushes it there" "$(g -C "$S/q/neg" push --dry-run --porcelain 2>/dev/null | grep -c ':refs/heads/me/neg	')" 1
 o="$(qb neg)"; is "someone pushed to the branch a pattern sends this one to: exit" "$?" 1
 is "someone pushed to the branch a pattern sends this one to: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/me/neg that neg lacks"
-git -C "$S/q/neg" config --add remote.origin.push '^me/neg'
-is "the same, beside ^me/neg: a short name fits no ref, and git still pushes there" "$(g -C "$S/q/neg" push --dry-run --porcelain 2>/dev/null | grep -c ':refs/heads/me/neg	')" 1
-o="$(qb neg)"; is "a setting that begins with ^ and a short name takes nothing away: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/me/neg that neg lacks"
-for bar in '^refs/heads/me/neg' '^refs/heads/me/n*'; do
-  git -C "$S/q/neg" config --replace-all remote.origin.push 'refs/heads/*:refs/heads/me/*'; git -C "$S/q/neg" config --add remote.origin.push "$bar"
-  is "the same, beside $bar: git pushes nothing there" "$(g -C "$S/q/neg" push --dry-run --porcelain 2>/dev/null | grep -c ':refs/heads/me/neg	')" 0
-  o="$(qb neg)"; is "a branch that $bar says no push writes is not asked for: exit" "$?" 0
-  hasnt "a branch that $bar says no push writes is not asked for: no line of it" "$o" "me/neg"
+for bar in '^me/neg|1' '^refs/heads/me/neg|0' '^refs/heads/me/n*|0'; do
+  git -C "$S/q/neg" config --replace-all remote.origin.push 'refs/heads/*:refs/heads/me/*'; git -C "$S/q/neg" config --add remote.origin.push "${bar%%|*}"
+  is "the same, beside ${bar%%|*}: how many refs named me/neg git pushes to by the settings" "$(g -C "$S/q/neg" push --dry-run --porcelain 2>/dev/null | grep -c ':refs/heads/me/neg	')" "${bar##*|}"
+  o="$(qb neg)"; is "beside ${bar%%|*}, someone's push to the branch the pattern names is still found: exit" "$?" 1
+  is "beside ${bar%%|*}, someone's push to the branch the pattern names is still found: verdict" "$(verdict "$o")" "VERDICT: 1 commit(s) on origin/me/neg that neg lacks"
+  hasnt "beside ${bar%%|*}: the setting is not said to be one the script cannot read" "$o" "cannot read"
 done
+git -C "$QR" update-ref -d refs/heads/me/neg
+o="$(qb neg)"; is "beside a setting that begins with ^, the branch the pattern names was deleted on the remote: exit" "$?" 1
+is "beside a setting that begins with ^, the branch the pattern names was deleted on the remote: verdict" "$(verdict "$o")" "VERDICT: origin/me/neg is gone from its remote"
 # Git leaves the name and password out of most of what it says of an address, and not of all: of a git:// address it
-# cannot look up it prints both (run on git 2.55.0 and Apple Git 2.54.0 on 2026-12-30, with the address below). The
-# stand-in says git's words for that fetch, so that these cases look no name up.
-looked='fatal: unable to look up alice:S3cret@127.0.0.1:9 (port 9418) (nodename nor servname provided, or not known)'
-qmine creds; git -C "$S/q/creds" remote add fork 'git://alice:S3cret@127.0.0.1:9/hidden-path.git'; git -C "$S/q/creds" config branch.creds.pushRemote fork
-o="$(GIT_FAILS='* fetch * fork *' GIT_SAYS="$looked" PATH="$S/q/bin:$PATH" qb creds 2>&1)"; is "a remote whose address holds a name and a password, and git prints both: it cannot tell" "$?" 3
-has "a remote whose address holds a name and a password: the note keeps the rest of what git said" "$o" "^note	fork could not be fetched from, .*: fatal: unable to look up 127\.0\.0\.1:9 \(port 9418\) "
-is "a remote whose address holds a name and a password, and git prints both: neither is printed" "$(grep -cE 'alice|S3cret' <<<"$o")" 0
-qmine creds2; git -C "$S/q/creds2" config branch.creds2.pushRemote 'git://alice:S3cret@127.0.0.1:9/hidden-path.git'
-o="$(GIT_FAILS='* fetch * +refs/heads/creds2:refs/catch-up-check/*' GIT_SAYS="$looked" PATH="$S/q/bin:$PATH" qb creds2 2>&1)"; is "an address that holds a name and a password, and git prints both: it cannot tell" "$?" 3
-has "an address that holds a name and a password: the note keeps the rest of what git said" "$o" "^note	refs/heads/creds2 at the address creds2 is set to be pushed to could not be read \(.*: fatal: unable to look up 127\.0\.0\.1:9 \(port 9418\) "
-is "an address that holds a name and a password, and git prints both: neither is printed, nor the path" "$(grep -cE 'alice|S3cret|hidden-path' <<<"$o")" 0
+# cannot look up it prints both, with what was written %40 as @ and the rest cut off where a %2F stood (seen on git
+# 2.55.0 and Apple Git 2.54.0 on 2026-12-30, through a core.gitProxy stand-in that prints the host git hands it), and
+# of a password written with a / in it git takes what follows for a path, and prints what stands before. No pattern
+# takes every such form out, so where an address in the settings may hold a password, none of git's words are
+# printed. The stand-in here says git's words for the fetch, so that these cases look no name up.
+n=0
+for form in 'alice:S3cret@|alice:S3cret@127.0.0.1:9' 'alice:S3%40cret@|alice:S3@cret@127.0.0.1:9' 'alice:S3 cret@|alice:S3 cret@127.0.0.1:9' 'alice:S3%2Fcret@|alice:S3' 'alice:S3/cret@|alice:S3'; do
+  n=$((n + 1)); written="${form%%|*}"; looked="fatal: unable to look up ${form##*|} (port 9418) (nodename nor servname provided, or not known)"
+  qmine "creds$n"; git -C "$S/q/creds$n" remote add fork "git://${written}127.0.0.1:9/hidden-path.git"; git -C "$S/q/creds$n" config "branch.creds$n.pushRemote" fork
+  o="$(GIT_FAILS='* fetch * fork *' GIT_SAYS="$looked" PATH="$S/q/bin:$PATH" qb "creds$n" 2>&1)"; is "a remote whose address is written with $written, and git prints it its own way: it cannot tell" "$?" 3
+  has "a remote whose address is written with $written: the note says that git's words are not printed, and why" "$o" "^note	fork could not be fetched from, so the branch's copy there is not compared \(git fetch fork failed, so what this checkout knows of fork may be stale: what git said is not printed, since an address in the settings git reads for this repository may hold a password: the same fetch by hand shows it\)$"
+  is "a remote whose address is written with $written: no part of the name or the password is printed" "$(grep -cE 'alice|S3|cret' <<<"$o")" 0
+done
+qmine credsa; git -C "$S/q/credsa" config branch.credsa.pushRemote 'git://alice:S3%40cret@127.0.0.1:9/hidden-path.git'
+o="$(GIT_FAILS='* fetch * +refs/heads/credsa:refs/catch-up-check/*' GIT_SAYS='fatal: unable to look up alice:S3@cret@127.0.0.1:9 (port 9418)' PATH="$S/q/bin:$PATH" qb credsa 2>&1)"; is "an address that holds a name and a password, and git prints both its own way: it cannot tell" "$?" 3
+has "an address that holds a name and a password: the note says that git's words are not printed" "$o" "^note	refs/heads/credsa at the address credsa is set to be pushed to could not be read \(.*: what git said is not printed, since an address in the settings git reads for this repository may hold a password: the same fetch by hand shows it\)$"
+is "an address that holds a name and a password: neither is printed, nor the path" "$(grep -cE 'alice|S3|cret|hidden-path' <<<"$o")" 0
+# An address with a name and no password: git's words are printed as git said them, the name with them.
+qmine named; git -C "$S/q/named" remote add fork 'git://alice@127.0.0.1:9/hidden-path.git'; git -C "$S/q/named" config branch.named.pushRemote fork
+o="$(GIT_FAILS='* fetch * fork *' GIT_SAYS='fatal: unable to look up alice@127.0.0.1:9 (port 9418)' PATH="$S/q/bin:$PATH" qb named 2>&1)"; is "a remote whose address holds a name and no password: it cannot tell" "$?" 3
+has "a remote whose address holds a name and no password: git's words are printed" "$o" "^note	fork could not be fetched from, so the branch's copy there is not compared \(git fetch fork failed, so what this checkout knows of fork may be stale: fatal: unable to look up alice@127\.0\.0\.1:9 \(port 9418\)\)$"
+# The settings cannot be listed, so whether an address in them holds a password is not known: git's words are not printed.
+qmine nolist; git -C "$S/q/nolist" remote add fork "$S/q/gone.git"; git -C "$S/q/nolist" config branch.nolist.pushRemote fork
+o="$(qb nolist 2>&1)"; has "a remote that is not there: git's words say so" "$o" "^note	fork could not be fetched from, .* does not appear to be a git repository\)$"
+o="$(GIT_FAILS='* config --list -z *' PATH="$S/q/bin:$PATH" qb nolist 2>&1)"; is "the same, where the settings cannot be listed: it cannot tell" "$?" 3
+has "the same, where the settings cannot be listed: the note says that git's words are not printed, and why" "$o" "^note	fork could not be fetched from, so the branch's copy there is not compared \(git fetch fork failed, so what this checkout knows of fork may be stale: what git said is not printed: the settings git reads for this repository could not be listed, so whether an address in them holds a password is not known\)$"
+hasnt "the same, where the settings cannot be listed: git's words are not printed" "$o" "does not appear to be a git repository"
+# What git said of a failed fetch is read as git said it, and only what is printed is held back: a branch whose name
+# holds NAME@, where an address in the settings is that NAME's, is answered for as any other branch is.
+qmine at; git -C "$S/q/at" branch -m at bump/node@18; git -C "$S/q/at" remote add other 'https://node@127.0.0.1:9/x.git'
+o="$(python3 "$C" base "$S/q/at" origin/main bump/node@18)"; is "a branch named bump/node@18 that was never pushed, beside an address of the user node: exit" "$?" 0
+has "a branch named bump/node@18 that was never pushed: the note says it has no copy" "$o" "^note	bump/node@18 has no copy on a remote: origin has no branch of that name, and this checkout knows of none elsewhere$"
+g -C "$S/q/at" push -q -u origin bump/node@18 2>/dev/null; git -C "$QR" update-ref -d refs/heads/bump/node@18
+o="$(python3 "$C" base "$S/q/at" origin/main bump/node@18)"; is "the same branch, pushed and then deleted on its remote: exit" "$?" 1
+is "the same branch, pushed and then deleted on its remote: verdict" "$(verdict "$o")" "VERDICT: origin/bump/node@18 is gone from its remote"
 # --- what SKILL.md and the README say
 skill="$(tr -s ' \n' ' ' < "$ROOT/skills/catch-up/SKILL.md")"
 has "SKILL.md: on the short path, pr is run for each piece that has a pull request or an issue" "$skill" "Away under 24 hours:.* run Step 3's .base. for each branch, and its .pr. for each piece that has a pull request or an issue"
@@ -1975,8 +2091,14 @@ has "SKILL.md: on the short path, the one line is the report, and the last messa
 has "SKILL.md: a link that rules did not compare is read where it is" "$skill" "A .note. from .rules. that a link is not compared \(it points outside the repository, or leads to a file that neither commit holds\), or that it leads into a submodule, names rules the script could not compare: read that file where it is\."
 has "SKILL.md: a link that passes through another link needs nothing more" "$skill" "A .note. that a link passes through another link says that the second is compared too, and needs nothing more\."
 has "SKILL.md: links that are counted and not listed, a way through more than 40 links, a push setting that cannot be read, and a ref in the way, are not checked, and the ref is not deleted" "$skill" "A .note. that counts links it does not list, one that a link's way passes through more than 40 links, a .note. from .base. that a push setting is one the script cannot read, and one that a ref named .refs/catch-up-check. is in the way, each go under \"Not checked\": the last names a command that deletes the ref, which is not run before the report\."
-has "SKILL.md: a reread path that is a link is read where it leads on the base" "$skill" "A .reread. path that is a link prints the place it points to there, and not the rules behind it: read the file it leads to on the base, which a .note. from .rules. names"
-has "SKILL.md: a reread path that is a submodule is read in the submodule's own repository, or not checked" "$skill" "A .reread. path that is a submodule fails there with .fatal: bad object.: .git -C <repo> ls-tree <remote>/<base> <path>. prints the commit the base holds it at, and its files are read in the submodule's own repository at that commit \(.git -C <repo>/<path> show <commit>:<file>.\)\. When that repository is not there, or does not hold the commit, the question goes under \"Not checked\"\."
+has "SKILL.md: a removed file is no longer followed, and the report says so" "$skill" "A file it printed as .removed. is no longer on the base: stop following it, and say so in the report\."
+has "SKILL.md: where a reread link leads on the base is taken from the notes of rules" "$skill" "A .reread. path that is a link prints the place it points to there, and not the rules behind it: where the link leads on the base is in the notes of .rules.\."
+has "SKILL.md: a link that leads elsewhere on the base is read at the new place, and the old file is no longer followed" "$skill" "A .note. that begins .on <remote>/<base>,. says it of a link that leads elsewhere there than at the starting point \(.on origin/main, CLAUDE\.md leads to v2/rules\.md; at the starting point it leads to v1/rules\.md.\): read the file at the first place with the same command, and stop following the file at the second\."
+has "SKILL.md: a link with no such note leads where it led" "$skill" "A link with no such note leads where it led, to the place its .is a link to. note names\."
+has "SKILL.md: a link that leads to nothing the base can show is not checked, and the old file is not followed" "$skill" "When that note says that on the base the link leads outside the repository, to a place .which the commit does not hold., or .through more than 40 links., the rules behind it are not on the base to read: say so in the report, under \"Not checked\", and do not follow the file the link led to before\."
+has "SKILL.md: a link the base replaced with a file, and one it leads into a submodule" "$skill" "When it says the link .is no link. there, the path holds a file of its own on the base, or is printed as .removed.: what .show. printed for it is the rules\. When it says the link .leads into the submodule <path>., the rules are a file of that submodule, named by what the link's text holds after the folder that leads there, and are read as a submodule's file is\."
+has "SKILL.md: a reread path that is a submodule is read in the submodule's own repository, once two commands have shown it is there and holds the commit" "$skill" "A .reread. path that is a submodule fails there with .fatal: bad object.: .git -C <repo> ls-tree <remote>/<base> <path>. prints the commit the base holds it at, and its files are read in the submodule's own repository at that commit \(.git -C <repo>/<path> show <commit>:<file>.\), once two commands have shown that the repository is there and holds the commit: .git -C <repo>/<path> rev-parse --show-prefix. prints an empty line \(where the submodule is not checked out it prints .<path>/., and git answers there from the repository around it\), and .git -C <repo>/<path> cat-file -e '<commit>\^\{commit\}'. exits 0\."
+has "SKILL.md: without the two commands, what show says reads as a file the submodule dropped, and a failed one is not checked" "$skill" "Without them, .show. says only that the file .does not exist in. the commit, or .exists on disk, but not in. it, which reads as a file the submodule dropped\. When either fails, the question goes under \"Not checked\"\."
 has "SKILL.md: the one write is the fetch, with the refs of the script's own" "$skill" "The one write is the .git fetch. that the check script runs, with the refs of its own that it fetches into and deletes again\."
 has "SKILL.md: --since is a time or a commit's id, and never the base's name" "$skill" "never the name .<remote>/<base>.: the first command's fetch moves it"
 has "SKILL.md: the copy of the base wants the checkout's absolute path" "$skill" ".<repo>. is the checkout's absolute path"

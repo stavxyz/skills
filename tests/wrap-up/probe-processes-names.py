@@ -152,16 +152,29 @@ def lsof_prints(pids):
     return shown
 
 
-def stated(shown, asked, holds):
+def same_folder(one, other):
+    """Whether two paths name one folder. The filesystem is asked only where they differ as
+    text, and a path that names nothing is no folder."""
+    if one == other:
+        return True
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
+def stated(shown, asked, holds, out):
     """Whether the usage text of `processes` states that a process in the folder named holds
     is also listed for the folder named asked. shown is what lsof itself printed for each of
-    the named folders. Judged by close-check.py's own `as_lsof`, a change there that spells
-    two names alike would have its extra listings counted as stated. The second pair is told
-    by the folder's own name: the path before it is printed as the filesystem holds it, which
-    is not always as OUTDIR was given. Under an OUTDIR whose own path lsof prints another way
-    that is wider than the usage text, and `processes` makes no listing that it would wrongly
-    excuse there (probe-names-stated.py asks)."""
-    return shown[holds] == shown[asked] or ("^\\" in shown[holds] and os.path.basename(shown[holds]) == asked)
+    the named folders, and out is OUTDIR. Judged by close-check.py's own `as_lsof`, a change
+    there that spells two names alike would have its extra listings counted as stated. The
+    second pair is told by the folder's own name, where the path lsof prints before that name
+    is OUTDIR: lsof prints that path as the filesystem holds it, which is not always as OUTDIR
+    was given, so the filesystem is asked whether the two are one folder. Under an OUTDIR
+    whose own path lsof prints another way, the path before the name is no folder, and no
+    listing is stated by a folder's name there (probe-names-stated.py asks)."""
+    before, name = os.path.split(shown[holds])
+    return shown[holds] == shown[asked] or ("^\\" in shown[holds] and name == asked and same_folder(before, out))
 
 
 def running(process):
@@ -245,7 +258,7 @@ def main(argv):
                             missed += 1
                             print(f"MISSED\t{python}\t{lang}\tasked for {ascii(name + tail)}: pid {pid} is in it and was not listed")
                         for holds in sorted({owner[pid] for pid in got - inside[name]}):
-                            if stated(shown, name, holds):
+                            if stated(shown, name, holds, out):
                                 known += 1
                             else:
                                 unexpected += 1

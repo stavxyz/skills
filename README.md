@@ -243,19 +243,23 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   probe-boxes-github.py (does `boxes` list every box GitHub shows as an open
                            #   checkbox where a byte-order mark stands before a box, a fence, or a comment; it
                            #   sends its own texts to GitHub's Markdown API through gh, or reads the renderings
-                           #   kept in rendered-by-github; after changing how `boxes` reads a description),
+                           #   kept in rendered-by-github, and refuses one whose text has changed since it was
+                           #   rendered; after changing how `boxes` reads a description),
                            #   probe-scratch-signals.py (is the temporary folder of `marked` removed, with the
                            #   right exit, when a signal arrives at each moment of its life; after changing
                            #   `Scratch` or the signal handling, and after a Python update),
                            #   probe-git-language.py (does the script answer the same when git speaks another
                            #   language; after adding a git command or a test on git's words),
                            #   sweep-probe-signals.py (does a probe that starts processes leave one running
-                           #   when a signal arrives before any line of it; it runs the names probe or the
-                           #   links probe once for each line; after changing how either starts or stops its
-                           #   processes, or handles a signal), and
+                           #   when a signal arrives before a line of it; it runs the names probe or the links
+                           #   probe once for each line that ran in a first run of the functions named, which is
+                           #   a quick run as its docstring starts it, so it covers those lines and no branch
+                           #   that run did not take, and it stops a run that does not end within a time limit;
+                           #   after changing how either starts or stops its processes, or handles a signal), and
                            #   probe-names-stated.py (does the names probe count a listing as stated exactly
-                           #   where the usage text of `processes` states it; it starts nothing; after
-                           #   changing `stated` or the names in that probe, or how a name from lsof is read)
+                           #   where the usage text of `processes` states it; it starts nothing, and asks about
+                           #   every ordered pair of the fifty names; after changing `stated` or the names in
+                           #   that probe, or how a name from lsof is read)
 ```
 
 Contributing: enable the release guard once per clone with

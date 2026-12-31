@@ -118,10 +118,16 @@ class CouldNot(Exception):
     """The probe could not run."""
 
 
+def callers():
+    """The caller's environment without git's own variables: under a git hook GIT_DIR and its like name the hook's
+    repository, and the probe's commit and its mark would go there."""
+    return {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+
+
 def git(*args):
     try:
         done = subprocess.run(["git", *args], capture_output=True, text=True,
-                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+                              env={**callers(), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
     except FileNotFoundError:
         raise CouldNot("git is not installed")
     if done.returncode != 0:
@@ -175,7 +181,7 @@ def main(argv):
                     runs += 1
                     tmp, sent = os.path.join(out, f"t{number}"), os.path.join(out, f"t{number}.sent")
                     os.mkdir(tmp)
-                    env = {**os.environ, "TMPDIR": tmp, "PROBE_SIGNAL": name, "PROBE_SENT": sent, "PYTHONDONTWRITEBYTECODE": "1"}
+                    env = {**callers(), "TMPDIR": tmp, "PROBE_SIGNAL": name, "PROBE_SENT": sent, "PYTHONDONTWRITEBYTECODE": "1"}
                     try:
                         done = subprocess.run([python, *flags, "-c", COMMON + stand_in + RUN, script, "marked", repo],
                                               capture_output=True, text=True, env=env, timeout=LIMIT)
@@ -210,4 +216,7 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv))
     except CouldNot as e:
         print(f"VERDICT: error ({e})")
+        sys.exit(3)
+    except OSError as e:   # a folder that cannot be written in, a full disk
+        print(f"VERDICT: error ({e.strerror or e}{f': {e.filename}' if e.filename else ''})")
         sys.exit(3)

@@ -11,10 +11,12 @@ descriptions through a stand-in `gh` in OUTDIR/bin, so no remote is contacted. E
 description is asked under /usr/bin/python3 and under the Python running the probe, and a
 `not asked` line is printed where there is no /usr/bin/python3.
 
-  WRONG  what was listed is not what the file or description holds open; the count in the
-         verdict is not the number of lines printed; a control character other than a tab
-         was printed; the exit code is not the one the usage text gives; or a file that
-         holds a NUL byte was read, or another file was refused.
+  WRONG  what was listed is not what the file or description holds open, which for `ledger`
+         includes the number of the line it is on, as `grep -n` numbers the file, and the
+         file's name before that number; the count in the verdict is not the number of
+         lines printed; a control character other than a tab was printed; the exit code is
+         not the one the usage text gives; or a file that holds a NUL byte was read, or
+         another file was refused.
 
 Exit 0 when nothing was wrong, 1 when something was, and 3 when it could not run. It starts
 no process that outlives it and removes nothing: OUTDIR stays to be read. All of it took
@@ -42,22 +44,23 @@ class CouldNot(Exception):
 
 
 def ledger_files():
-    """{name: (the file's bytes, the open lines it holds in order)}."""
+    """{name: (the file's bytes, and the open lines it holds in order, each with the number `grep -n` gives its
+    line: one more than the line feeds before it, since a carriage return that stands alone starts no new number)}."""
     files = {}
     for a, first in ENDS.items():
         for b, second in ENDS.items():
             files[f"ticked-then-open-{a}-{b}"] = (
                 f"- [x] built{first}- [ ] shipped{second}TODO rotate{first}- [X] done later{second}plain{first}".encode(),
-                ["- [ ] shipped", "TODO rotate"])
+                [(1 + first.count("\n"), "- [ ] shipped"), (1 + first.count("\n") + second.count("\n"), "TODO rotate")])
     in_utf16 = "- [x] built\n- [ ] shipped\nTODO rotate\n"
     files.update({
-        "mark-first-box": ((MARK + "- [ ] first\n- [x] second\n").encode(), ["- [ ] first"]),
-        "mark-first-box-cr": ((MARK + "- [ ] first\r- [x] second\r").encode(), ["- [ ] first"]),
-        "mark-first-ticked-marked": ((MARK + "- [x] done, was blocked\n- [ ] open\n").encode(), ["- [ ] open"]),
-        "mark-later-after-lf": (("- [x] a\n" + MARK + "- [ ] after a mark on a later line\n").encode(), ["- [ ] after a mark on a later line"]),
-        "mark-later-after-cr": (("- [x] a\r" + MARK + "- [ ] after a mark on a later line\r").encode(), ["- [ ] after a mark on a later line"]),
-        "mark-later-ticked-marked": (("- [ ] a\n" + MARK + "- [x] done, was blocked\n").encode(), ["- [ ] a"]),
-        "mark-twice-at-start": ((MARK + MARK + "- [ ] first\n").encode(), ["- [ ] first"]),
+        "mark-first-box": ((MARK + "- [ ] first\n- [x] second\n").encode(), [(1, "- [ ] first")]),
+        "mark-first-box-cr": ((MARK + "- [ ] first\r- [x] second\r").encode(), [(1, "- [ ] first")]),
+        "mark-first-ticked-marked": ((MARK + "- [x] done, was blocked\n- [ ] open\n").encode(), [(2, "- [ ] open")]),
+        "mark-later-after-lf": (("- [x] a\n" + MARK + "- [ ] after a mark on a later line\n").encode(), [(2, "- [ ] after a mark on a later line")]),
+        "mark-later-after-cr": (("- [x] a\r" + MARK + "- [ ] after a mark on a later line\r").encode(), [(1, "- [ ] after a mark on a later line")]),
+        "mark-later-ticked-marked": (("- [ ] a\n" + MARK + "- [x] done, was blocked\n").encode(), [(1, "- [ ] a")]),
+        "mark-twice-at-start": ((MARK + MARK + "- [ ] first\n").encode(), [(1, "- [ ] first")]),
         "only-mark": (MARK.encode(), []),
         "empty": (b"", []),
         "only-newline": (b"\n", []),
@@ -69,16 +72,17 @@ def ledger_files():
         "utf32-mark": (in_utf16.encode("utf-32"), REFUSED),
         "utf16-only-mark": (b"\xff\xfe", []),   # no NUL byte, and nothing open
         "utf8-one-nul": (b"- [ ] open\n- [x] a\x00b\n", REFUSED),
-        "every-control-in-one-box": (("- [ ] a" + CONTROLS + "z\tkept\n").encode(), ["- [ ] a" + "?" * len(CONTROLS) + "z\tkept"]),
-        "escape-sequences": (b"- [ ] esc \x1b[2K\x1b[1Ghidden \xc2\x9b2K \x08\x08 end\n", ["- [ ] esc ?[2K?[1Ghidden ?2K ?? end"]),
+        "every-control-in-one-box": (("- [ ] a" + CONTROLS + "z\tkept\n").encode(), [(1, "- [ ] a" + "?" * len(CONTROLS) + "z\tkept")]),
+        "escape-sequences": (b"- [ ] esc \x1b[2K\x1b[1Ghidden \xc2\x9b2K \x08\x08 end\n", [(1, "- [ ] esc ?[2K?[1Ghidden ?2K ?? end")]),
         "bytes-not-utf8": (b"- [ ] raw \x9b2K \x85 end\n", UNJUDGED),
         "latin1": ("- [ ] caf\u00e9 open\n".encode("latin-1"), UNJUDGED),
         "form-feed-and-vertical-tab-end-no-line": (
-            b"- [x] a\x0c- [ ] after a form feed\n- [x] b\x0b- [ ] after a vertical tab\n- [ ] real\n", ["- [ ] real"]),
-        "u0085-and-u2028-end-no-line": ("- [x] a\u0085- [ ] after U+0085\n- [x] b\u2028- [ ] after U+2028\n- [ ] real\n".encode(), ["- [ ] real"]),
-        "open-then-cr-then-ticked": (b"- [ ] open\r- [x] ticked todo\r\n- [x] t\r\r\r- [ ] late\n", ["- [ ] open", "- [ ] late"]),
-        "lf-then-cr": (b"- [x] a\n\r- [ ] b\n\r", ["- [ ] b"]),
-        "no-end-after-the-last-line": (b"- [x] a\r- [ ] b", ["- [ ] b"]),
+            b"- [x] a\x0c- [ ] after a form feed\n- [x] b\x0b- [ ] after a vertical tab\n- [ ] real\n", [(3, "- [ ] real")]),
+        "u0085-and-u2028-end-no-line": ("- [x] a\u0085- [ ] after U+0085\n- [x] b\u2028- [ ] after U+2028\n- [ ] real\n".encode(), [(3, "- [ ] real")]),
+        "open-then-cr-then-ticked": (b"- [ ] open\r- [x] ticked todo\r\n- [x] t\r\r\r- [ ] late\n", [(1, "- [ ] open"), (2, "- [ ] late")]),
+        "lf-then-cr": (b"- [x] a\n\r- [ ] b\n\r", [(2, "- [ ] b")]),
+        "no-end-after-the-last-line": (b"- [x] a\r- [ ] b", [(1, "- [ ] b")]),
+        "space-around-a-line": (b"  - [ ] behind two spaces  \n\t- [ ] behind a tab\t\n", [(1, "- [ ] behind two spaces"), (2, "- [ ] behind a tab")]),
     })
     return files
 
@@ -125,9 +129,12 @@ def ask(python, script, out, args):
     return subprocess.run([python, script, *args], capture_output=True, env=env)
 
 
-def faults(done, want, column, exits):
+def faults(done, want, column, exits, named=None):
     """What is wrong with one answer, each as a few words. column is the tab-separated column
-    at which a row's text starts, and exits maps a number of rows to the exit code wanted."""
+    at which a row's text starts, and exits maps a number of rows to the exit code wanted.
+    named is the file `ledger` was given: each row is then read with the number that ends
+    its first column, after a colon, and what stands before that colon must be the file's
+    name, with a `?` for each control character in it, as the script prints a path."""
     lines = done.stdout.decode("utf-8", "replace").split("\n")[:-1]
     verdict, rows = (lines[-1] if lines else ""), lines[:-1]
     if want is REFUSED:
@@ -136,6 +143,13 @@ def faults(done, want, column, exits):
     if done.returncode == 3:
         return [f"refused: {verdict!r}"]
     listed = [row.split("\t", column)[-1] for row in rows]
+    if named is not None:
+        firsts = [row.split("\t")[0].rpartition(":") for row in rows]
+        listed = [(int(number) if number.isdigit() else number, text) for (_, _, number), text in zip(firsts, listed)]
+        shown = re.sub(r"[\x00-\x1f\x7f-\x9f]", "?", named)
+        others = sorted({name for name, _, _ in firsts if name != shown})
+        if others:
+            found.append(f"its lines are named {others!r}, and the file is {shown!r}")
     if want is not UNJUDGED and listed != want:
         found.append(f"listed {listed!r}, and it holds {want!r}")
     number = re.search(r"\d+", verdict)
@@ -193,7 +207,8 @@ def main(argv):
     for python in pythons:
         good = 0
         for name, (_, want) in files.items():
-            found = faults(ask(python, script, out, ["ledger", os.path.join(out, "led", name + ".md")]), want, 1, lambda rows: 0)
+            path = os.path.join(out, "led", name + ".md")
+            found = faults(ask(python, script, out, ["ledger", path]), want, 1, lambda rows: 0, named=path)
             if found:
                 print(f"WRONG\t{python}\tledger {name}\t{'; '.join(found)}")
             good += not found
@@ -223,4 +238,7 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv))
     except CouldNot as e:
         print(f"VERDICT: error ({e})")
+        sys.exit(3)
+    except OSError as e:   # a folder that cannot be written in, a full disk
+        print(f"VERDICT: error ({e.strerror or e}{f': {e.filename}' if e.filename else ''})")
         sys.exit(3)

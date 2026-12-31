@@ -3,27 +3,34 @@
 
 Usage: tests/wrap-up/probe-git-language.py [--script PATH] OUTDIR
 
-It makes OUTDIR, which must not exist, and in it two repositories: one with a branch whose
+It makes OUTDIR, which must not exist, and in it three repositories: one with a branch whose
 file git can no longer read (the probe moves that one object out of the repository's store,
-into OUTDIR), so that git prints a complaint and a line of advice, and one with a path that
-git is told not to look at. It asks the script the questions in `questions` once with the
-caller in the C locale, and once under each of SETTINGS, in which the caller asks for German
-through LANG, LC_ALL, LC_MESSAGES, or LANGUAGE, alone and together. The script tells git's
-advice from its complaint by the word `hint:`, which a git with translations prints in the
-caller's language unless it is asked for English.
+into OUTDIR), so that git prints a complaint and a line of advice, one with a path that git
+is told not to look at, and one with such a path whose commit git can no longer read (its
+tree is moved out too), so that `marked` passes a complaint of git's on. It asks the script
+the questions that `build` returns once with the caller in the C locale, and once under each
+of SETTINGS, in all but the first of which the caller asks for German through LANG, LC_ALL,
+LC_MESSAGES, or LANGUAGE, alone and together. The script tells git's advice from its
+complaint by the word `hint:`, which a git with translations prints in the caller's language
+unless it is asked for English.
 
   DIFFERS  an answer under a setting is not, byte for byte and with the same exit code, the
            answer in the C locale: words of git's reached it in the caller's language.
 
-Exit 0 when no answer differed, 1 when one did, and 3 when it could not run, which includes
-a git that prints no German here (nothing would be compared). It starts no process that
-outlives it and removes nothing: OUTDIR stays to be read. All of it took 18 seconds on
-2026-12-30, on a 10-core Mac at a load average of 93, with git 2.55.0.
+Exit 0 when no answer differed, 1 when one did, and 3 when it could not run. That includes a
+git that prints no German here (nothing would be compared), and a script whose answer in the
+C locale is not the kind this probe asks for (its exit, a `VERDICT:` line, and for the
+questions that draw a complaint of git's, the complaint): answers that are alike because
+the script said nothing would compare as equal. Its own git commands are given none of the
+caller's GIT_ variables, which under a git hook name the hook's repository. It starts no
+process that outlives it and removes nothing: OUTDIR stays to be read. With six questions
+it took 18 seconds on 2026-12-30, on a 10-core Mac at a load average of 93, with git 2.55.0.
 
 Run it after changing `GIT_ENV`, `git_env`, or `complaint_of` in close-check.py, or any place
 where it runs git, and after an update of git.
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -48,9 +55,10 @@ class CouldNot(Exception):
 
 
 def spoken(setting):
-    """The caller's environment with only the language variables of setting."""
+    """The caller's environment with only the language variables of setting, and with none of git's: under a git
+    hook GIT_DIR and its like name the hook's repository, and the probe's own commits would go there."""
     kept = {name: value for name, value in os.environ.items()
-            if name not in ("LANG", "LANGUAGE") and not name.startswith("LC_")}
+            if name not in ("LANG", "LANGUAGE") and not name.startswith(("LC_", "GIT_"))}
     return {**kept, **setting, "PYTHONDONTWRITEBYTECODE": "1"}
 
 
@@ -68,8 +76,9 @@ def git(*args, env=None):
 
 
 def build(out):
-    """The two repositories. Returns the questions asked of them, each a list of arguments."""
-    gone, store, marked = os.path.join(out, "gone"), os.path.join(out, "gone.git"), os.path.join(out, "marked")
+    """The three repositories. Returns what is asked of them: [(the arguments, the exit the script gives in the C
+    locale, and a pattern its answer holds there)], with None for an answer that depends on where OUTDIR is."""
+    gone, store, marked, unreadable = (os.path.join(out, name) for name in ("gone", "gone.git", "marked", "unreadable"))
     git("init", "--quiet", "--bare", store)
     git("init", "--quiet", gone)
     git("-C", gone, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -91,18 +100,22 @@ def build(out):
     git("-C", gone, "checkout", "--quiet", "main")
     blob = git("-C", gone, "rev-parse", "lost:f").strip()
     os.rename(os.path.join(gone, ".git", "objects", blob[:2], blob[2:]), os.path.join(out, "moved-object"))
-    git("init", "--quiet", marked)
-    with open(os.path.join(marked, "f"), "w") as f:
-        f.write("one\n")
-    git("-C", marked, "add", "f")
-    git("-C", marked, "commit", "--quiet", "-m", "one")
-    git("-C", marked, "update-index", "--assume-unchanged", "f")
-    return [["branches", gone, "origin/main", "lost"],        # the merge cannot read the branch's file
-            ["branches", gone, "main", "lost"],               # the same, with a base that is a local branch
-            ["unpushed", gone],
-            ["unpushed", os.path.join(out, "no-such-folder")],
-            ["unpushed", out],                                # OUTDIR itself, which is no repository unless it is inside one
-            ["marked", marked]]
+    for folder in (marked, unreadable):
+        git("init", "--quiet", folder)
+        with open(os.path.join(folder, "f"), "w") as f:
+            f.write("one\n")
+        git("-C", folder, "add", "f")
+        git("-C", folder, "commit", "--quiet", "-m", "one")
+        git("-C", folder, "update-index", "--assume-unchanged", "f")
+    tree = git("-C", unreadable, "rev-parse", "HEAD^{tree}").strip()
+    os.rename(os.path.join(unreadable, ".git", "objects", tree[:2], tree[2:]), os.path.join(out, "moved-tree"))
+    return [(["branches", gone, "origin/main", "lost"], 0, r"could not be compared with origin/main \(\S"),   # the merge cannot read the branch's file
+            (["branches", gone, "main", "lost"], 0, r"could not be compared with main \(\S"),                 # the same, with a base that is a local branch
+            (["unpushed", gone], 1, r"on no remote$"),
+            (["unpushed", os.path.join(out, "no-such-folder")], 3, r"^VERDICT: error \(git .* failed in .*: \S"),
+            (["unpushed", out], None, None),                  # OUTDIR itself, which is no repository unless it is inside one
+            (["marked", marked], 0, r"^same\t"),
+            (["marked", unreadable], 1, r"^could not tell\t.*\tgit status failed in .*: \S")]   # git's complaint is passed on
 
 
 def main(argv):
@@ -133,13 +146,24 @@ def main(argv):
     plain_c = git("-C", missing, "rev-parse", "--git-dir", env=spoken({"LC_ALL": "C"}))
     if plain_c == git("-C", missing, "rev-parse", "--git-dir", env=spoken({"LANG": GERMAN, "LANGUAGE": "de"})):
         raise CouldNot(f"this git prints no German ({' '.join(plain_c.split())}): nothing would be compared")
-    questions = build(out)
+    asked = build(out)
+    questions = [question for question, _, _ in asked]
 
     def answer(setting, question):
         done = subprocess.run([sys.executable, script, *question], capture_output=True, env=spoken(setting))
         return done.returncode, done.stdout, done.stderr
 
+    def shown(question):
+        return f"{question[0]} {' '.join(os.path.relpath(word, out) if os.path.isabs(word) else word for word in question[1:])}"
+
     in_c = [answer({"LC_ALL": "C"}, question) for question in questions]
+    # Answers that are alike because the script said nothing, or nothing of git's, would compare as equal below.
+    for (question, code, holds), (got, stdout, _) in zip(asked, in_c):
+        text = stdout.decode("utf-8", "replace")
+        last = text.strip().split("\n")[-1]
+        if not last.startswith("VERDICT:") or (holds is not None and (got != code or not re.search(holds, text, re.MULTILINE))):
+            raise CouldNot(f"in the C locale the script did not answer `{shown(question)}` as this probe asks it to"
+                           f" (exit {got}, and its last line is {last[:120]!r}): nothing would be compared")
     differing = 0
     for label, setting in SETTINGS.items():
         here = 0
@@ -148,8 +172,7 @@ def main(argv):
             if got != wanted:
                 here += 1
                 said = (got[1] + got[2]).decode("utf-8", "replace").strip().split("\n")
-                print(f"DIFFERS\t{label}\t{question[0]} {' '.join(os.path.relpath(word, out) if os.path.isabs(word) else word for word in question[1:])}"
-                      f"\texit {got[0]}, and {wanted[0]} in C: {said[0][:300]!r}")
+                print(f"DIFFERS\t{label}\t{shown(question)}\texit {got[0]}, and {wanted[0]} in C: {said[0][:300]!r}")
         print(f"{label}\t{len(questions)} questions, {here} answered otherwise than in C")
         differing += here
     print(f"VERDICT: {'clean' if not differing else f'{differing} differ'}")
@@ -161,4 +184,7 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv))
     except CouldNot as e:
         print(f"VERDICT: error ({e})")
+        sys.exit(3)
+    except OSError as e:   # a folder that cannot be written in, a full disk
+        print(f"VERDICT: error ({e.strerror or e}{f': {e.filename}' if e.filename else ''})")
         sys.exit(3)

@@ -9,7 +9,9 @@ texts are in this file and hold nothing of any repository, and nothing else is s
 GitHub rendered is kept in OUTDIR/rendered, with the time it was asked. The open checkboxes
 are read from it, and `boxes` is asked for the same text through a stand-in `gh` in
 OUTDIR/bin. With --rendered DIR nothing is contacted: the renderings an earlier run kept in
-DIR are read. tests/wrap-up/rendered-by-github holds those of 2026-12-30.
+DIR are read. DIR/TEXTS holds a hash of each text as it was sent, and a rendering is
+refused when its text here is no longer that one, since it would be compared with a text
+GitHub was never asked about. tests/wrap-up/rendered-by-github holds those of 2026-12-30.
 
   MISSED  GitHub shows an open checkbox that `boxes` did not list: a `clean` over a box that
           is owed.
@@ -18,15 +20,19 @@ DIR are read. tests/wrap-up/rendered-by-github holds those of 2026-12-30.
           behind a byte-order mark on a line that GitHub reads as text.
 
 Exit 0 when nothing was missed and nothing was extra, 1 when something was, and 3 when it
-could not run: no gh, a gh that is not signed in, a GitHub that was not reached, or a
-rendering that is not there. It starts no process that outlives it and removes nothing:
+could not run: no gh, a gh that is not signed in, a GitHub that was not reached, a
+rendering that is not there or is of another text, or a `boxes` that prints a row of fewer
+than three columns. It starts no process that outlives it and removes nothing:
 OUTDIR stays to be read. What the API renders is not shown to be what the page of a pull
 request renders: the page was not read. All of it took 12 seconds on 2026-12-30.
 
 Run it after changing `unticked_boxes` in close-check.py, and again some months on: GitHub
-may come to read a mark another way, and the comment on `BOM` there cites this probe.
+may come to read a mark another way, and the comment on `BOM` there says what that API did
+on the dates it was asked. After changing a text here, run it without --rendered and copy
+OUTDIR/rendered over tests/wrap-up/rendered-by-github.
 """
 import datetime
+import hashlib
 import html.parser
 import json
 import os
@@ -86,6 +92,22 @@ class OpenBoxes(html.parser.HTMLParser):
             self.found[-1] += data
 
 
+def sent(text):
+    """The hash kept for a text beside its rendering: of the bytes that were sent."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def changed(kept):
+    """The names of the texts whose hash in the folder kept is not the one of the text here. None when the folder
+    holds no TEXTS file."""
+    try:
+        with open(os.path.join(kept, "TEXTS"), encoding="utf-8") as f:
+            hashes = dict(reversed(line.split("  ", 1)) for line in f.read().split("\n") if "  " in line)
+    except OSError:
+        return None
+    return [name for name, (text, _) in TEXTS.items() if hashes.get(name) != sent(text)]
+
+
 def shown_open(rendered):
     parser = OpenBoxes()
     parser.feed(rendered)
@@ -112,7 +134,13 @@ def listed(script, out, number):
     rows = done.stdout.split("\n")[:-1]
     if done.returncode not in (0, 1) or not rows or not rows[-1].startswith("VERDICT: "):
         raise CouldNot(f"`boxes` exited {done.returncode} and gave no verdict for description {number}: {done.stderr.strip()[:200]}")
-    return [row.split("\t", 2)[2] for row in rows[:-1]]
+    boxes = []
+    for row in rows[:-1]:
+        columns = row.split("\t", 2)
+        if len(columns) < 3:
+            raise CouldNot(f"`boxes` printed a row of fewer than three columns for description {number}: {row[:200]!r}")
+        boxes.append(columns[2])
+    return boxes
 
 
 def main(argv):
@@ -141,6 +169,13 @@ def main(argv):
             raise CouldNot("there is no gh to ask GitHub with; --rendered DIR reads what an earlier run kept")
     elif not all(os.path.isfile(os.path.join(kept, name + ".html")) for name in TEXTS):
         raise CouldNot(f"{kept} does not hold a rendering of each text")
+    else:
+        others = changed(kept)
+        if others is None:
+            raise CouldNot(f"{kept} holds no TEXTS file, which says what text each rendering is of")
+        if others:
+            raise CouldNot(f"{kept} holds a rendering of another text than the one here for {', '.join(others)}: "
+                           "ask GitHub again, without --rendered")
     try:
         os.makedirs(rest[0])   # refuses a folder that is there: nothing of anyone else's is written into
     except OSError as e:
@@ -177,6 +212,8 @@ def main(argv):
             else:
                 extra += 1
                 print(f"EXTRA\t{name}\t`boxes` listed {box!r}, and GitHub shows the open checkboxes {shown!r}")
+    with open(os.path.join(out, "rendered", "TEXTS"), "w", encoding="utf-8") as f:
+        f.write("".join(f"{sent(text)}  {name}\n" for name, (text, _) in TEXTS.items()))
     with open(os.path.join(out, "rendered", "ASKED"), "w") as f:
         when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
         f.write(f"copied from {kept}\n" if kept is not None else f"GitHub's Markdown API, POST /markdown in gfm mode, asked at {when}\n")
@@ -191,4 +228,7 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv))
     except CouldNot as e:
         print(f"VERDICT: error ({e})")
+        sys.exit(3)
+    except OSError as e:   # a folder that cannot be written in, a full disk
+        print(f"VERDICT: error ({e.strerror or e}{f': {e.filename}' if e.filename else ''})")
         sys.exit(3)

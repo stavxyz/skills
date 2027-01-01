@@ -21,7 +21,10 @@
 #     checkout: a repair that is not committed does not let a broken commit
 #     through, and a draft that git does not track does not hold back commits
 #     that keep every convention. Git writes one line on stdin for each ref it
-#     sends, with the id of the commit (or of the tag) the ref names. Each
+#     sends, with the id of the commit (or of the tag) the ref names. The id
+#     is read as the third word from the line's end, since the local ref
+#     before it is written as it was given and may hold spaces
+#     (`git push origin 'work@{0 minutes ago}:refs/heads/new'`). Each
 #     such commit is judged once, whichever branch is checked out, as long as
 #     that checkout holds this file: with core.hooksPath set to .githooks, git
 #     finds no hook in a checkout that has no .githooks/pre-push, and pushes
@@ -31,7 +34,9 @@
 #     commit they are about. The commits between a base
 #     and the one a ref names are not judged one by one. A line that deletes a
 #     ref sends no commit, so a push that only deletes is let through. Nor
-#     does a tag on a file or on a folder send one: it is passed over.
+#     does a tag on a file or on a folder send one: it is passed over. A tag
+#     that leads to a commit this clone does not hold is refused, like an id
+#     that names nothing here.
 #   - The checker that judges a commit is that commit's own: its copy of
 #     check-skills.py, which also runs that commit's
 #     tests/skill-bodies/test-no-positional-tokens.sh. Both run as whoever
@@ -49,8 +54,9 @@
 #     nothing (everything is up to date), and the hook judges nothing. Run by
 #     hand without arguments, with nothing on stdin (`< /dev/null`) or at a
 #     terminal, the commit judged is the one HEAD names, and where HEAD names
-#     no commit yet the hook says so. A line that holds no id is not one git
-#     writes, and is not counted. It reads stdin to its end: run by hand with
+#     no commit yet the hook says so. A line that holds no id (a blank one,
+#     or one word) is not one git writes, and is not counted. It reads stdin
+#     to its end, a last line that nothing ends among it: run by hand with
 #     stdin held open and nothing written, it waits.
 #   - Compares each commit against origin/main (falling back to local main),
 #     from where the two part. With no origin/main and no main ref there is no
@@ -77,19 +83,31 @@ fail() { printf '✗ pre-push blocked: %s\n' "$1" >&2; exit 1; }
 # is all zeros and sends no commit, and an annotated tag is sent by the id of
 # the tag, so the commit is the one that id leads to. Run by hand at a
 # terminal, the hook is given no such lines and reads none.
+#
+# The local ref is written as it was given to git, so it may hold spaces
+# (`work@{0 minutes ago}`): the id is not the line's second word. A remote ref
+# and an id hold no space, so the id is the third word from the line's end. A
+# line of two or three words is not one git writes, and its second word is read,
+# as it was before the line was read whole. The last line is read also where
+# nothing ends it, which happens only by hand.
 commits=""
 sent=0
 if [ ! -t 0 ]; then
-  while read -r _ local_sha _; do
-    [ -n "$local_sha" ] || continue # a blank line, or one word: no line of git's, and no deletion
+  while read -r -a words || [ "${#words[@]}" -gt 0 ]; do
+    count="${#words[@]}"
+    [ "$count" -ge 2 ] || continue # a blank line, or one word: no line of git's, and no deletion
+    if [ "$count" -ge 4 ]; then local_sha="${words[count - 3]}"; else local_sha="${words[1]}"; fi
     sent=$((sent + 1))
     case "$local_sha" in *[!0]*) ;; *) continue ;; esac
     if ! commit="$(git rev-parse --verify --quiet "$local_sha^{commit}" 2>/dev/null)"; then
-      # A tag on a file or on a folder is an object that is here and leads to no commit: nothing of it is judged.
-      # Of such an object git says on stderr what kind it is, even with --quiet, which is not for the reader.
-      git cat-file -e "$local_sha" 2>/dev/null \
-        || fail "$local_sha, which this push sends, names no commit here, so nothing says that it keeps the conventions."
-      continue
+      # A tag on a file or on a folder leads to an object that is here and is no commit: nothing of it is judged.
+      # Anything else that leads to no commit is refused: an id of nothing, and a tag whose commit this clone does
+      # not hold. Of an object that is no commit git says on stderr what kind it is, which is not for the reader.
+      kind="$(git cat-file -t "$local_sha^{}" 2>/dev/null)" || kind=""
+      case "$kind" in
+        blob | tree) continue ;;
+      esac
+      fail "$local_sha, which this push sends, names no commit here, so nothing says that it keeps the conventions."
     fi
     case " $commits " in *" $commit "*) ;; *) commits="$commits $commit" ;; esac
   done

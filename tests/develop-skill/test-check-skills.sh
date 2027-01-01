@@ -7,7 +7,8 @@
 # one script with its test), checks that it passes, and then breaks one
 # convention at a time and checks that the break is named. Each frontmatter
 # case is read twice, with PyYAML where this python3 has it and with the
-# import made to fail, and has to get the same answer. The last cases run
+# import made to fail, and has to get the same answer, but for the two places
+# of a tab that only PyYAML judges, which have cases of their own. The last cases run
 # the checker on this repository itself, which has to pass, after the cases
 # for .githooks/pre-push, which runs the checker on a copy of the commit each
 # pushed ref names: by hand, with the lines git would write to it, and as git runs
@@ -289,12 +290,81 @@ mk; edit skills/alpha/SKILL.md "Use when the first letter" "Use when$(printf '\t
 both "a tab inside a value that is not in quotes" 1 "skills/alpha	the value of \`description\` holds a tab outside quotes\. PyYAML's \`safe_load\` does not read a tab there, and libyaml does\. UNVERIFIED: whether Claude Code does\. Use a space, or put the value in quotes$"
 mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." "description: \"Use when$(printf '\t')the first letter is wanted.\""
 both "a tab inside a value in quotes" 0
-# A tab is judged only in a value on the field's own line: the lines after a field are a map or a list, whose quotes
-# this script's own reader does not look at.
+# A tab between the quotes of a value on a line after the field's own is read, as PyYAML reads it.
 mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
 metadata:
   columns: \"name$(printf '\t')state\""
 both "a tab between quotes in a value of a nested map" 0
+# On a line after the field's own, a tab is named where this script's own reader can place it outside quotes: on a line
+# that holds no quote and does not begin inside a quoted value. PyYAML's `safe_load` refuses each of these four.
+later="holds a tab outside quotes, on a line after the field's own\. PyYAML's \`safe_load\` does not read a tab there, and libyaml reads one in some such places\. UNVERIFIED: whether Claude Code does\. Use a space, or put the value in quotes$"
+mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." "description:
+  Use when the first letter,$(printf '\t')or the one after it, is wanted."
+both "a tab inside a description that is written on the line after its field" 1 "skills/alpha	the value of \`description\` $later"
+mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+metadata:
+  columns: name$(printf '\t')state"
+both "a tab inside a value of a nested map that is not in quotes" 1 "skills/alpha	the value of \`metadata\` $later"
+mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+allowed-tools:
+  - Read$(printf '\t')Grep"
+both "a tab inside an item of a list" 1 "skills/alpha	the value of \`allowed-tools\` $later"
+mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+metadata:
+  \"owner\": someone
+  team: tools$(printf '\t')and more"
+both "a tab on a line with no quote, below a line whose quotes are closed" 1 "skills/alpha	the value of \`metadata\` $later"
+# A value that starts on the field's own line and is plain text gets the one message it had, and not a second one.
+mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." "description: Use when the first
+  letter$(printf '\t')is wanted."
+both "a tab on the second line of a description that starts on the field's own line" 1 "skills/alpha	the value of \`description\` holds a tab outside quotes\. PyYAML's \`safe_load\` does not read a tab there, and libyaml does\."
+is "a tab on the second line of a description that starts on the field's own line: said once" "$(grep -c 'holds a tab' <<<"$o")" 1
+# A tab that PyYAML reads is read here too: between the quotes of a value that runs over lines, in a block of text, and
+# in a comment.
+mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+metadata:
+  note: \"a first line
+    and a$(printf '\t')second
+    and a third\""
+both "a tab on the middle line of a quoted value of a nested map" 0
+mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." "description: \"Use when
+  the$(printf '\t')first letter
+  is wanted.\""
+both "a tab on the middle line of a description in quotes" 0
+mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+metadata:
+  note: |
+    a$(printf '\t')b
+  owner: someone"
+both "a tab in a block of text of a nested map" 0
+mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+metadata:
+  owner: someone # a comment with a$(printf '\t')tab in it"
+both "a tab in a comment after a value of a nested map" 0
+mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+metadata:
+  # a comment with a$(printf '\t')tab in it
+  owner: someone"
+both "a tab in a comment line of a nested map" 0
+mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+metadata:
+  owner: someone$(printf '\t')# why"
+both "a tab between a value of a nested map and the comment after it" 1 "skills/alpha	the value of \`metadata\` $later"
+# What this script's own reader does not judge, as the usage text says: a tab on a later line that holds a quote, and a
+# tab in a line's indentation. PyYAML refuses both, and that message says no more of a tab than the ones above do.
+elsewhere="holds a tab outside quotes\. PyYAML's \`safe_load\` does not read a tab there, and libyaml reads one in some such places\. UNVERIFIED: whether Claude Code does\. Use spaces$"
+mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+metadata:
+  columns: \"name\"$(printf '\t')# two of them"
+o="$(PYTHONPATH="$T/noyaml" python3 "$C" check "$R" 2>&1)"; is "a tab outside quotes on a later line that holds a quote, without PyYAML: not judged, so exit" "$?" 0
+if python3 -c 'import yaml' 2>/dev/null; then
+  broken "with PyYAML, a tab outside quotes on a later line that holds a quote" "skills/alpha	line 4 of the frontmatter $elsewhere"
+  lacks "with PyYAML, a tab outside quotes on a later line that holds a quote: nothing is said of what Claude Code does with it" "$o" "does not parse as YAML|loads with no fields set"
+  mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+metadata:
+$(printf '\t')columns: name"
+  broken "with PyYAML, a tab that indents a line" "skills/alpha	line 4 of the frontmatter $elsewhere"
+fi
 mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." 'description: "Use when \d, a digit, is wanted."'
 both "an escape between double quotes that YAML does not know" 1 "skills/alpha	the value of \`description\` holds \`\\\\d\` between double quotes, which is no escape YAML knows"
 # Every escape PyYAML reads between double quotes is read by this script's own reader too, so the two give one answer.
@@ -408,10 +478,28 @@ o="$(BASH_ENV="$T/startup.sh" LC_ALL=xx_YY.UTF-8 python3 "$C" check "$R" 2>&1)";
 has "with both, a positional token in a body: named" "$o" "^FAIL	skills/gamma/SKILL.md	line 7 holds a positional token"
 # The test says for itself that it could not search, with exit 2, and the checker takes any exit but 0 and 1 for that.
 o="$(bash "$ROOT/tests/skill-bodies/test-no-positional-tokens.sh" "$R/skills/alpha/SKILL.md" "$T/no-such-file.md" 2>&1)"; is "the test for the tokens, given a file that is not there: exit 2" "$?" 2
-has "the test for the tokens, given a file that is not there: says the search did not run" "$o" "^ERROR: the search did not run \(grep exit 2\), so nothing says that these files hold no positional token$"
+has "the test for the tokens, given a file that is not there: says the search did not read every file" "$o" "^ERROR: the search did not read every file \(grep exit 2\), so nothing says that these files hold no positional token$"
 mk; printf '%s\n' '#!/usr/bin/env bash' 'echo "could not look"; exit 2' > "$R/tests/skill-bodies/test-no-positional-tokens.sh"
 run "$R"; is "a test for the tokens that exits 2: exit 3, and not a pass" "$rc" 3
 has "a test for the tokens that exits 2: said in the verdict" "$o" "^VERDICT: error \(tests/skill-bodies/test-no-positional-tokens\.sh could not tell \(exit 2\): could not look\)$"
+# The search reads bytes and takes no option from whoever runs it. Seen with this machine's grep before it did: a token
+# on a line that is not valid UTF-8 was not found in a UTF-8 locale, and none was printed with GREP_OPTIONS=-q.
+mk; printf 'A byte that is no UTF-8, \351, and then $1.\n' > "$R/skills/gamma/notes.md"; printf '%s\n' '│   │   └── notes.md' >> "$R/README.md"
+o="$(LC_ALL=en_US.UTF-8 bash "$ROOT/tests/skill-bodies/test-no-positional-tokens.sh" "$R/skills/gamma/notes.md" 2>&1)"; is "the test for the tokens, in a UTF-8 locale, given a token on a line that is not valid UTF-8: exit 1" "$?" 1
+is "the test for the tokens, in a UTF-8 locale, given a token on a line that is not valid UTF-8: the line is named" "$(LC_ALL=C grep -c '^1:A byte that is no UTF-8, ' <<<"$o")" 1   # this grep reads bytes too
+o="$(LC_ALL=en_US.UTF-8 python3 "$C" check "$R" 2>&1)"; is "a positional token on a line that is not valid UTF-8, with a UTF-8 locale: exit" "$?" 1
+has "a positional token on a line that is not valid UTF-8, with a UTF-8 locale: named" "$o" "^FAIL	skills/gamma/notes.md	line 1 holds a positional token"
+mk; printf '%s\n' 'Read $1.' >> "$R/skills/gamma/SKILL.md"
+for options in -q -x -w '--include=*.txt'; do
+  o="$(GREP_OPTIONS="$options" bash "$ROOT/tests/skill-bodies/test-no-positional-tokens.sh" "$R/skills/gamma/SKILL.md" 2>&1)"; is "the test for the tokens, with GREP_OPTIONS=$options around it, given a token: exit 1" "$?" 1
+  has "the test for the tokens, with GREP_OPTIONS=$options around it, given a token: the line is named" "$o" "^7:Read "
+done
+o="$(GREP_OPTIONS=-q python3 "$C" check "$R" 2>&1)"; is "a positional token in a body, with GREP_OPTIONS=-q around the check: exit" "$?" 1
+has "a positional token in a body, with GREP_OPTIONS=-q around the check: named" "$o" "^FAIL	skills/gamma/SKILL.md	line 7 holds a positional token"
+# Where the search did not read every file, what it found in the ones it read is printed with the error.
+o="$(bash "$ROOT/tests/skill-bodies/test-no-positional-tokens.sh" "$R/skills/gamma/SKILL.md" "$T/no-such-file.md" 2>&1)"; is "the test for the tokens, given a file with a token and one that is not there: exit 2" "$?" 2
+has "the test for the tokens, given a file with a token and one that is not there: says the search did not read every file" "$o" "^ERROR: the search did not read every file \(grep exit 2\), so nothing says that these files hold no positional token$"
+has "the test for the tokens, given a file with a token and one that is not there: the token it found is printed" "$o" "/skills/gamma/SKILL\.md:7:Read "
 
 # --- a bundled script
 mk; chmod -x "$R/skills/alpha/run.sh"
@@ -476,6 +564,41 @@ is "a skill whose only row is in a table of another kind: nothing else is said" 
 mk; edit README.md '| Skill | Command |' '| Name | Typed as |'
 broken "a README whose table of skills has another header row" "README.md	has no skills table: no line opens \`\| Skill \| Command \|\`"
 is "a README whose table of skills has another header row: said once, and not once for each skill" "$(grep -c '^FAIL' <<<"$o")" 1
+# The skills table is a table: its header row has a row of dashes under it and stands in no fenced block. The same words
+# in an example above the table, or at the start of a sentence, are not the table.
+# above LINE...: the lines given are put at the top of the README at R.
+above() { { printf '%s\n' "$@"; cat "$R/README.md"; } > "$T/readme$n"; cp "$T/readme$n" "$R/README.md"; }
+mk; above 'A row is written so:' '' '```markdown' '| Skill | Command |' '| --- | --- |' '| **example** | `/acme:example` |' '```' ''
+run "$R"; is "an example of the skills table in a fenced block above the table: exit" "$rc" 0
+is "an example of the skills table in a fenced block above the table: nothing is said of it" "$o" "VERDICT: no convention broken that a command can check, in 4 skill(s)"
+mk; above 'A row is written so:' '' '~~~' '| Skill | Command |' '| --- | --- |' '| **example** | `/acme:example` |' '~~~' ''
+run "$R"; is "the same example in a block fenced with tildes: exit" "$rc" 0
+mk; above '1. A row is written so:' '' '     ```markdown' '| Skill | Command |' '| --- | --- |' '| **example** | `/acme:example` |' '     ```' ''
+run "$R"; is "the same example in a block whose fences are indented under a list item: exit" "$rc" 0
+mk; above '| Skill | Command | is how the header row of the table below opens.' ''
+run "$R"; is "the header row's words at the start of a sentence above the table: exit" "$rc" 0
+is "the header row's words at the start of a sentence above the table: nothing is said of it" "$o" "VERDICT: no convention broken that a command can check, in 4 skill(s)"
+mk; edit README.md '| **gamma** | `/acme:gamma` |
+' ''; above '```markdown' '| Skill | Command |' '| --- | --- |' '| **alpha** | `/acme:alpha` |' '| **beta** | none: Claude invokes it |' '| **gamma** | `/acme:gamma` |' '| **delta** | `/acme:delta` |' '```' ''
+broken "a skill whose row is gone from the table, below a fenced copy of the table that still holds it" "skills/gamma	README.md has no row for it in the skills table"
+is "a skill whose row is gone from the table, below a fenced copy that still holds it: nothing else is said" "$(grep -c '^FAIL' <<<"$o")" 1
+mk; edit README.md '| Skill | Command |' '```
+| Skill | Command |'; edit README.md '| **delta** | `/acme:delta` |' '| **delta** | `/acme:delta` |
+```'
+broken "a README whose only table of skills is in a fenced block" "README.md	has no skills table: no line opens \`\| Skill \| Command \|\` with a row of dashes under it, outside a fenced block\."
+mk; edit README.md '| --- | --- |
+' ''
+broken "a README whose header row has no row of dashes under it" "README.md	has no skills table: no line opens \`\| Skill \| Command \|\` with a row of dashes under it"
+# The header row may be spaced in any way, as the usage text says.
+mk; edit README.md '| Skill | Command |' '|Skill|Command|'; edit README.md '| --- | --- |' '|---|:--|'
+run "$R"; is "a header row and a row of dashes written without spaces: exit" "$rc" 0
+g -C "$R" rm -q -r skills/gamma; run "$R"
+has "a header row written without spaces: the table under it is the one read, so a removed skill's row is named" "$o" "^FAIL	README.md	has a row for \`gamma\` in its skills table, and skills/gamma holds no skill$"
+# The row of dashes may be written with no bar at either end, as Markdown allows: the rows are the lines under it.
+mk; edit README.md '| --- | --- |' '--- | ---'
+run "$R"; is "a row of dashes with no bar at either end: exit" "$rc" 0
+g -C "$R" rm -q -r skills/gamma; run "$R"
+has "a row of dashes with no bar at either end: the rows under it are read, so a removed skill's row is named" "$o" "^FAIL	README.md	has a row for \`gamma\` in its skills table, and skills/gamma holds no skill$"
 mk; : > "$R/skills/README-of-the-folder.txt"; mkdir "$R/skills/.hidden"
 run "$R"; is "a file beside the skills, and a hidden folder, are no skill folder: exit" "$rc" 0
 mk; mkdir "$R/skills/alpha/scripts"; printf '%s\n' 'if then' > "$R/skills/alpha/scripts/deep.sh"; printf '%s\n' '│   │   └── deep.sh' >> "$R/README.md"
@@ -744,6 +867,30 @@ mk; printf '%s\n' 'Write `UNVERIFIED` beside a claim with no source.' '```text' 
 run "$R"; is "the word UNVERIFIED only where the text names it: no note" "$o" "VERDICT: no convention broken that a command can check, in 4 skill(s)"
 mk; printf '%s\n' 'UNVERIFIED twice on a line: UNVERIFIED.' >> "$R/skills/gamma/SKILL.md"
 run "$R"; has "the word UNVERIFIED twice on one line: counted twice, and the line named once" "$o" "^note	skills/gamma	SKILL.md holds the word UNVERIFIED 2 time\(s\), on line\(s\) 7: "
+# What is code is read as Markdown reads it, clause by clause.
+# noted LABEL WANT LINE...: with the lines added to gamma's SKILL.md, whose own lines are six, the note says WANT, or
+# there is no note where WANT is empty.
+noted() {
+  local label="$1" want="$2"; shift 2
+  mk; printf '%s\n' "$@" >> "$R/skills/gamma/SKILL.md"; run "$R"
+  if [[ -n "$want" ]]; then has "$label" "$o" "^note	skills/gamma	SKILL.md holds the word UNVERIFIED $want: "
+  else is "$label" "$o" "VERDICT: no convention broken that a command can check, in 4 skill(s)"; fi
+}
+noted "a block fenced with tildes is code: the word in it is not counted" "" '~~~' 'Claims: <its source, or UNVERIFIED>' '~~~'
+noted "a claim after a block fenced with tildes is counted" "1 time\(s\), on line\(s\) 10" '~~~' 'code' '~~~' 'UNVERIFIED: how long a token lasts.'
+noted "a line that opens with three backticks and holds more of them is code within a line and opens no block: the claim after it is counted" "1 time\(s\), on line\(s\) 8" \
+  '```gh pr view``` prints it.' 'UNVERIFIED: how long a token lasts.'
+noted "a block fenced with four backticks is not closed by three: the word between is not counted, and the claim after the four that close it is" "1 time\(s\), on line\(s\) 12" \
+  '````markdown' '```text' 'Claims: <its source, or UNVERIFIED>' '```' '````' 'UNVERIFIED: how long a token lasts.'
+noted "a line of backticks with words after it closes no block: the word on it and below it is still in the block" "" '```text' '``` and UNVERIFIED on a line of the block' 'UNVERIFIED on the next' '```'
+noted "a block that is never closed runs to the end, as it is rendered: nothing below its opening line is counted" "" '```bash' 'gh pr view' 'UNVERIFIED: how long a token lasts.'
+noted "a block whose fences are indented under a list item is a block" "" '1. Say it in the report:' '' '     ```text' '     Claims: <its source, or UNVERIFIED>' '     ```'
+noted "what stands between a run of two backticks and the next run of two is code" "" 'The span `` `UNVERIFIED` `` names the marker.'
+noted "a run of backticks with no run of the same length after it hides nothing: the claim between a run of three and a single one is counted" "1 time\(s\), on line\(s\) 7" \
+  'Three ``` in a row, then UNVERIFIED: how long a token lasts, then one ` more.'
+noted "a single backtick with no partner hides nothing" "1 time\(s\), on line\(s\) 7" 'One ` alone, then UNVERIFIED: how long a token lasts.'
+noted "the word as part of a longer word is not the word" "" 'Set CURRENCY_UNVERIFIED=1, or UNVERIFIED_CLAIMS, and go on.'
+noted "the word with a colon, in bold, and in brackets is the word" "3 time\(s\), on line\(s\) 7" 'UNVERIFIED: one. **UNVERIFIED** two. (UNVERIFIED) three.'
 # A SKILL.md git does not track yet changed since any base, and so did nothing else of a new skill.
 mk; mkdir "$R/skills/eta"; printf '%s\n' '---' 'name: eta' 'description: Use when the seventh letter is wanted.' '---' 'UNVERIFIED: that there is a seventh letter.' > "$R/skills/eta/SKILL.md"
 run --base main "$R"; has "with a base, a SKILL.md git does not track yet gets the note" "$o" "^note	skills/eta	SKILL.md holds the word UNVERIFIED 1 time\(s\)"
@@ -1024,6 +1171,34 @@ has "hook, one empty line on stdin: HEAD is judged" "$o" "is broken in HEAD\.$"
 o="$(cd "$R" && "$BASH" .githooks/pre-push origin "$T/remote$n.git" 2>&1 < /dev/null)"; is "hook, started as git starts it with nothing to send, from a HEAD that breaks a convention: exit" "$?" 0
 is "hook, started as git starts it with nothing to send: silent" "$o" ""
 o="$(cd "$R" && printf '%s\n' "refs/heads/work $(g -C "$R" rev-parse HEAD) refs/heads/work $zeros" | "$BASH" .githooks/pre-push origin "$T/remote$n.git" 2>&1)"; is "hook, started as git starts it with that HEAD to send: exit" "$?" 1
+# The local ref is written as it was given to git, and may hold spaces: the id is the third word from the line's end,
+# whatever words stand before it.
+mkh; good="$(g -C "$R" rev-parse HEAD)"; g -C "$R" switch -qc bad; edit README.md "$breaks" ''; g -C "$R" commit -qam "the table loses a row"; bad="$(g -C "$R" rev-parse HEAD)"; g -C "$R" switch -q work
+hookin "work@{0 minutes ago} $good refs/heads/n1 $zeros"; is "hook, a line whose local ref holds spaces, for a commit that keeps every convention: exit" "$rc" 0
+is "hook, a line whose local ref holds spaces, for a commit that keeps every convention: silent" "$o" ""
+hookin "bad@{0 work ago} $bad refs/heads/n5 $zeros"; is "hook, a line whose local ref holds spaces and a word that names another commit: exit" "$rc" 1
+has "hook, a line whose local ref holds spaces and a word that names another commit: the commit the id names is the one judged" "$o" "is broken in the pushed commit $bad\.$"
+hookin "bad@{0 $zeros ago} $bad refs/heads/n6 $zeros"; is "hook, a line whose local ref holds a word of zeros: it is no deletion, so exit" "$rc" 1
+hookin "work^{/the hook and} $good refs/heads/n3 $zeros"; is "hook, a line whose local ref is a search for a commit's message: exit" "$rc" 0
+# A line shorter than git's is read as it was: one word is not counted, and of two or three the second is the id.
+g -C "$R" switch -q bad
+hookin "work"; is "hook, one word on stdin, from a HEAD that breaks a convention: it is no line of git's, so HEAD is judged" "$rc" 1
+has "hook, one word on stdin: HEAD is judged" "$o" "is broken in HEAD\.$"
+hookin "refs/heads/work $good"; is "hook, a line of two words: the second is read as the id, so the commit it names is judged and not HEAD" "$rc" 0
+hookin "refs/heads/work $good refs/heads/work"; is "hook, a line of three words: the second is read as the id" "$rc" 0
+g -C "$R" switch -q work
+# A last line that nothing ends is read, which only a line written by hand is.
+o="$(cd "$R" && printf '%s' "refs/heads/bad $bad refs/heads/bad $zeros" | "$BASH" .githooks/pre-push origin "$T/remote$n.git" 2>&1)"; is "hook, one line by hand that nothing ends, for a commit that breaks a convention: exit" "$?" 1
+has "hook, one line by hand that nothing ends: the commit it names is judged" "$o" "is broken in the pushed commit $bad\.$"
+# A tag that leads to a commit this clone does not hold is no tag on a file: it is refused, like an id of nothing.
+printf 'object %s\ntype commit\ntag gone\ntagger t <t@example.invalid> 1 +0000\n\na tag on a commit that is not here\n' "$ones" > "$T/tag$n"
+gone="$(g -C "$R" hash-object -t tag -w "$T/tag$n")"
+is "a tag written by hand on a commit that is not here: git holds the tag, and nothing it leads to" "$(g -C "$R" cat-file -t "$gone" 2>&1; g -C "$R" cat-file -e "$ones" 2>/dev/null || echo missing)" "tag
+missing"
+hookin "refs/tags/gone $gone refs/tags/gone $zeros"; is "hook, a push of a tag whose commit this clone does not hold: exit" "$rc" 1
+is "hook, a push of a tag whose commit this clone does not hold: said" "$o" "✗ pre-push blocked: $gone, which this push sends, names no commit here, so nothing says that it keeps the conventions."
+g -C "$R" tag -a -m "a tag on a tag on a file" twice "$(g -C "$R" rev-parse HEAD:README.md)"; g -c advice.nestedTag=false -C "$R" tag -a -m "the second tag" thrice twice
+hookin "refs/tags/thrice $(g -C "$R" rev-parse refs/tags/thrice) refs/tags/thrice $zeros"; is "hook, a push of a tag on a tag on a file: it leads to a file, so exit" "$rc" 0
 # With more than one commit judged, a line says which commit the notes that follow are about.
 mkh; printf 'A dash \xe2\x80\x94 here.\n' >> "$R/README.md"; g -C "$R" commit -qam "a dash"; one="$(g -C "$R" rev-parse HEAD)"
 g -C "$R" switch -qc two main; printf 'Another \xe2\x80\x93 one.\n' >> "$R/README.md"; g -C "$R" commit -qam "another dash"; two="$(g -C "$R" rev-parse HEAD)"; g -C "$R" switch -q work
@@ -1084,6 +1259,14 @@ is "a push of a commit that breaks a convention: the remote is where it was" "$(
 is "a refused push leaves the checkout on its branch" "$(g -C "$R" symbolic-ref --short HEAD 2>&1)" work
 o="$(g -C "$R" push origin --delete work 2>&1)"; is "a push that deletes the branch, from that HEAD: exit" "$?" 0
 is "a push that deletes the branch: the branch is gone from the remote" "$(g -C "$T/remote$n.git" for-each-ref refs/heads/work)" ""
+# A source that git is given with spaces in it is written to the hook as it was given, before the id.
+mkh; g init -q --bare "$T/remote$n.git"; g -C "$R" remote add origin "$T/remote$n.git"; g -C "$R" config core.hooksPath .githooks
+g -C "$R" switch -qc bad; edit README.md "$breaks" ''; g -C "$R" commit -qam "the table loses a row"; bad="$(g -C "$R" rev-parse HEAD)"; g -C "$R" switch -q work
+o="$(g -C "$R" push origin 'work@{0 minutes ago}:refs/heads/n1' 2>&1)"; is "a push whose source is written with spaces, of a commit that keeps every convention: exit" "$?" 0
+is "a push whose source is written with spaces, of a commit that keeps every convention: the branch is on the remote" "$(g -C "$T/remote$n.git" rev-parse refs/heads/n1 2>&1)" "$(g -C "$R" rev-parse work)"
+o="$(g -C "$R" push origin 'bad@{0 work ago}:refs/heads/n5' 2>&1)"; is "a push whose source is written with spaces and a word that names a branch which keeps every convention, of a commit that breaks one: exit" "$?" 1
+has "a push whose source is written with spaces, of a commit that breaks a convention: the hook names that commit" "$o" "pre-push blocked: a convention of this repository's skills is broken in the pushed commit $bad\.$"
+is "a push whose source is written with spaces, of a commit that breaks a convention: the branch is not on the remote" "$(g -C "$T/remote$n.git" for-each-ref refs/heads/n5)" ""
 mkh; g init -q --bare "$T/remote$n.git"; g -C "$R" remote add origin "$T/remote$n.git"; g -C "$R" config core.hooksPath .githooks
 g -C "$R" switch -qc bad; edit README.md "$breaks" ''; g -C "$R" commit -qam "the table loses a row"; bad="$(g -C "$R" rev-parse HEAD)"; g -C "$R" switch -q work
 o="$(g -C "$R" push origin bad 2>&1)"; is "a push of another branch that breaks a convention, from a checkout that keeps them: exit" "$?" 1
@@ -1124,6 +1307,19 @@ lacks "a push of a branch that is up to date, from a HEAD that breaks a conventi
 g -C "$R" switch -q pages
 o="$(g -C "$R" push origin broken 2>&1)"; is "a push from a checkout that holds no .githooks/pre-push, of a branch that breaks a convention: git runs no hook, so exit" "$?" 0
 is "a push from a checkout that holds no .githooks/pre-push: the branch is on the remote, unjudged" "$(g -C "$T/remote$n.git" rev-parse refs/heads/broken 2>&1)" "$broken"
+# A shallow clone that stops short of where a branch and origin/main part holds no commit in common with it either, as
+# the hook's header says: a skill that changed with the version as it was is pushed from there, under a line that
+# says there is no version to compare, and is refused from the whole clone.
+mkh; g init -q --bare "$T/remote$n.git"; g -C "$R" remote add origin "$T/remote$n.git"; g -C "$R" config core.hooksPath .githooks
+printf '%s\n' 'One more line.' >> "$R/README.md"; g -C "$R" commit -qam "a line more"; g -C "$R" push -q origin main work 2>/dev/null
+g clone -q --depth 1 --no-single-branch --branch work "file://$T/remote$n.git" "$T/shallow$n" 2>/dev/null; g -C "$T/shallow$n" config core.hooksPath .githooks
+is "a clone of depth 1 is shallow, and holds origin/main" "$(g -C "$T/shallow$n" rev-parse --is-shallow-repository 2>&1) $(g -C "$T/shallow$n" rev-parse refs/remotes/origin/main 2>&1)" "true $(g -C "$R" rev-parse main)"
+for clone in "$T/shallow$n" "$R"; do g -C "$clone" switch -qc more work; printf '%s\n' 'One more line.' >> "$clone/skills/alpha/SKILL.md"; g -C "$clone" commit -qam "a skill changes and the version does not"; done
+o="$(g -C "$T/shallow$n" push origin more 2>&1)"; is "a push from a shallow clone that stops short of where the branch and origin/main part: exit" "$?" 0
+has "a push from a shallow clone that stops short of where the branch and origin/main part: the hook says there is no version to compare" "$o" "^pre-push: HEAD and origin/main have no commit in common in this clone, so there is no version to compare\.$"
+is "a push from a shallow clone that stops short of where the branch and origin/main part: the branch is on the remote" "$(g -C "$T/remote$n.git" rev-parse refs/heads/more 2>&1)" "$(g -C "$T/shallow$n" rev-parse more)"
+o="$(g -C "$R" push origin more:refs/heads/whole 2>&1)"; is "the same change pushed from the whole clone: exit" "$?" 1
+has "the same change pushed from the whole clone: the version is compared" "$o" "skills/ content changed but the plugin version is still 1\.0\.0"
 
 # --- this repository
 o="$(python3 "$C" check 2>&1)"; rc=$?

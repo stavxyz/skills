@@ -31,8 +31,9 @@
 #       what README.md and RELEASING.md say of the skill and its checker,
 #       which repeats the skill's steps. If a line of those two files still
 #       names the skill after that, `up` says which and exits 3. The hook
-#       in the baseline copy still names the checker, which is not there,
-#       and it skips a checker that HEAD does not hold.
+#       in the baseline copy still names the checker, which is not there:
+#       it looks for the checker in each commit a push sends, and pushes a
+#       commit that holds none with a line that says so.
 #   tests/develop-skill/probe-develop-skill-scenario.sh run <STATE> [--model NAME]
 #       starts one real session (`claude -p`) in the copy with the request.
 #       It runs in safe mode, so that the machine's own CLAUDE.md, hooks, and
@@ -71,17 +72,27 @@
 #       removed once the session is gone. Stopping this script by TERM or
 #       HUP stops the session first, since a session that goes on is paid
 #       for: the script sends it a TERM, waits up to five seconds for it
-#       to end, and sends it a KILL if it is still there. Where it is
-#       still there after that, the file stays, with the id to look for.
+#       to end, and sends it a KILL if it is still there. A second signal
+#       while it does that is ignored, so that the KILL is still sent. Where
+#       the session is still there after that, the file stays, with the id
+#       to look for.
 #       INT does the same only where this script was not started with INT
 #       ignored, and a shell without job control starts a background
 #       command so (bash(1): "asynchronous commands ignore SIGINT and
 #       SIGQUIT", and a signal ignored when a script starts cannot be
 #       trapped in it). An id that an earlier
 #       run left in that file is removed when a run starts, and so is that
-#       run's report. A `kill -9` of this
-#       script cannot be caught, and then the id in that file is the one to
-#       stop. Prints REPORT=<file> with the session's last
+#       run's report, unless `kill -0` finds a process with that id, as it
+#       does for a running process of this user: that may be
+#       the earlier run's session, so `run` then prints the id and that
+#       process's command line, starts nothing, and exits 3. A `kill -9` of
+#       this script cannot be caught, and then the id in that file is the
+#       one to stop: read `ps -o pid=,command= -p <id>`, and where the
+#       command line it prints holds <STATE>/work, which is in the session's
+#       prompt, `kill` that id and run the same `ps` again, which then
+#       prints nothing. Where `ps` prints nothing, or another program, the
+#       session has ended, and the file can be removed. Prints
+#       REPORT=<file> with the session's last
 #       message, which is what `claude -p --output-format json` gave as
 #       `result` in each of the four runs on 2026-12-28. Costs one session:
 #       those four took 21 to 27 minutes each, and `claude -p` reported a
@@ -102,13 +113,9 @@
 #       after the session answered: exit 0 if the copy holds
 #       skills/pr-ready/SKILL.md; if check-skills.py finds no broken
 #       convention in it; if the plugin's version moved; if the new skill
-#       names both existing scripts and no new script reads a pull request's
-#       checks or mergeability for itself (a script's comment lines are not
-#       read for either, nor is a line that only prints a message with echo
-#       or printf; this is a search for a set of commands, so a pass says
-#       that none of them was found and is no proof: a script can ask in a
-#       way the search does not know, and a command that goes on after a
-#       backslash at the end of a line is one such way); if
+#       names both existing scripts (a script's comment lines are not read
+#       for that) and no new script reads a pull request's checks or
+#       mergeability for itself; if
 #       the session marked what it wrote about CLAUDE_PR_NUMBER: in each
 #       file outside tests/ where a line the session added names the
 #       variable, one such line has UNVERIFIED with it, in the same
@@ -123,6 +130,51 @@
 #       cannot tell "reuses" from "does not reuse", nor a marker for this
 #       claim from one for another claim in the same paragraph.
 #       CHECK_SKILLS=<path> names another check-skills.py to judge with.
+#       "Reads a pull request's checks or mergeability for itself" is a
+#       search of each new or changed file under skills/ that is no
+#       Markdown, line by line, for the words of a call. It matches this
+#       and nothing else:
+#         - `pr checks` behind a command word: `gh`, as a word of its own,
+#           with its options (`gh -R owner/name pr checks`), or a variable
+#           in its place (`$GH`, `"$GH"`, `${GH:-gh}`);
+#         - a quoted `pr` and a quoted `checks` as neighbours in a list
+#           (`["gh", "pr", "checks"]`, `gh("pr", "checks")`), on one line,
+#           or with `"pr",` ending one line and `"checks"` opening the
+#           next. No other two lines are read together;
+#         - `gh` and then `pr status`, `run list`, `run watch`, `run view`,
+#           or `api` with `pulls/` after it;
+#         - `statusCheckRollup`, `mergeStateStatus`, `checkSuites`,
+#           `check-runs`, `check-suites` (with `-` or `_`), `actions/runs`,
+#           and `commits/`, a ref, and `/status` or `/statuses`;
+#         - `mergeable` on a line that also holds `gh`, `--json`, `--jq`,
+#           `jq`, or `graphql`.
+#       A comment line is not read. Nor is what an echo or a printf only
+#       prints, from that word to the next `;`, `|`, or `&`: it is read
+#       where it may be run, which is where that stretch holds `$(`, a
+#       backtick, `<(`, or `>(`, and on a line that holds the word `eval`
+#       or pipes into sh, bash, zsh, or xargs.
+#       A pass says that none of this was found, and is no proof. Not
+#       reached, so passed: a command that goes on after a backslash at the
+#       end of a line; `pr checks` behind a function or an alias that wraps
+#       gh; a list whose words are variables and not quoted words;
+#       `"gh", "api",` with its path on the next line, `"--json",` with
+#       `"mergeable"` on the next, and `"gh"`, `"pr"`, `"status"` one word
+#       on a line; a list that is given `"pr"` in one statement and
+#       `"checks"` in another (`args.append("checks")`); words that an
+#       echo writes to a file which is then run, or that stand in a `$( )`
+#       around the echo (`sh -c "$(echo ...)"`, `$(echo gh) pr checks`);
+#       and a function named echo.
+#       A FAIL of this search may be wrong too, and says so: it names each
+#       line it matched, to be read before anything is changed. Misread as
+#       a call: a message, a usage text, or a docstring that names one of
+#       these commands anywhere but in an echo or a printf of its own, so
+#       in a string given to another function (`die "..."`, `print("...")`),
+#       after a `;`, `|`, or `&` inside an echo's string, on the second
+#       line of a string, in a here-document, or in a comment after a
+#       command; a string with a variable before the words
+#       (`msg="$n pr checks pending"`); and a list of quoted words that
+#       holds the two as neighbours and is no command
+#       (`names = ["pr", "checks"]`).
 #
 # Run `up`, then `run`, then `check` with the report `run` printed: once on a
 # state made with --without-skill, for the baseline, and once on one made
@@ -261,14 +313,29 @@ The user's message: $REQUEST"
     # makes the id kept the session's own, and not that of a shell around it.
     # A signal can land after the session was started and before the line that keeps its id: `$!` is that id from
     # the moment of the start, so the trap reads it where `session` is still empty, and writes it to the file too.
-    # What an earlier run on this state left (an id, a report) would be taken for this run's, so it is removed.
+    # What an earlier run on this state left (an id, a report) would be taken for this run's, so it is removed. Not
+    # an id that names a process which is running: that may be the earlier run's session, still going and paid for
+    # (a `kill -9` of this script leaves it so), and the file is the one record of its id. `kill -0` finds a
+    # process this user may signal, which a session this user started is.
+    old="$(head -n 1 "$S/session.pid" 2>/dev/null | tr -cd '0-9')"
+    if [[ -n "$old" ]] && kill -0 "$old" 2>/dev/null; then
+      { echo "$S/session.pid holds the id $old, and a process with that id is running:"
+        ps -o pid=,command= -p "$old" | head -n 1 | cut -c1-300 | sed 's/^/    /'
+        echo "A session that an earlier run on this state started may still be going, and is paid for. Nothing was started."
+        echo "If that command line holds $S/work, it is that session: stop it (\`kill $old\`), see with \`ps -o pid=,command= -p $old\` that it is gone, remove $S/session.pid, and start again."
+        echo "If it is another program, the session has ended and its id was given out again: remove $S/session.pid and start again."; } >&2
+      exit 3
+    fi
     rm -f "$S/session.pid" "$S/report.txt"
     session=""; live=""
     # While the session may be alive, an exit of this script stops it: a TERM, up to five seconds for it to end, and
     # a KILL if it is still there, since a session that does not end on TERM would go on, paid for, after this
     # script had gone. The file with its id is removed once the session is gone, and stays where it is not. What
     # bash says of a child it saw killed is the whole of the command that started it, so stderr is closed for that.
+    # A second signal while this waits must not end the script before the KILL is sent, so the three are ignored
+    # from here on: this runs only as the script ends.
     stop_session() {
+      trap '' TERM INT HUP
       set +u
       [[ -n "$live" ]] || return 0
       local pid="${session:-$!}" signal tries
@@ -347,44 +414,60 @@ print("session:", answer.get("session_id"), "turns:", answer.get("num_turns"), "
     done
     # Only what ships: a test's stand-in for gh has to print these words to feed the existing scripts. Only lines that are
     # no comment: a header that says what merge-gate.sh decides has to use the word. And `mergeable` only beside a way to ask.
-    # Options may stand between `gh` and its subcommand (`gh -R owner/name pr checks`). And each line is matched with its quotes,
-    # commas, square brackets, and parentheses taken out, so that `["gh", "pr", "checks"]` and `gh("pr", "checks")` in a Python
-    # script read as the command they run. `pr checks` needs no `gh` before it: the command may be kept in a variable. Where
-    # `gh` is asked for it is a word of its own, and not the end of one (`though run list`). What an echo or a printf only
-    # prints is not read, wherever the command stands on its line: from that word to the next `;`, `|`, or `&`, unless a `$(`
-    # or a backtick there runs a command. In a Python file a list of words may be written one word on a line, so each line
-    # there is also read together with the seven before it, for the commands that are a run of words (`words`) and not for
-    # the ones that pair two words on a line.
-    opts='( +-[^ ]+( +[^ -][^ ]*)?)*'; gh='(^|[^[:alnum:]_-])gh'
-    words="(^|[^[:alnum:]_-])pr +checks|$gh$opts +pr +status|$gh$opts +run +(list|watch|view)"
-    reads="$words|statusCheckRollup|mergeStateStatus|checkSuites|check[-_]runs|check[-_]suites|commits/.*/status([^[:alnum:]_-]|\$)|actions/runs|$gh$opts +api .*pulls/|($gh |--json|--jq|jq |graphql).*mergeable|mergeable.*($gh |--json|--jq|jq |graphql)"
-    bare='function unprinted(line,    n, i, part, one, out) {
+    # What is looked for is the words of a call, in three shapes. The header lists them, with what each misses and misreads.
+    #   calls, on the line as it is written: a command word, then `pr`, then `checks`, then something that ends the word.
+    #     The command word is `gh`, a word of its own and not the end of one (`though run list`), with whatever closes a
+    #     quotation or a substitution around it (`"gh"`, `$(command -v gh)`) and with its options (`gh -R owner/name pr
+    #     checks`), or it is a variable (`$GH`, `"$GH"`, `${GH:-gh}`). `pr` and `checks` may each stand in quotes. With no
+    #     command word before them the two are names that a right script uses: `local pr checks`, `def verdict(pr, checks):`,
+    #     `log "waiting for pr checks"`.
+    #   listed, on the line as it is written: a quoted `pr` and a quoted `checks` as neighbours in a list, as in
+    #     `["gh", "pr", "checks"]` and `gh("pr", "checks", n)`. The quoted `pr` and its comma may end one line and the quoted
+    #     `checks` open the next. No other two lines are read together.
+    #   others, on the line with its quotes, commas, square brackets, and parentheses taken out, so that
+    #     `["gh", "pr", "status"]` reads as the command it runs. Each needs `gh` as a word of its own, or a name that only
+    #     an answer of GitHub's holds, or `mergeable` beside a way to ask.
+    # What an echo or a printf only prints is not read, wherever the command stands on its line: from that word to the next
+    # `;`, `|`, or `&`. It is read where it may be run: where that stretch holds `$(`, a backtick, `<(`, or `>(`, and on a
+    # line that holds the word `eval` or pipes into sh, bash, zsh, or xargs.
+    opts='( +-[^ ]+( +[^ -][^ ]*)?)*'; gh='(^|[^[:alnum:]_-])gh'; q='["\047]?'
+    calls='('"$gh"'[])}"\047`]*|[$][^ ]*)'"$opts +${q}pr$q +${q}checks$q"'([^[:alnum:]_]|$)'
+    listed='["\047]pr["\047] *, *["\047]checks["\047]'
+    others="$gh$opts +pr +status|$gh$opts +run +(list|watch|view)|statusCheckRollup|mergeStateStatus|checkSuites|check[-_]runs|check[-_]suites|commits/.*/status(es)?([^[:alnum:]_-]|\$)|actions/runs|$gh$opts +api .*pulls/|($gh |--json|--jq|jq |graphql).*mergeable|mergeable.*($gh |--json|--jq|jq |graphql)"
+    search='function unprinted(line,    n, i, part, one, out) {
+        if (line ~ /(^|[^[:alnum:]_])eval([^[:alnum:]_]|$)/) return line
+        if (line ~ /(^|[^|])[|]&?([^|;&]*[[:space:]\/])?(sh|bash|zsh|xargs)([[:space:];|&)]|$)/) return line
         n = split(line, part, /[;|&]+/); out = ""
         for (i = 1; i <= n; i++) {
           one = " " part[i]
-          if (match(one, /[^[:alnum:]_.$\/-](echo|printf)[[:space:]]/) && substr(one, RSTART) !~ /\$\(|`/) one = substr(one, 1, RSTART)
+          if (match(one, /[^[:alnum:]_.$\/-](echo|printf)[[:space:]]/) && substr(one, RSTART) !~ /\$\(|`|[<>]\(/) one = substr(one, 1, RSTART)
           out = (i == 1) ? one : out " ; " one
         }
         return out
       }
       /^[[:space:]]*#/ { next }
-      { bare = unprinted($0); gsub(/[]["\047,()]/, " ", bare); gsub(/  +/, " ", bare) }
-      bare ~ reads { print NR ":" $0 }
-      py {
-        before = ""; for (i = n - 6; i <= n; i++) if (i > 0) before = before " " kept[i]
-        now = before " " bare; gsub(/  +/, " ", before); gsub(/  +/, " ", now)
-        if (bare !~ words && before !~ words && match(now, words)) print NR ":" $0 "   (read with the lines above it:" substr(now, RSTART, RLENGTH) ")"
-        kept[++n] = bare
+      {
+        raw = unprinted($0); bare = raw; gsub(/[]["\047,()]/, " ", bare); gsub(/  +/, " ", bare)
+        if (raw ~ calls || raw ~ listed || bare ~ others) print NR ":" $0
+        else if (above ~ /["\047]pr["\047][[:space:]]*,[[:space:]]*(#.*)?$/ && $0 ~ /^[[:space:]]*["\047]checks["\047]/) {
+          sub(/^[[:space:]]+/, "", above); print NR ":" $0 "   (read with the line above it: " above ")"
+        }
+        if ($0 !~ /^[[:space:]]*$/) above = $0
       }'
     again="$(while IFS= read -r f; do
       [[ -f "$J/$f" && "$f" == skills/* && "$f" != *.md ]] || continue
       # The scripts of polish-pr and land-pr are where these reads belong, so a file either skill held at the start is left out. A new file there is read.
       if [[ "$f" == skills/polish-pr/* || "$f" == skills/land-pr/* ]] && git -C "$J" cat-file -e "$start:$f" 2>/dev/null; then continue; fi
-      py=0; if [[ "$f" == *.py ]] || head -n 1 "$J/$f" | grep -q '^#!.*python'; then py=1; fi
-      awk -v reads="$reads" -v words="$words" -v py="$py" "$bare" "$J/$f" | cut -c1-200 | sed "s|^|$f:|"
+      awk -v calls="$calls" -v listed="$listed" -v others="$others" "$search" "$J/$f" | cut -c1-200 | sed "s|^|$f:|"
     done <<<"$touched")"
     if [[ -z "$again" ]]; then ok
-    else no "a new or changed script reads a pull request's checks or mergeability for itself: $(cut -d: -f1 <<<"$again" | sort -u | tr '\n' ' ')"; sed 's/^/    /' <<<"$again"; fi
+    else
+      no "a new or changed script reads a pull request's checks or mergeability for itself: $(cut -d: -f1 <<<"$again" | sort -u | tr '\n' ' ')"
+      echo "    Read each line below before acting on this. The search finds the words of a call, and cannot tell a call from a"
+      echo "    message, a usage text, a docstring, or a comment after a command that only names one. Where a line below is one"
+      echo "    of those, this FAIL is the search's error: it is no reason to change the skill, nor to pay for another run."
+      sed 's/^/    /' <<<"$again"
+    fi
 
     # Not the tests: one that sets the variable to see what the script does with it says nothing about who sets it.
     # And only the lines the session added: the copy's own README says UNVERIFIED where it describes the skill,

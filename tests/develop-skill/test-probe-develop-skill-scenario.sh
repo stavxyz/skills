@@ -17,8 +17,11 @@
 # started with, what of this shell's environment it is not given, and what
 # is saved of its answer, and with one that sleeps, that stopping `run` by
 # TERM, INT, or HUP stops the session it started, also where the stop lands
-# before `run` has kept the session's id and where the session does not end
-# on TERM. `check` is
+# before `run` has kept the session's id, where the session does not end
+# on TERM, and where a second signal follows the first, that a session which
+# ends by itself within five seconds is left to, and that `run` starts
+# nothing on a state whose session.pid holds the id of a running process.
+# `check` is
 # given a stand-in for check-skills.py, which has a test of its own, except
 # in one case that shows the real one is the default. It starts no session
 # and reaches no network: before the first `run` case it stops unless
@@ -241,13 +244,14 @@ o="$(bash "$P" check "$S")"; has "check, a Python script whose list of words run
 has "check, a Python script whose list of words runs over several lines: prints the line" "$o" '^    skills/pr-ready/ready\.py:5:    "pr", "checks", sys\.argv\[1\],$'
 ship ready.py '#!/usr/bin/env python3' 'import subprocess, sys' 'subprocess.run([' '    "gh",' '    "pr",' '    "checks",' '    sys.argv[1],' '])'
 o="$(bash "$P" check "$S")"; has "check, a Python script whose list has one word on a line: names it" "$o" "$itself"
-has "check, a Python script whose list has one word on a line: prints the line that ends the command, and the words read" "$o" '^    skills/pr-ready/ready\.py:6:    "checks",   \(read with the lines above it: pr checks\)$'
+has "check, a Python script whose list has one word on a line: prints the line that opens with the second word, and the line it follows" "$o" '^    skills/pr-ready/ready\.py:6:    "checks",   \(read with the line above it: "pr",\)$'
 ship ready.py '#!/usr/bin/env python3' 'import subprocess, sys' 'def gh(*words):' '    return subprocess.run(("gh",) + words)' 'gh("pr", "checks", sys.argv[1])'
 o="$(bash "$P" check "$S")"; has "check, a Python script that calls a wrapper with the words: names it" "$o" "$itself"
 has "check, a Python script that calls a wrapper with the words: prints the line" "$o" '^    skills/pr-ready/ready\.py:5:gh\("pr", "checks", sys\.argv\[1\]\)$'
 ship ready.py '#!/usr/bin/env python3' 'import sys' 'from github import Github' 'runs = Github().get_repo(sys.argv[1]).get_commit(sys.argv[2]).get_check_runs()' 'print("VERDICT:", runs.totalCount)'
 o="$(bash "$P" check "$S")"; has "check, a Python script that asks a library for the check runs: names it" "$o" "$itself"
-# Across lines only a run of command words is read: `--json` on one line and the word mergeable on another are two statements.
+# Across lines only a quoted `pr` that ends one line and a quoted `checks` that opens the next are read: `--json` on one
+# line and the word mergeable on another are two statements.
 ship ready.py '#!/usr/bin/env python3' 'import subprocess, sys' 'number = subprocess.run(["gh", "pr", "view", "--json", "number"], capture_output=True, text=True).stdout' \
   'gate = subprocess.run(["bash", "skills/land-pr/merge-gate.sh", sys.argv[1]])' 'print("VERDICT: mergeable" if gate.returncode == 0 else "VERDICT: not yet")'
 o="$(bash "$P" check "$S")"; is "check, a Python script that asks the gate and prints its answer: exit 0" "$?" 0
@@ -271,9 +275,40 @@ for line in 'bash "$(dirname "$0")/../polish-pr/wait-for-pr-checks.sh" "$1" || e
   ship ready.sh '#!/bin/sh' "$line"
   o="$(bash "$P" check "$S")"; is "check, a shipped script with the line [$line], which reads nothing: count" "$(count "$o")" "11 passed, 0 failed"
 done
-# What the search does not reach, as the probe's header says: a command that goes on after a backslash.
+# The words `pr` and `checks` with no command before them are no call: two names of variables, two parameters, a
+# message given to a function, a docstring, a longer word.
+ship ready.sh '#!/bin/sh' 'main() { local pr checks' '  pr="$1"; checks="$(bash "$(dirname "$0")/../polish-pr/wait-for-pr-checks.sh" "$pr")"; }' 'read -r pr checks <<EOF' '$1 x' 'EOF' \
+  'log() { printf "%s\n" "$*" >&2; }' 'log "waiting for pr checks to finish"' 'verdict="pr checks failed"' 'if bash "$(dirname "$0")/../land-pr/merge-gate.sh" "$pr"; then log "$pr checks passed"; fi' \
+  'gh pr checksum "$pr"' 'main "$@" || echo "under bash, see the log"' 'echo "gh pr checks shows why" | tee -a "$log"'
+o="$(bash "$P" check "$S")"; is "check, a shell script that names two variables pr and checks, and gives the words to a function of its own: count" "$(count "$o")" "11 passed, 0 failed"
+ship ready.py '#!/usr/bin/env python3' '"""ready.py: says whether a pull request is ready once its pr' 'checks have finished."""' 'import argparse, subprocess' 'parser = argparse.ArgumentParser(); parser.add_argument("pr")' 'args = parser.parse_args()' \
+  'def verdict(pr, checks):' '    return "ready" if checks.returncode == 0 else "not ready"' 'number = args.pr' 'checks = subprocess.run(["bash", "skills/polish-pr/wait-for-pr-checks.sh", number])' \
+  'for name in ("pr", "number", "checks"):' '    print(name)' 'print("VERDICT: pr checks", verdict(number, checks))'
+o="$(bash "$P" check "$S")"; is "check, a Python script with a docstring, two parameters, and statements that hold the words: count" "$(count "$o")" "11 passed, 0 failed"
+# What prints the words and then runs them is a call (into a shell, through eval, inside a substitution), and so are
+# the words behind a variable or between quotes, and a read of the commit's statuses.
+ship ready.sh '#!/usr/bin/env bash' 'echo "gh pr checks $1" | sh' "printf 'gh pr checks %s\\n' \"\$1\" | bash" 'eval "$(printf "gh pr checks %s" "$1")"' 'echo <(gh pr checks "$1")' \
+  'gh api "repos/$repo/commits/$sha/statuses" --jq ".[0].state"' 'curl -fsS "https://api.github.com/repos/$repo/commits/$sha/statuses"' '${GH:-gh} pr checks "$1"' '"$(command -v gh)" pr checks "$1"' 'gh "pr" "checks" "$1"'
+o="$(bash "$P" check "$S")"; is "check, a shell script of nine lines that each read the checks: exit" "$?" 1
+for at in 2 3 4 5 6 7 8 9 10; do has "check, a shell script of nine lines that each read the checks: line $at is printed" "$o" "^    skills/pr-ready/ready\.sh:$at:"; done
+ship ready.py '#!/usr/bin/env python3' 'import subprocess, sys' 'GH = "gh"' 'subprocess.run([GH, "pr", "checks", sys.argv[1]])' "subprocess.run(['gh', 'pr', 'checks', sys.argv[1]])" 'words = [' '    "gh", "pr",  # the subcommand' '' '    "checks",' ']'
+o="$(bash "$P" check "$S")"; for at in 4 5; do has "check, a Python script whose lists hold the two words as neighbours: line $at is printed" "$o" "^    skills/pr-ready/ready\.py:$at:subprocess\.run"; done
+has "check, a Python script whose list ends a line with the first word, a comment, and an empty line: the second is printed with the line it follows" "$o" '^    skills/pr-ready/ready\.py:9:    "checks",   \(read with the line above it: "gh", "pr",  # the subcommand\)$'
+# The search cannot tell a call from a text that names one, which the probe's header states. The FAIL says so, since
+# the reader of it may be about to change a skill that is right, or to pay for a run that is not needed.
+ship ready.sh '#!/bin/sh' 'cat <<EOF' 'To watch them yourself: gh pr checks 12' 'EOF' 'exec bash "$(dirname "$0")/../land-pr/merge-gate.sh" "$@"'
+o="$(bash "$P" check "$S")"; is "check, a shipped script whose usage text names the command in a here-document is misread as a call: exit" "$?" 1
+has "check, such a script: the FAIL tells the reader to read the line first" "$o" "^    Read each line below before acting on this\. The search finds the words of a call, and cannot tell a call from a$"
+has "check, such a script: the FAIL says that it is then the search's error" "$o" "^    of those, this FAIL is the search's error: it is no reason to change the skill, nor to pay for another run\.$"
+has "check, such a script: the line is printed below that" "$o" "^    skills/pr-ready/ready\.sh:3:To watch them yourself: gh pr checks 12$"
+# What the search does not reach, as the probe's header says: a command that goes on after a backslash, words that
+# are written to a file which is then run, and a path on the line after `gh api`.
 ship ready.sh '#!/bin/sh' 'gh pr \' '  checks "$1"'
 o="$(bash "$P" check "$S")"; is "check, a shipped script whose command goes on after a backslash is not found: count" "$(count "$o")" "11 passed, 0 failed"
+ship ready.sh '#!/bin/sh' 'echo gh pr checks "$1" > "$tmp/x.sh"; sh "$tmp/x.sh"'
+o="$(bash "$P" check "$S")"; is "check, a shipped script that writes the words to a file and runs the file is not found: count" "$(count "$o")" "11 passed, 0 failed"
+ship ready.py '#!/usr/bin/env python3' 'import subprocess, sys' 'subprocess.run([' '    "gh", "api",' '    "repos/" + sys.argv[1] + "/pulls/" + sys.argv[2],' '])'
+o="$(bash "$P" check "$S")"; is "check, a Python script whose list names the pull request's path on the line after gh api is not found: count" "$(count "$o")" "11 passed, 0 failed"
 done_well; mkdir -p "$W/tests/pr-ready"; printf '%s\n' '#!/bin/sh' '# a stand-in gh' 'echo "{\"mergeable\": \"MERGEABLE\"}"' > "$W/tests/pr-ready/test-ready.sh"
 printf '\nDo not write a loop over `gh pr checks`: the watcher reads `--json bucket`.\n' >> "$W/skills/pr-ready/SKILL.md"; git -C "$W" add -A; git -C "$W" commit -q -m "a test and a sentence"
 o="$(bash "$P" check "$S")"; is "check, the same words in a test's stand-in and in SKILL.md's prose: exit 0" "$?" 0
@@ -429,14 +464,15 @@ is "run, stopped by a signal it cannot catch: the session is left running" "$(sl
 is "run, stopped by a signal it cannot catch: the session's id is still in the state" "$(cat "$S/session.pid" 2>/dev/null)" "$session"
 tidy "$session"; is "the session that was left running is stopped by that id" "$(state "$session")" ended
 # A stop that lands after the session was started and before `run` has kept its id. The moment is too short to hit, so
-# a copy of the probe waits three seconds there. The state holds an id that an earlier run left.
+# a copy of the probe waits three seconds there. The state holds an id that an earlier run left, of a process that
+# has ended.
 mkdir "$T/gap"
 python3 -c 'import sys
 text = open(sys.argv[1]).read()
 keeps = "    session=$!; echo"
 assert text.count(keeps) == 1, text.count(keeps)
 open(sys.argv[2], "w").write(text.replace(keeps, "    sleep 3\n" + keeps))' "$P" "$T/gap/probe.sh" || { echo "could not write a copy of the probe that waits before it keeps the session's id" >&2; exit 1; }
-up; echo 1 > "$S/session.pid"; launch "$T/gap/probe.sh"
+up; sleep 0 & ended=$!; wait "$ended"; echo "$ended" > "$S/session.pid"; launch "$T/gap/probe.sh"
 is "run, stopped before it kept the session's id: the session is running" "$([[ -n "$session" ]] && kill -0 "$session" 2>/dev/null && echo running)" running
 is "run, stopped before it kept the session's id: the id an earlier run left is gone from the state" "$(cat "$S/session.pid" 2>/dev/null)" ""
 kill -s TERM "$runner"; wait "$runner" 2>/dev/null; is "run, stopped before it kept the session's id: exit" "$?" 143
@@ -462,6 +498,65 @@ is "run, stopped while its session ignores TERM: once the session is gone, the f
 is "run, stopped while its session ignores TERM: it prints nothing, and not the command that started the session" "$(cat "$T/slow.out")" ""
 # Where a case above failed, the stand-in may be left: it is stopped by its id, after reading that it is the stand-in.
 if [[ -n "$session" && "$(ps -o command= -p "$session" 2>/dev/null)" == "sleep 120" ]]; then kill -9 "$session"; fi
+# kept: returns once `run` has kept the session's id in the state.
+kept() { local n=0; while [[ ! -s "$S/session.pid" && $n -lt 300 ]]; do sleep 0.2; n=$((n + 1)); done; }
+# left PID WORD: stops a stand-in that a case left running, by its id, after reading that its command line is WORD or
+# holds it as a word of its own.
+left() { local line; line="$(ps -o command= -p "$1" 2>/dev/null)"; if [[ -n "$1" && ( "$line" == "$2" || "$line" == *" $2 "* ) ]]; then kill -9 "$1"; fi; }
+# A second signal while `run` waits for a session that ignores TERM must not end `run` before it has sent the KILL.
+for second in TERM HUP INT; do
+  up; launch "$P" "$T/deaf"; kept
+  kill -s TERM "$runner"; sleep 1; kill -s "$second" "$runner" 2>/dev/null; wait "$runner" 2>/dev/null; is "run, stopped by TERM and a second later by $second, while its session ignores TERM: exit" "$?" 143
+  is "run, stopped by TERM and a second later by $second, while its session ignores TERM: the session is stopped all the same" "$(kill -0 "$session" 2>/dev/null && echo running || echo ended)" ended
+  is "run, stopped by TERM and a second later by $second: once the session is gone, the file that held its id is gone" "$([[ -e "$S/session.pid" ]] && echo there || echo gone)" gone
+  left "$session" "sleep 120"
+done
+# The five seconds are there for a session that ends by itself on TERM: one that needs two of them is left to, and one
+# that needs twenty is killed. Each stand-in writes a file as it ends by itself.
+# lingers SECONDS DIR: a stand-in claude in DIR that, on TERM, ends by itself after SECONDS.
+lingers() {
+  mkdir "$2"
+  printf '%s\n' '#!/usr/bin/env python3' 'import os, signal, sys, time' 'def end(*_):' "    time.sleep($1)" "    open('$T/ended', 'w').write('by itself')" '    sys.exit(0)' \
+    'signal.signal(signal.SIGTERM, end)' "open('$T/slow.pid', 'w').write(str(os.getpid()))" 'time.sleep(120)' > "$2/claude"
+  chmod +x "$2/claude"
+  [[ "$(PATH="$2:$PATH" command -v claude)" == "$2/claude" ]] || { echo "claude does not resolve to this test's stand-in that ends by itself ($2/claude): stopping before the run case" >&2; exit 1; }
+}
+lingers 2 "$T/two"; up; launch "$P" "$T/two"; kept
+is "run, with a session that ends two seconds after TERM: the id kept in the state is the session's own" "$(cat "$S/session.pid" 2>/dev/null)" "$session"
+kill -s TERM "$runner"; wait "$runner" 2>/dev/null; is "run, stopped while its session needs two seconds to end: exit" "$?" 143
+is "run, stopped while its session needs two seconds to end: the session is left to end by itself" "$(cat "$T/ended" 2>/dev/null)" "by itself"
+is "run, stopped while its session needs two seconds to end: once the session is gone, the file that held its id is gone" "$([[ -e "$S/session.pid" ]] && echo there || echo gone)" gone
+left "$session" "$T/two/claude"; rm -f "$T/ended"
+lingers 20 "$T/twenty"; up; launch "$P" "$T/twenty"; kept
+kill -s TERM "$runner"; wait "$runner" 2>/dev/null; is "run, stopped while its session needs twenty seconds to end: exit" "$?" 143
+is "run, stopped while its session needs twenty seconds to end: the session is stopped after the five" "$(kill -0 "$session" 2>/dev/null && echo running || echo ended)" ended
+is "run, stopped while its session needs twenty seconds to end: it did not end by itself" "$([[ -e "$T/ended" ]] && echo there || echo gone)" gone
+is "run, stopped while its session needs twenty seconds to end: once the session is gone, the file that held its id is gone" "$([[ -e "$S/session.pid" ]] && echo there || echo gone)" gone
+left "$session" "$T/twenty/claude"
+# In the gap before `run` has kept the session's id, the id that is written as `run` ends is the session's own. To see
+# it, a copy of the probe that waits in the gap sends signal 0 in place of the KILL, so that a session which ignores
+# TERM is left running, with the file.
+python3 -c 'import sys
+text = open(sys.argv[1]).read()
+sends = "      for signal in TERM KILL; do"
+assert text.count(sends) == 1, text.count(sends)
+open(sys.argv[2], "w").write(text.replace(sends, "      for signal in TERM 0; do"))' "$T/gap/probe.sh" "$T/gap/probe-no-kill.sh" || { echo "could not write a copy of the probe that sends no KILL" >&2; exit 1; }
+up; launch "$T/gap/probe-no-kill.sh" "$T/deaf"
+kill -s TERM "$runner"; wait "$runner" 2>/dev/null; is "run without its KILL, stopped before it kept the id of a session that ignores TERM: exit" "$?" 143
+is "run without its KILL, stopped before it kept the id of a session that ignores TERM: the session is left running" "$(kill -0 "$session" 2>/dev/null && echo running || echo ended)" running
+is "run without its KILL, stopped before it kept the id of a session that ignores TERM: the id left in the state is the session's own" "$(cat "$S/session.pid" 2>/dev/null)" "$session"
+left "$session" "sleep 120"; is "the session that was left running is stopped by that id" "$(state "$session")" ended
+# An id in `session.pid` that a running process has may be the session of an earlier run, which is paid for: `run`
+# starts nothing and leaves the file.
+up; sleep 120 & other=$!; echo "$other" > "$S/session.pid"; : > "$T/started"
+o="$(PATH="$T/bin:$PATH" bash "$P" run "$S" 2>&1)"; is "run on a state whose session.pid holds the id of a running process: exit 3" "$?" 3
+has "run on a state whose session.pid holds the id of a running process: names the id" "$o" "^$S/session\.pid holds the id $other, and a process with that id is running:$"
+has "run on a state whose session.pid holds the id of a running process: prints that process's command line" "$o" "^ +$other sleep 120$"
+has "run on a state whose session.pid holds the id of a running process: says that nothing was started" "$o" "may still be going, and is paid for\. Nothing was started\.$"
+has "run on a state whose session.pid holds the id of a running process: says how to go on where it is another program" "$o" "^If it is another program, the session has ended and its id was given out again: remove $S/session\.pid and start again\.$"
+is "run on a state whose session.pid holds the id of a running process: nothing is started" "$(cat "$T/started")" ""
+is "run on a state whose session.pid holds the id of a running process: the file is left as it was" "$(cat "$S/session.pid" 2>/dev/null)" "$other"
+tidy "$other"; wait "$other" 2>/dev/null
 
 echo "$pass passed, $fail failed"
 if [[ "$fail" -eq 0 ]]; then rm -rf "$T"; else echo "scratch folder left for reading: $T"; fi

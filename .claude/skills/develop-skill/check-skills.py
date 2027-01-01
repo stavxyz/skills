@@ -23,9 +23,12 @@ Usage:
       the others, and an `ln -s` line of the README links the skill under
       its own name, which is this repository's convention and no rule of
       Claude Code's. The README's skills table is the first table whose
-      header row opens `| Skill | Command |`: a plugin skill has its row
-      there and in no other table, and a README with no such table is a
-      FAIL where the plugin has a skill. A bundled script is a file
+      header row opens `| Skill | Command |`, however those two cells are
+      spaced (`|Skill|Command|` too), with a row of dashes on the line
+      after it, and outside a fenced block: a plugin skill has its row
+      there, a row in another table does not count, and a README with no
+      such table is a FAIL where the plugin has a skill. A bundled script
+      is a file
       anywhere under the skill's
       folder that ends in .sh or .py or opens with `#!`. One whose `#!`
       line names neither Python nor sh, bash, or dash is not parsed, zsh
@@ -48,8 +51,17 @@ Usage:
       (a comment does not count, nor does a docstring in Python), lines
       added with an em or en dash are counted in a note, and the
       note on the word UNVERIFIED is printed only for a SKILL.md that
-      changed. That note counts the word where it is not between
-      backticks and not in a fenced block, with or without a base.
+      changed. That note counts the word, as a word of its own
+      (`CURRENCY_UNVERIFIED` is none), where Markdown shows it as text
+      and not as code, with or without a base. Code is a fenced block,
+      which opens on a line that starts with three or more backticks or
+      tildes, at any indentation, with no backtick after a run of
+      backticks, and closes on a line that holds only a run of the same
+      character at least as long (one that is never closed runs to the
+      end); and on a line outside such a block, what stands between a
+      run of backticks and the next run of the same length. A backtick
+      with no such partner hides nothing. So write the word bare where
+      it marks a claim.
       A file git does not track yet, and is not told to ignore,
       counts as added. REF has to name a commit here and may not start
       with `-`: without one the answer is exit 3, and a REF that is behind
@@ -57,7 +69,12 @@ Usage:
       The frontmatter is read by a small reader of this script's own.
       Where PyYAML is installed it decides whether the block parses and
       what the values are. Without PyYAML a note says so: the script's
-      own reader knows the YAML these files use, not all of YAML.
+      own reader knows the YAML these files use, not all of YAML. A
+      tab is one place where it knows less: it names a tab in a value on
+      the field's own line, and one on a later line that holds no quote
+      and does not begin inside a quoted value. A tab in a line's
+      indentation, and one on a later line that holds a quote, it does
+      not judge, and PyYAML refuses both outside quotes.
       It reads the files as they are in the checkout, committed or not,
       and changes nothing.
       Exit 0 when nothing failed, 1 when something did, 3 when REPO could
@@ -121,6 +138,8 @@ FIELD = re.compile(r"""^(?:([A-Za-z_][A-Za-z0-9_-]*)|"([^"\\]+)"|'([^']+)')[ \t]
 DASHES = ("\u2014", "\u2013")
 TOKENS_TEST = "tests/skill-bodies/test-no-positional-tokens.sh"
 TABLE = re.compile(r"\|\s*Skill\s*\|\s*Command\s*\|")   # the header row of the README's skills table
+UNDER_HEADER = re.compile(r"\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$")   # the row of dashes under a table's header row
+FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")   # a line that may open or close a fenced block of a Markdown file
 
 
 class Failed(Exception):
@@ -227,6 +246,41 @@ def flow_end(value):
     return -1
 
 
+def stray_tab(written):
+    """Whether a line after a field's own holds a tab that this reader can place outside quotes. written is the
+    value on the field's own line and then the lines after it, as they are written. A tab counts where it is not
+    in the line's indentation and not in a comment, on a line that holds no quote character and does not begin
+    inside a quoted value which a line before it opened: the lines after a field may be a map or a list, whose
+    quotes this reader pairs no further than that. The lines below one that opens a block of text (`note: |`) are
+    not judged, since a tab there is text."""
+    quote = ""
+    for at, line in enumerate(written):
+        began, char_at, end = quote, 0, len(line)
+        while char_at < len(line):
+            char = line[char_at]
+            if quote == '"' and char == "\\":
+                char_at += 1   # the character after a backslash is no closing quote
+            elif quote and char == quote:
+                if quote == "'" and line[char_at + 1:char_at + 2] == "'":
+                    char_at += 1   # a single quote written twice is one quote of the text
+                else:
+                    quote = ""
+            elif not quote and char == "#" and (char_at == 0 or line[char_at - 1] in " \t"):
+                end = char_at   # a comment, whose quotes open nothing and whose tabs are text
+                break
+            elif not quote and char in "\"'" and (char_at == 0 or line[char_at - 1] in " \t[{,:"):
+                quote = char
+            char_at += 1
+        if not at or began:
+            continue
+        told = line[:end].lstrip(" \t")
+        if "\t" in told and not re.search("[\"']", line):
+            return True
+        if re.search(r"[:-][ \t]+[|>][-+0-9]*[ \t]*$", told):
+            return False
+    return False
+
+
 def frontmatter(text):
     """(fields, problems) of a SKILL.md. fields maps each top-level field to its value as one
     line of text. The reading is a small one of its own, since Python ships no YAML reader:
@@ -249,12 +303,17 @@ def frontmatter(text):
         end = lines.index("---", 1)
     except ValueError:
         return {}, ["the frontmatter has no closing `---`"]
-    fields, syntax, rules, shapes, key = {}, [], [], {}, None
+    fields, written, syntax, rules, shapes, key = {}, {}, [], [], {}, None
     unread = "and a frontmatter that does not parse loads with no fields set"
     # A rule of this repository's: the readers of YAML differ on a tab, so what follows from one is not stated as
     # known. Seen on 2026-12-30 with PyYAML 6.0.3: `yaml.safe_load` refuses `description:<tab>text` and a tab inside
-    # a plain value, and `yaml.CSafeLoader`, which is libyaml, reads both.
+    # a plain value, and `yaml.CSafeLoader`, which is libyaml, reads both. Seen on 2027-01-01 with the same: on a
+    # line after the field's own, `safe_load` refuses a tab wherever it stands outside quotes, a block of text, and
+    # a comment, and libyaml reads one in most of those places, and not in a line's indentation nor after the dash
+    # of a list item. So `tabbed` is said of a value on the field's own line, and `tabbed_later` of the rest.
     tabbed = "PyYAML's `safe_load` does not read a tab there, and libyaml does. UNVERIFIED: whether Claude Code does"
+    tabbed_later = ("PyYAML's `safe_load` does not read a tab there, and libyaml reads one in some such places."
+                    " UNVERIFIED: whether Claude Code does")
     for number, line in enumerate(lines[1:end], 2):
         found = FIELD.match(line)
         if found:
@@ -263,6 +322,7 @@ def frontmatter(text):
                 rules.append(f"line {number}: the field `{key}` is given twice")
             value = found.group(4) or ""
             fields[key] = [value.rstrip(" ")]   # YAML reads a value without the spaces that end its line
+            written[key] = [value]
             if "\t" in line[:len(line) - len(value)]:
                 syntax.append(f"line {number}: a tab stands before the value of `{key}`. {tabbed}. Use a space")
             continue
@@ -271,8 +331,10 @@ def frontmatter(text):
             continue   # a comment among a value's lines
         if key and (not line.strip() or line[0] in " \t"):
             fields[key].append(line.strip())
+            written[key].append(line)
         elif key and (not first or first.startswith("#")) and (line == "-" or line.startswith(("- ", "-\t"))):
             fields[key].append(line.strip())   # YAML lets a list's items stand at the indentation of the field that holds them
+            written[key].append(line)
         elif line.strip() and not line.startswith("#"):
             syntax.append(f"line {number} of the frontmatter is neither a field nor the continuation of one")
     for key, parts in fields.items():
@@ -281,6 +343,7 @@ def frontmatter(text):
             continue
         value = " ".join(part for part in parts if part)
         inline = bool(parts[0]) and not parts[0].startswith("#")   # the value starts on the field's own line
+        later = stray_tab(written[key])
         if value[:1] in ("\"", "'"):
             end_quote = closing(value)
             rest = value[end_quote + 1:].strip() if end_quote > 0 else ""
@@ -320,10 +383,11 @@ def frontmatter(text):
             if inline and RESERVED.match(value):
                 syntax.append(f"the value of `{key}` opens with `{value.split()[0][:12]}`, which YAML does not read as the start of"
                               f" text, {unread}. Put the value in quotes")
-            # Only a value on the field's own line: the lines after a field are a map or a list, whose inner quotes
-            # this reader does not look at, so a tab there may stand between quotes.
+            # A value that starts on the field's own line and is no list and no map is plain text to its end, so a
+            # tab anywhere in it is outside quotes. Of any other value only `later` is known: see stray_tab.
             if inline and "\t" in value:
                 syntax.append(f"the value of `{key}` holds a tab outside quotes. {tabbed}. Use a space, or put the value in quotes")
+                later = False
             # A value that starts on a line after the field's own is a list where its lines open with `- `, and a map
             # where one holds a colon and a space.
             if not inline and (value == "-" or value.startswith("- ")):
@@ -336,6 +400,9 @@ def frontmatter(text):
                 shapes[key] = "a number"
             if value in NOTHING:
                 value = ""
+        if later:
+            syntax.append(f"the value of `{key}` holds a tab outside quotes, on a line after the field's own. {tabbed_later}."
+                          f" Use a space, or put the value in quotes")
         fields[key] = value
     if not fields and not syntax:
         syntax.append("the frontmatter is not a list of fields: it holds none")
@@ -345,7 +412,14 @@ def frontmatter(text):
     try:
         parsed = yaml.safe_load("\n".join(lines[1:end]))
     except (yaml.YAMLError, ValueError) as err:   # ValueError: a value shaped like a date that is none, such as 2026-13-45
-        return fields, (syntax or [f"the frontmatter does not parse as YAML ({' '.join(str(err).split())[:160]}), {unread}"]) + rules
+        said = f"the frontmatter does not parse as YAML ({' '.join(str(err).split())[:160]}), {unread}"
+        # A tab that this script's own reader did not place (one in a line's indentation, or on a later line that
+        # holds a quote) is still a tab: what follows from it is no more known here than in the places above.
+        if "'\\t'" in str(getattr(err, "problem", "")):
+            mark = getattr(err, "problem_mark", None)
+            where = f"line {mark.line + 2} of the frontmatter" if mark else "the frontmatter"
+            said = f"{where} holds a tab outside quotes. {tabbed_later}. Use spaces"
+        return fields, (syntax or [said]) + rules
     if syntax and not isinstance(parsed, dict):
         return fields, syntax + rules   # YAML that is one value or a list, and no list of fields
     rules += [shaped.format(key, SHAPES.get(type(parsed[key]), f"a value of the kind `{type(parsed[key]).__name__}`"))
@@ -576,15 +650,53 @@ def check_scripts(skill):
     return out
 
 
+def prose_lines(text):
+    """(number, line) for each line of a Markdown text that is in no fenced block. A block opens on a line that
+    starts with three or more backticks or tildes, at any indentation, since a block inside a list item is
+    indented by the item's own (so a line indented four spaces at the top level, which Markdown takes for code of
+    another kind, opens one here too). A line with a backtick after its run of backticks is no opener: it is code
+    within a line. The block closes on a line that holds only a run of the same character, at least as long, and
+    one that is never closed runs to the end, which is how it is rendered."""
+    fence = ""
+    for number, line in enumerate(text.split("\n"), 1):
+        found = FENCE.match(line)
+        if fence:
+            if found and found.group(1).startswith(fence) and not found.group(2).strip():
+                fence = ""
+        elif found and not (found.group(1)[0] == "`" and "`" in found.group(2)):
+            fence = found.group(1)
+        else:
+            yield number, line
+
+
+def outside_code(line):
+    """A line of Markdown without the code in it: what stands between a run of backticks and the next run of the
+    same length is code, and a run that has no such partner on the line is text and hides nothing."""
+    runs = [(found.start(), found.end()) for found in re.finditer("`+", line)]
+    out, at, first = [], 0, 0
+    while first < len(runs):
+        start, end = runs[first]
+        partner = next((later for later in range(first + 1, len(runs)) if runs[later][1] - runs[later][0] == end - start), None)
+        if partner is None:
+            first += 1
+            continue
+        out.append(line[at:start])
+        at, first = runs[partner][1], partner + 1
+    return " ".join(out + [line[at:]])
+
+
 def skills_table(readme):
     """The name in the bold first cell of each row of the README's skills table, or None where the README has no such
     table. The table is the first one whose header row opens `| Skill | Command |`: a table of another kind may name
-    a skill in a bold first cell, and a row for a skill in such a table is no row of this one."""
+    a skill in a bold first cell, and a row for a skill in such a table is no row of this one. A header row has a
+    row of dashes under it and is in no fenced block: those words in an example, or at the start of a sentence, are
+    no table."""
     lines = readme.split("\n")
+    shown = {number for number, _ in prose_lines(readme)}
     for at, line in enumerate(lines):
-        if TABLE.match(line):
+        if at + 1 in shown and TABLE.match(line) and UNDER_HEADER.match("".join(lines[at + 1:at + 2])):
             rows = []
-            for row in lines[at + 1:]:
+            for row in lines[at + 2:]:   # from under the row of dashes, which Markdown lets open with no bar
                 if not row.startswith("|"):
                     break
                 found = re.match(r"\| \*\*([^*|]+)\*\* \|", row)
@@ -652,8 +764,8 @@ def check_strays(plugin, skills, readme, table):
                 out.append(("README.md", f"has {what.format(found.group(1))}, and skills/{found.group(1)} holds no skill"))
     if table is None:
         if there:
-            out.append(("README.md", "has no skills table: no line opens `| Skill | Command |`, the header row under which each"
-                                     " plugin skill has its row"))
+            out.append(("README.md", "has no skills table: no line opens `| Skill | Command |` with a row of dashes under it,"
+                                     " outside a fenced block. That is the header row under which each plugin skill has its row"))
         return out
     # A row for a project skill is no stray. A bold first cell in a table of another kind is not read at all.
     return out + [("README.md", f"has a row for `{name}` in its skills table, and skills/{name} holds no skill") for name in table if name not in known]
@@ -684,14 +796,12 @@ def check_manifests(repo, plugin_name, skills):
 
 
 def unverified(text):
-    """The number of each line that holds the word UNVERIFIED outside code, once for each time it does. Between
-    backticks, and in a fenced block, a text names the word (an instruction to write it, a template of a report)."""
-    on, fenced = [], False
-    for number, line in enumerate(text.split("\n"), 1):
-        if line.lstrip().startswith("```"):
-            fenced = not fenced
-        elif not fenced:
-            on += [number] * re.sub(r"`[^`]*`", "", line).count("UNVERIFIED")
+    """The number of each line that holds the word UNVERIFIED outside code, once for each time it does. In code,
+    which is a fenced block or a stretch between backticks as prose_lines and outside_code read them, a text names
+    the word (an instruction to write it, a template of a report). Part of a longer word is not the word."""
+    on = []
+    for number, line in prose_lines(text):
+        on += [number] * len(re.findall(r"\bUNVERIFIED\b", outside_code(line)))
     return on
 
 
@@ -705,7 +815,9 @@ def check_tokens(repo, skills):
     if done.returncode == 0:
         # Its last line says how many files it read. What it wrote to stderr is not asked about: a shell may write
         # there as it starts (a locale the machine does not have, a startup file), and the test exits 2 by itself
-        # where its grep could not search.
+        # where its grep did not read every file. It runs that grep with LC_ALL=C and without the caller's
+        # GREP_OPTIONS: with either left as it was, a BSD grep found nothing in a file that holds a token, and the
+        # test said `ok` (see the test's own comment for what was seen).
         if done.stdout.strip().split("\n")[-1] != f"ok: no positional tokens in {len(files)} skill bodies":
             raise Failed(f"{TOKENS_TEST} exited 0 without saying that it read {len(files)} file(s):"
                          f" {' '.join((done.stdout + done.stderr).split())[:200]}")
@@ -818,7 +930,8 @@ def cmd_check(args):
             on = ", ".join(str(number) for number in sorted(set(marked)))
             notes.append((skill.where, f"SKILL.md holds the word UNVERIFIED {len(marked)} time(s), on line(s) {on}:"
                                        f" each is either an instruction to write that word or a claim a session will act on that has"
-                                       f" no source yet (the word between backticks, or in a fenced block, is not counted)"))
+                                       f" no source yet (counted as a word of its own, where Markdown shows it as text: not in a"
+                                       f" fenced block, and not between a run of backticks and the next run of the same length)"))
     fails += check_strays(plugin, skills, readme, table) + check_manifests(repo, plugin, skills) + check_home(repo) + check_tokens(repo, skills)
     fails, notes = fails + more_fails, notes + more_notes
     for mark, found in (("FAIL", fails), ("note", notes)):

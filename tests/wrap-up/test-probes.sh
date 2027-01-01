@@ -19,9 +19,15 @@
 # repository, which must be left as it was. The links probe is sent TERM, and
 # the sweep HUP, INT, and TERM, and each must leave no process running. The
 # sweep is also given probes that do not end, which it must stop with what they
-# had started. A case that needs what the system lacks (lsof with no /proc,
-# /System/Volumes/Data, a filesystem that takes one case of a letter for the
-# other, a git that prints German) is not run, and a `not run:` line says so.
+# had started, and an lsof and a ps that show nothing, which it must not
+# believe. Seven of its cases need a first run, or the start of a process, to
+# fit in a fixed limit: the stand-ins `stalls`, `holds`, and `waits` (three
+# times) in 10 seconds, `hangs` in 20, and the names probe given
+# `never-answers` in 30. On a far busier machine one of them can fail, which
+# is a false alarm and never a false pass. A case that needs what the system
+# lacks (lsof with no /proc, /System/Volumes/Data, a filesystem that takes one
+# case of a letter for the other, a git that prints German) is not run, and a
+# `not run:` line says so.
 # It reaches no network: the probe that asks GitHub is given the renderings
 # kept in rendered-by-github. Every process a case starts ends by itself: each
 # sleep and each stand-in within 900 seconds, and a probe or the sweep when its
@@ -63,8 +69,12 @@ spelled
 alive() { local n=0 p; while read -r p; do if [[ "$(ps -o command= -p "$p" 2>/dev/null)" == "/bin/sleep 900" ]] && { [[ -z "$TL" ]] || [[ "$(cwd "$p")/" == "$TL/"* ]]; }; then n=$((n + 1)); kill "$p" 2>/dev/null; fi; done < "$1"; echo "$n"; }
 # The pids of the processes whose working directory is the folder $1 or under it, as lsof shows them, and how many they are: one
 # that a probe started and did not note is in no PIDS file. The folder is one of this test's own, asked for as the system spells $T.
-within() { LC_ALL=C lsof -a -d cwd -Fpn 2>/dev/null | AT="$TL${1#"$T"}" awk '/^p/ { pid = substr($0, 2) } /^n/ { at = substr($0, 2); if (at == ENVIRON["AT"] || index(at, ENVIRON["AT"] "/") == 1) print pid }'; }
+inside() { LC_ALL=C lsof -a -d cwd -Fpn 2>/dev/null | AT="$1" awk '/^p/ { pid = substr($0, 2) } /^n/ { at = substr($0, 2); if (at == ENVIRON["AT"] || index(at, ENVIRON["AT"] "/") == 1) print pid }'; }
+within() { inside "$TL${1#"$T"}"; }
 under() { within "$1" | wc -l | tr -d ' '; }
+# As `under`, for a folder of this test's own whose name the system prints another way than it was given, so that $TL and the
+# rest of its path do not make its spelling: that is read from a process started in the folder, which is stopped before the count.
+under_spelled() { local at; sleeper "$1" 300; at="$(cwd "$slept")"; kill "$slept" 2>/dev/null; wait "$slept" 2>/dev/null; if [[ -z "$at" ]]; then echo unknown; else inside "$at" | wc -l | tr -d ' '; fi; }
 # sent SIGNAL FILE COMMAND...: runs the command, sends it the signal once FILE is there and not empty (or after a minute), and
 # exits as it did, with 128 and the signal's number where a signal ended it. A command started with `&` in a script ignores INT.
 sent() { python3 - "$@" <<'EOF'
@@ -148,17 +158,33 @@ has "the text probe names the number listed behind an empty line, and the line's
 broken "$T/names.py" 'print(f"{plain(path)}:{number}\t{printable(line.strip())}")' 'print(f"{plain(os.path.basename(path))}:{number}\t{printable(line.strip())}")'
 o="$(python3 "$D/probe-ledger-boxes-text.py" --script "$T/names.py" "$T/text-names" 2>&1)"; rc=$?
 has "the text probe, of a script that names a file without its folder: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
-has "the text probe names the name printed and the path the file was given by" "$o" "^WRONG	.*	ledger mark-first-box	its lines are named \['mark-first-box\.md'\], and the file is '$(lit "$T/text-names/by?link/mark-first-box.md")'$"
+has "the text probe names the name printed and the path the file was given by" "$o" "^WRONG	.*	ledger mark-first-box	its lines are named \['mark-first-box\.md'\], and the file is '$(lit "$T/text-names/by??link/mark-first-box.md")'$"
 # A script that prints a path as it was given, and one that prints the file's own path. `ledger` is given each file through a link
-# whose name holds a control character, so neither of those is the path with a `?` for that character, which is what it must print.
+# whose name holds two control characters, so neither of those is the path with a `?` for each, which is what it must print.
 broken "$T/raw-path.py" 'print(f"{plain(path)}:{number}\t{printable(line.strip())}")' 'print(f"{path}:{number}\t{printable(line.strip())}")'
 o="$(python3 "$D/probe-ledger-boxes-text.py" --script "$T/raw-path.py" "$T/text-raw-path" 2>&1)"; rc=$?
 has "the text probe, of a script that prints a path as it was given: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
-has "the text probe names the path printed, the path wanted, and the control character" "$o" "^WRONG	.*	ledger mark-first-box	its lines are named \['[^']*x1blink/mark-first-box\.md'\], and the file is '$(lit "$T/text-raw-path/by?link/mark-first-box.md")'; control characters printed: 0x1b$"
+has "the text probe names the path printed, the path wanted, and the control character" "$o" "^WRONG	.*	ledger mark-first-box	its lines are named \['[^']*x1b.x07link/mark-first-box\.md'\], and the file is '$(lit "$T/text-raw-path/by??link/mark-first-box.md")'; control characters printed: 0x1b, 0x7$"
 broken "$T/own-path.py" 'print(f"{plain(path)}:{number}\t{printable(line.strip())}")' 'print(f"{plain(os.path.realpath(path))}:{number}\t{printable(line.strip())}")'
 o="$(python3 "$D/probe-ledger-boxes-text.py" --script "$T/own-path.py" "$T/text-own-path" 2>&1)"; rc=$?
 has "the text probe, of a script that prints the file's own path: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
-has "the text probe names the file's own path and the path wanted" "$o" "^WRONG	.*	ledger mark-first-box	its lines are named \['$(lit "$T/text-own-path/led/mark-first-box.md")'\], and the file is '$(lit "$T/text-own-path/by?link/mark-first-box.md")'$"
+has "the text probe names the file's own path and the path wanted" "$o" "^WRONG	.*	ledger mark-first-box	its lines are named \['$(lit "$T/text-own-path/led/mark-first-box.md")'\], and the file is '$(lit "$T/text-own-path/by??link/mark-first-box.md")'$"
+# A script that puts a `?` for the escape character alone: the other control character in the link's name is printed as it is.
+broken "$T/escape-only.py" 'print(f"{plain(path)}:{number}\t{printable(line.strip())}")' 'print(f"{path.replace(chr(27), chr(63))}:{number}\t{printable(line.strip())}")'
+o="$(python3 "$D/probe-ledger-boxes-text.py" --script "$T/escape-only.py" "$T/text-escape-only" 2>&1)"; rc=$?
+has "the text probe, of a script that replaces one control character in a path and not another: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
+has "the text probe names the path printed and the control character left in it" "$o" "^WRONG	.*	ledger mark-first-box	its lines are named \['[^']*by\?.x07link/mark-first-box\.md'\], and the file is '$(lit "$T/text-escape-only/by??link/mark-first-box.md")'; control characters printed: 0x7$"
+# A script that makes a path absolute, and one that normalizes it. The files above are given by paths that are both already, so
+# only the one file that is asked from OUTDIR, by a path through the link that is neither, tells either script from a right one.
+broken "$T/abs-path.py" 'print(f"{plain(path)}:{number}\t{printable(line.strip())}")' 'print(f"{plain(os.path.abspath(path))}:{number}\t{printable(line.strip())}")'
+o="$(python3 "$D/probe-ledger-boxes-text.py" --script "$T/abs-path.py" "$T/text-abs-path" 2>&1)"; rc=$?
+has "the text probe, of a script that makes a path absolute: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
+has "the text probe names the absolute path printed and the relative one the file was given by" "$o" "^WRONG	.*	ledger, a file asked by a relative path	its lines are named \['$(lit "$T/text-abs-path/by??link/empty-line-before-a-box.md")'\], and the file is '\./by\?\?link/empty-line-before-a-box\.md'$"
+hasnt "the text probe, of that script: no file given by an absolute path is wrong" "$o" "^WRONG	.*	(boxes|ledger [a-z0-9-]*	)"
+broken "$T/norm-path.py" 'print(f"{plain(path)}:{number}\t{printable(line.strip())}")' 'print(f"{plain(os.path.normpath(path))}:{number}\t{printable(line.strip())}")'
+o="$(python3 "$D/probe-ledger-boxes-text.py" --script "$T/norm-path.py" "$T/text-norm-path" 2>&1)"; rc=$?
+has "the text probe, of a script that normalizes a path: wrong" "$rc $(verdict "$o")" "^1 VERDICT: [1-9][0-9]* wrong$"
+has "the text probe names the normalized path printed and the one the file was given by" "$o" "^WRONG	.*	ledger, a file asked by a relative path	its lines are named \['by\?\?link/empty-line-before-a-box\.md'\], and the file is '\./by\?\?link/empty-line-before-a-box\.md'$"
 # A script that prints a line with the space around it: the one file that holds such a line is wrong, and no other.
 broken "$T/unstripped.py" 'print(f"{plain(path)}:{number}\t{printable(line.strip())}")' 'print(f"{plain(path)}:{number}\t{printable(line)}")'
 o="$(python3 "$D/probe-ledger-boxes-text.py" --script "$T/unstripped.py" "$T/text-unstripped" 2>&1)"; rc=$?
@@ -293,6 +319,10 @@ is "the GitHub probe, given renderings that are not all there: exit 3, and nothi
 mkdir "$T/no-texts"; cp "$G"/*.html "$T/no-texts/"
 o="$(python3 "$D/probe-boxes-github.py" --rendered "$T/no-texts" "$T/github-no-texts" 2>&1)"
 is "the GitHub probe, given renderings with no TEXTS file: exit 3, and nothing made" "$? $o $([[ -e "$T/github-no-texts" ]] && echo made || echo none)" "3 VERDICT: error ($T/no-texts holds no TEXTS file, which says what text each rendering is of) none"
+# Renderings whose TEXTS is a folder: the probe could not run, and says why. It is not told that the folder holds no TEXTS file.
+mkdir -p "$T/texts-folder/TEXTS"; cp "$G"/*.html "$T/texts-folder/"
+o="$(python3 "$D/probe-boxes-github.py" --rendered "$T/texts-folder" "$T/github-texts-folder" 2>&1)"
+is "the GitHub probe, given renderings whose TEXTS is a folder: exit 3 with the reason, no traceback, and nothing made" "$? $o $([[ -e "$T/github-texts-folder" ]] && echo made || echo none)" "3 VERDICT: error (Is a directory: $T/texts-folder/TEXTS) none"
 mkdir "$T/changed"
 broken "$T/changed/probe-boxes-github.py" '"no-mark-ticked-and-open": ("- [x] done\n- [ ] owed\n", []),' '"no-mark-ticked-and-open": ("- [x] done\n- [x] owed\n", []),' "$D/probe-boxes-github.py"
 o="$(python3 "$T/changed/probe-boxes-github.py" --script "$C" --rendered "$G" "$T/github-changed" 2>&1)"
@@ -388,6 +418,9 @@ has "the sweep, of a probe whose first run does not end with a process running: 
 printf '%s\n' 'import sys' 'def main():' '    return 3' 'sys.exit(main())' > "$T/stand-ins/refuses.py"
 o="$(python3 "$W" "$T/sweep-refused" "$T/stand-ins/refuses.py" 2>&1)"
 is "the sweep, of a probe whose first run does not end with 0 or 1: exit 3" "$? $(verdict "$o")" "3 VERDICT: error (the first run, with no signal, ended with exit 3 and left 0 running: see $T/sweep-refused/first.out)"
+# A stand-in that the signal ends before it has stopped its process, a `/bin/sleep 900` that it started in its folder, or in the
+# folder $WHERE, and noted in PIDS. Where $MUTE is set, every run but the first makes that file before the signal comes.
+printf '%s\n' 'import os, subprocess, sys' 'def late():' '    child.kill(); child.wait()' 'def main():' '    global child' '    os.makedirs(sys.argv[-1])' '    child = subprocess.Popen(["/bin/sleep", "900"], cwd=os.environ.get("WHERE") or sys.argv[-1])' '    with open(os.path.join(sys.argv[-1], "PIDS"), "w") as f:' '        f.write(f"{child.pid}\n")' '    if os.environ.get("MUTE") and os.path.basename(sys.argv[-1]) != "first":' '        open(os.environ["MUTE"], "w").close()' '    late()' '    return 0' 'sys.exit(main())' > "$T/stand-ins/leaves.py"
 # A stand-in whose PIDS file names a process that it did not start and that is no `/bin/sleep 900`: the sweep counts it as nothing
 # left, and does not stop it.
 /bin/sleep 120 & other=$!
@@ -439,10 +472,12 @@ if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
     has "the sweep, in an OUTDIR given in another case than the filesystem holds: the process on no list is found" "$rc $(grep -c '^LEFT	probe-processes-names.py:start:[0-9]*	exit 143	1 running, and stopped by the sweep: pids [0-9]*$' "$T/sweep-case.out") $(tail -n 1 "$T/sweep-case.out")" "^1 [1-9][0-9]* VERDICT: [1-9][0-9]* wrong$"
     is "the sweep stopped it there" "$(under "$T/CaseDemo")" 0
   else echo "not run: 2 cases of the sweep, for want of a filesystem that takes one case of a letter for the other"; fi
+  sleeper "$T/caf"$'\xc3\xa9' 600; seen=$slept
+  is "the test's count by a folder's own spelling sees a process in a folder that lsof prints with an escape" "$(under_spelled "$T/caf"$'\xc3\xa9')" 1
+  kill "$seen" 2>/dev/null; wait "$seen" 2>/dev/null
   LC_ALL=C python3 "$W" --function start "$T/caf"$'\xc3\xa9'"/out" "$T/copy-nowait/probe-processes-names.py" --script "$C" --quick --only 1 > "$T/sweep-accent.out" 2>&1; rc=$?
   has "the sweep, in an OUTDIR that lsof prints with an escape: the process on no list is found" "$rc $(grep -c '^LEFT	probe-processes-names.py:start:[0-9]*	exit 143	1 running, and stopped by the sweep: pids [0-9]*$' "$T/sweep-accent.out") $(tail -n 1 "$T/sweep-accent.out")" "^1 [1-9][0-9]* VERDICT: [1-9][0-9]* wrong$"
-  still=0; for p in $(sed -n 's/^LEFT.*stopped by the sweep: pids //p' "$T/sweep-accent.out"); do if [[ "$(ps -o command= -p "$p" 2>/dev/null)" == "/bin/sleep 900" ]]; then still=$((still + 1)); fi; done
-  is "the sweep stopped it there" "$still" 0
+  is "the sweep stopped it there, and no process is left in that folder" "$(under_spelled "$T/caf"$'\xc3\xa9')" 0
   # A copy whose handler stops nothing and which starts `/bin/sleep 600`: what a signal leaves is no `/bin/sleep 900`, so the
   # sweep does not stop it, and counts and names it all the same. The test stops those itself, by the folder they are in.
   mkdir "$T/copy-600"
@@ -454,11 +489,23 @@ if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
   for p in $(within "$T/sweep-600"); do if [[ "$(ps -o command= -p "$p" 2>/dev/null)" == "/bin/sleep 600" ]]; then kill "$p" 2>/dev/null; fi; done
   tries=0; while [[ "$(under "$T/sweep-600")" != 0 && $((tries += 1)) -le 20 ]]; do sleep 0.2; done
   is "and the test stopped them" "$(under "$T/sweep-600")" 0
+  # A stand-in that the signal ends before it has stopped a `/bin/sleep 900` which it started in a folder outside OUTDIR and noted
+  # in PIDS, as a probe would whose processes were started in the wrong folder: the sweep finds it by that file, counts it, and
+  # names it with its folder. It does not stop it on the word of a file, so the test does, by the folder.
+  mkdir "$T/noted-elsewhere"
+  WHERE="$T/noted-elsewhere" python3 "$W" --function late "$T/sweep-noted-elsewhere" "$T/stand-ins/leaves.py" > "$T/sweep-noted-elsewhere.out" 2>&1; rc=$?
+  has "the sweep, of a stand-in that leaves a process it noted, in a folder outside the run's: counted, and named with its folder" "$rc $(grep -c "^LEFT	leaves.py:late:3	exit -15	1 running: not stopped, as noted in PIDS and running in another folder than the run's: pid [0-9]* (/bin/sleep 900, in $TL/noted-elsewhere)\$" "$T/sweep-noted-elsewhere.out") $(tail -n 1 "$T/sweep-noted-elsewhere.out")" "^1 1 VERDICT: 1 wrong$"
+  is "the sweep left that process running" "$(under "$T/noted-elsewhere")" 1
+  for p in $(within "$T/noted-elsewhere"); do if [[ "$(ps -o command= -p "$p" 2>/dev/null)" == "/bin/sleep 900" ]]; then kill "$p" 2>/dev/null; fi; done
+  tries=0; while [[ "$(under "$T/noted-elsewhere")" != 0 && $((tries += 1)) -le 20 ]]; do sleep 0.2; done
+  is "and the test stopped it" "$(under "$T/noted-elsewhere")" 0
   # A stand-in whose PIDS file names a `/bin/sleep 900` that it did not start, in a folder outside OUTDIR, as a pid would that the
-  # system had given out again to a process of another run: the sweep goes by the folder, and neither counts nor stops that one.
+  # system had given out again to a process of another run. The sweep cannot tell that from a process the probe left there, so it
+  # counts it, here in the first run, which ends the sweep, and names it with its folder, which tells whose it is. It does not
+  # stop it.
   mkdir "$T/elsewhere"; sleeper "$T/elsewhere" 900; other=$slept
   OTHER="$other" python3 "$W" "$T/sweep-elsewhere" "$T/stand-ins/names-another.py" > "$T/sweep-elsewhere.out" 2>&1; rc=$?
-  is "the sweep does not count or stop a \`/bin/sleep 900\` that is in no folder of its runs" "$rc $(tail -n 1 "$T/sweep-elsewhere.out") $(ps -o command= -p "$other" 2>/dev/null)" "0 VERDICT: clean /bin/sleep 900"
+  is "the sweep counts and names a \`/bin/sleep 900\` that a PIDS file names in a folder of no run, and does not stop it" "$rc $(tail -n 1 "$T/sweep-elsewhere.out") $(ps -o command= -p "$other" 2>/dev/null)" "3 VERDICT: error (the first run, with no signal, ended with exit 0 and left 1 running (not stopped, as noted in PIDS and running in another folder than the run's: pid $other (/bin/sleep 900, in $TL/elsewhere)): see $T/sweep-elsewhere/first.out) /bin/sleep 900"
   kill "$other" 2>/dev/null; wait "$other" 2>/dev/null
   # The names probe, given a stand-in for the script that does not answer: its first run does not end, and the sweep sends it
   # TERM, which it answers by stopping the stand-in too. A KILL alone would leave the stand-in running, with no parent.
@@ -467,11 +514,81 @@ if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
   ASKED="$T/never-answers.pids" python3 "$W" --limit 30 "$T/sweep-never-answers" "$D/probe-processes-names.py" --script "$T/stand-ins/never-answers.py" --quick --only 1 > "$T/sweep-never-answers.out" 2>&1; rc=$?
   still=0; while read -r p; do if [[ "$(ps -o command= -p "$p" 2>/dev/null)" == *never-answers.py* ]]; then still=$((still + 1)); kill "$p" 2>/dev/null; fi; done < "$T/never-answers.pids"
   is "the sweep, of a probe that waits for a script which does not answer: exit 3, and the script is stopped with the probe" "$rc $(tail -n 1 "$T/sweep-never-answers.out") $([[ -s "$T/never-answers.pids" ]] && echo asked) $still $(under "$T/sweep-never-answers")" "3 VERDICT: error (the first run, with no signal, had not ended after 30 seconds and was stopped, with 0 that it left running: see $T/sweep-never-answers/first.out) asked 0 0"
-  # An lsof that shows nothing, as one that fails or cannot read this user's processes: the sweep believes it of no process, and
-  # could not run. It would otherwise find nothing left, and say `clean`.
+  # An lsof that shows nothing, as one that fails or cannot read this user's processes: the sweep believes it of no process, asks
+  # once more, and could not run. It would otherwise find nothing left, and say `clean`.
   mkdir "$T/shows-nothing"; printf '%s\n' '#!/bin/sh' 'exit 1' > "$T/shows-nothing/lsof"; chmod +x "$T/shows-nothing/lsof"
   o="$(PATH="$T/shows-nothing:$PATH" python3 "$W" "$T/sweep-shows-nothing" "$T/stand-ins/odd.py" 2>&1)"
-  has "the sweep, where lsof shows nothing: exit 3, and it says what it cannot believe" "$? $o" "^3 VERDICT: error \(the system showed no working directory for a process that the sweep started in $(lit "$T/sweep-shows-nothing") \(pid [0-9]+\), so what it shows of a probe's processes cannot be believed\)$"
+  has "the sweep, where lsof shows nothing: exit 3, and it says what it cannot believe" "$? $o" "^3 VERDICT: error \(the system showed no working directory for a process that the sweep started in $(lit "$T/sweep-shows-nothing"), asked twice \(pids [0-9]+ and [0-9]+\), so what it shows of a probe's processes cannot be believed\)$"
+  # A ps that shows nothing: the sweep would take every process a run left for one that has ended, so it asks ps for a process
+  # of its own first, and could not run.
+  mkdir "$T/shows-no-ps"; printf '%s\n' '#!/bin/sh' 'exit 1' > "$T/shows-no-ps/ps"; chmod +x "$T/shows-no-ps/ps"
+  o="$(PATH="$T/shows-no-ps:$PATH" python3 "$W" "$T/sweep-shows-no-ps" "$T/stand-ins/odd.py" 2>&1)"
+  has "the sweep, where ps shows nothing: exit 3, and it says what it cannot believe" "$? $o" "^3 VERDICT: error \(ps showed '' for a process that the sweep started as \`/bin/sleep 300\` \(pid [0-9]+\), so what it shows of a probe's processes cannot be believed\)$"
+  # A ps that shows nothing from the moment a run has left a process: the sweep cannot tell a pid by its command, so it stops
+  # nothing, and names every pid that the run's PIDS file holds. The test stops that process.
+  mkdir "$T/mutes"; printf '%s\n' '#!/bin/sh' 'if [ -e "$MUTE" ]; then exit 1; fi' 'exec "$REAL_PS" "$@"' > "$T/mutes/ps"; chmod +x "$T/mutes/ps"
+  MUTE="$T/mutes/now" REAL_PS="$(command -v ps)" PATH="$T/mutes:$PATH" python3 "$W" --function late "$T/sweep-mutes" "$T/stand-ins/leaves.py" > "$T/sweep-mutes.out" 2>&1; rc=$?
+  is "the sweep, where ps shows nothing once a run has left a process: exit 3, and the pid that the run noted is named as neither checked nor stopped" "$rc $(sed 's/(pid [0-9]*)/(pid N)/' "$T/sweep-mutes.out")" "3 VERDICT: error (ps showed '' for a process that the sweep started as \`/bin/sleep 300\` (pid N), so what it shows of a probe's processes cannot be believed; neither checked nor stopped, of the run in run1: the pids its PIDS file holds: $(cat "$T/sweep-mutes/run1/PIDS"))"
+  is "that process is still running, and the test stops it" "$(alive "$T/sweep-mutes/run1/PIDS")" 1
+  # A stand-in for lsof that counts the askings of one sweep in $ASKED and, at the askings named in $FAIL_AT, shows nothing and
+  # fails. At the asking $INT_AT it first does what Ctrl-C at a terminal did to a sweep whose own process shared its process
+  # group: it sends INT to the sweep, and to that process.
+  mkdir "$T/fails"
+  printf '%s\n' '#!/bin/sh' 'echo asked >> "$ASKED"' 'n="$(wc -l < "$ASKED" | tr -d " ")"' 'if [ "$n" = "${INT_AT:-0}" ]; then' '  kill -INT "$PPID"' '  for k in $(pgrep -P "$PPID"); do if [ "$(ps -o command= -p "$k")" = "/bin/sleep 300" ]; then kill -INT "$k"; fi; done' 'fi' 'case " ${FAIL_AT:-} " in *" $n "*) exit 1;; esac' 'exec "$REAL_LSOF" "$@"' > "$T/fails/lsof"; chmod +x "$T/fails/lsof"
+  real_lsof="$(command -v lsof)"
+  # It fails once, at the asking after a run that left a process: the sweep asks once more, and finds and stops the process. The
+  # askings are four: one before any run, one after the first run, and two after the run with the signal.
+  ASKED="$T/lsof-once.asked" FAIL_AT="3" REAL_LSOF="$real_lsof" PATH="$T/fails:$PATH" python3 "$W" --function late "$T/sweep-lsof-once" "$T/stand-ins/leaves.py" > "$T/sweep-lsof-once.out" 2>&1; rc=$?
+  is "the sweep, where lsof shows nothing once, after a run that left a process: it asks once more, and the process is found and stopped" \
+    "$rc $(grep -c '^LEFT	leaves.py:late:3	exit -15	1 running, and stopped by the sweep: pids [0-9]*$' "$T/sweep-lsof-once.out") $(tail -n 1 "$T/sweep-lsof-once.out") $(wc -l < "$T/lsof-once.asked" | tr -d ' ') $(alive "$T/sweep-lsof-once/run1/PIDS")" "1 1 VERDICT: 1 wrong 4 0"
+  # It fails twice there: the sweep could not run, and the error names the process that the run noted in PIDS, which the sweep
+  # does not stop on the word of that file. The test stops it.
+  ASKED="$T/lsof-twice.asked" FAIL_AT="3 4" REAL_LSOF="$real_lsof" PATH="$T/fails:$PATH" python3 "$W" --function late "$T/sweep-lsof-twice" "$T/stand-ins/leaves.py" > "$T/sweep-lsof-twice.out" 2>&1; rc=$?
+  has "the sweep, where lsof shows nothing twice, after a run that left a process: exit 3, and the process is named as not stopped" "$rc $(cat "$T/sweep-lsof-twice.out")" "^3 VERDICT: error \(the system showed no working directory for a process that the sweep started in $(lit "$T/sweep-lsof-twice"), asked twice \(pids [0-9]+ and [0-9]+\), so what it shows of a probe's processes cannot be believed; of the run in run1: not stopped, as known from its PIDS file alone, and ending by itself within 900 seconds: pid $(cat "$T/sweep-lsof-twice/run1/PIDS") \(/bin/sleep 900\)\)$"
+  is "that process is still running, and the test stops it" "$(alive "$T/sweep-lsof-twice/run1/PIDS")" 1
+  # A stand-in whose first run does not end, with a process of its own running outside its folder. Where lsof fails once at the
+  # asking after that run, the sweep asks once more and says what it says with an lsof that answers. Where it fails twice, the
+  # sweep cannot look in the run's folder, and still stops what ps had shown the stand-in to have started. With $LATER set, its
+  # first run ends at once, and it is the run after it that does not end.
+  printf '%s\n' 'import os, subprocess, sys' 'def late():' '    return 0' 'def main():' '    os.makedirs(sys.argv[-1])' '    if os.environ.get("LATER") and os.path.basename(sys.argv[-1]) == "first":' '        return late()' '    child = subprocess.Popen(["/bin/sleep", "301"], cwd=os.path.dirname(sys.argv[-1]))' '    with open(os.path.join(sys.argv[-1], "OTHER"), "w") as f:' '        f.write(f"{child.pid}\n")' '    child.wait()' 'sys.exit(main())' > "$T/stand-ins/waits.py"
+  ASKED="$T/waits-once.asked" FAIL_AT="2" REAL_LSOF="$real_lsof" PATH="$T/fails:$PATH" python3 "$W" --limit 10 "$T/sweep-waits-once" "$T/stand-ins/waits.py" > "$T/sweep-waits-once.out" 2>&1; rc=$?
+  is "the sweep, where lsof shows nothing once, after a first run that does not end: it asks once more, and stops and names what the stand-in had started" "$rc $(cat "$T/sweep-waits-once.out") $(under "$T/sweep-waits-once")" \
+    "3 VERDICT: error (the first run, with no signal, had not ended after 10 seconds and was stopped, with 0 that it left running (of what it had started elsewhere, the sweep stopped pid $(cat "$T/sweep-waits-once/first/OTHER") (/bin/sleep 301)): see $T/sweep-waits-once/first.out) 0"
+  ASKED="$T/waits-twice.asked" FAIL_AT="2 3" REAL_LSOF="$real_lsof" PATH="$T/fails:$PATH" python3 "$W" --limit 10 "$T/sweep-waits-twice" "$T/stand-ins/waits.py" > "$T/sweep-waits-twice.out" 2>&1; rc=$?
+  has "the sweep, where lsof shows nothing twice, after a first run that does not end: exit 3, and what the stand-in had started is stopped and named" "$rc $(cat "$T/sweep-waits-twice.out") $(under "$T/sweep-waits-twice")" \
+    "^3 VERDICT: error \(the system showed no working directory for a process that the sweep started in $(lit "$T/sweep-waits-twice"), asked twice \(pids [0-9]+ and [0-9]+\), so what it shows of a probe's processes cannot be believed; of the run in first: stopped, of what the probe was seen to have started: pid $(cat "$T/sweep-waits-twice/first/OTHER") \(/bin/sleep 301\)\) 0$"
+  LATER=1 ASKED="$T/waits-later.asked" FAIL_AT="3 4" REAL_LSOF="$real_lsof" PATH="$T/fails:$PATH" python3 "$W" --limit 10 --function late "$T/sweep-waits-later" "$T/stand-ins/waits.py" > "$T/sweep-waits-later.out" 2>&1; rc=$?
+  has "the sweep, where lsof shows nothing twice, after a later run that does not end: exit 3, and what the stand-in had started is stopped and named" "$rc $(cat "$T/sweep-waits-later.out") $(under "$T/sweep-waits-later")" \
+    "^3 VERDICT: error \(the system showed no working directory for a process that the sweep started in $(lit "$T/sweep-waits-later"), asked twice \(pids [0-9]+ and [0-9]+\), so what it shows of a probe's processes cannot be believed; of the run in run1: stopped, of what the probe was seen to have started: pid $(cat "$T/sweep-waits-later/run1/OTHER") \(/bin/sleep 301\)\) 0$"
+  # The stand-in's Ctrl-C at the asking after a run that left a process, where that asking then shows nothing: the sweep asks once
+  # more, stops the process, says what the run left on a LEFT line, and ends with 130 and no verdict.
+  ASKED="$T/lsof-int.asked" INT_AT="3" FAIL_AT="3" REAL_LSOF="$real_lsof" PATH="$T/fails:$PATH" python3 "$W" --function late "$T/sweep-lsof-int" "$T/stand-ins/leaves.py" > "$T/sweep-lsof-int.out" 2>&1; rc=$?
+  is "the sweep, sent INT with its own process at an asking that then shows nothing: the exit is 130, with no verdict, and the process the run left is stopped and named" \
+    "$rc $(grep -c '^VERDICT' "$T/sweep-lsof-int.out") $(grep -c '^LEFT	leaves.py:late:3	exit -15, with the sweep itself stopped by a signal	1 running, and stopped by the sweep: pids [0-9]*$' "$T/sweep-lsof-int.out") $(wc -l < "$T/sweep-lsof-int.out" | tr -d ' ') $(alive "$T/sweep-lsof-int/run1/PIDS") $(under "$T/sweep-lsof-int")" "130 0 1 1 0 0"
+  # The same where the asking after it shows nothing either: the exit is still 130, with no verdict, and what the sweep could not
+  # do is said on a `note:` line, which names the process that the run noted. The test stops it.
+  ASKED="$T/lsof-int-twice.asked" INT_AT="3" FAIL_AT="3 4" REAL_LSOF="$real_lsof" PATH="$T/fails:$PATH" python3 "$W" --function late "$T/sweep-lsof-int-twice" "$T/stand-ins/leaves.py" > "$T/sweep-lsof-int-twice.out" 2>&1; rc=$?
+  has "the sweep, sent INT at an asking that shows nothing twice: the exit is 130, with no verdict, and a note names the process as not stopped" "$rc $(cat "$T/sweep-lsof-int-twice.out")" \
+    "^130 note: the system showed no working directory for a process that the sweep started in $(lit "$T/sweep-lsof-int-twice"), asked twice \(pids [0-9]+ and [0-9]+\), so what it shows of a probe's processes cannot be believed; of the run in run1: not stopped, as known from its PIDS file alone, and ending by itself within 900 seconds: pid $(cat "$T/sweep-lsof-int-twice/run1/PIDS") \(/bin/sleep 900\)$"
+  is "that process is still running, and the test stops it" "$(alive "$T/sweep-lsof-int-twice/run1/PIDS")" 1
+  # Stand-ins for lsof and for ps that note, before each asks the real one, whether it runs in another process group than the
+  # sweep, and the lsof one whether the sweep's own process does: a signal sent to the sweep's process group, as a terminal sends
+  # INT, reaches none of the three.
+  mkdir "$T/apart"
+  printf '%s\n' '#!/bin/sh' 'sweeps="$("$REAL_PS" -o pgid= -p "$PPID" | tr -d " ")"' 'if [ "$("$REAL_PS" -o pgid= -p "$$" | tr -d " ")" != "$sweeps" ]; then echo "lsof apart"; else echo "lsof with the sweep"; fi >> "$APART"' 'for k in $(pgrep -P "$PPID"); do' '  if [ "$("$REAL_PS" -o command= -p "$k")" = "/bin/sleep 300" ]; then' '    if [ "$("$REAL_PS" -o pgid= -p "$k" | tr -d " ")" != "$sweeps" ]; then echo "its own process apart"; else echo "its own process with the sweep"; fi >> "$APART"' '  fi' 'done' 'exec "$REAL_LSOF" "$@"' > "$T/apart/lsof"
+  printf '%s\n' '#!/bin/sh' 'sweeps="$("$REAL_PS" -o pgid= -p "$PPID" | tr -d " ")"' 'if [ "$("$REAL_PS" -o pgid= -p "$$" | tr -d " ")" != "$sweeps" ]; then echo "ps apart"; else echo "ps with the sweep"; fi >> "$APART"' 'exec "$REAL_PS" "$@"' > "$T/apart/ps"
+  chmod +x "$T/apart/lsof" "$T/apart/ps"
+  APART="$T/apart.noted" REAL_PS="$(command -v ps)" REAL_LSOF="$real_lsof" PATH="$T/apart:$PATH" python3 "$W" --signal hup --function main "$T/sweep-apart" "$T/stand-ins/odd.py" > "$T/sweep-apart.out" 2>&1; rc=$?
+  is "the sweep's own process, lsof, and ps each run in another process group than the sweep" "$rc $(tail -n 1 "$T/sweep-apart.out") $(sort -u "$T/apart.noted" | tr '\n' '|')" "0 VERDICT: clean its own process apart|lsof apart|ps apart|"
+  # The sweep sent TERM while the first run of a stand-in is going that answers TERM by ending, and leaves a `/bin/sleep 600` in
+  # its folder: the sweep ends with 143 and no verdict, and first names that process on a LEFT line, since it does not stop it.
+  printf '%s\n' 'import os, signal, subprocess, sys, time' 'def main():' '    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))' '    os.makedirs(sys.argv[-1])' '    child = subprocess.Popen(["/bin/sleep", "600"], cwd=sys.argv[-1])' '    with open(os.path.join(sys.argv[-1], "PIDS"), "w") as f:' '        f.write(f"{child.pid}\n")' '    time.sleep(120)' '    return 0' 'sys.exit(main())' > "$T/stand-ins/leaves-on-term.py"
+  sent TERM "$T/sweep-stopped-left/first/PIDS" python3 "$W" "$T/sweep-stopped-left" "$T/stand-ins/leaves-on-term.py" > "$T/sweep-stopped-left.out" 2>&1; rc=$?
+  is "the sweep, sent TERM while a run is going that then leaves a process which is no \`/bin/sleep 900\`: the exit is 143, with no verdict, and the process is named and left" \
+    "$rc $(grep -c '^VERDICT' "$T/sweep-stopped-left.out") $(cat "$T/sweep-stopped-left.out") $(under "$T/sweep-stopped-left")" "143 0 LEFT	the first run	exit 143, with the sweep itself stopped by a signal	1 running: not stopped, as no \`/bin/sleep 900\`: pid $(cat "$T/sweep-stopped-left/first/PIDS") (/bin/sleep 600) 1"
+  for p in $(within "$T/sweep-stopped-left"); do if [[ "$(ps -o command= -p "$p" 2>/dev/null)" == "/bin/sleep 600" ]]; then kill "$p" 2>/dev/null; fi; done
+  tries=0; while [[ "$(under "$T/sweep-stopped-left")" != 0 && $((tries += 1)) -le 20 ]]; do sleep 0.2; done
+  is "and the test stopped it" "$(under "$T/sweep-stopped-left")" 0
   # The sweep sent TERM between two runs, here by a stand-in for lsof at the moment the sweep asks what the first run left: it
   # starts no further run, stops the process it had started for the asking, and ends with 143 and no verdict.
   mkdir "$T/between"
@@ -486,16 +603,25 @@ if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
     is "the sweep, sent $name once its probe had started a process: the exit is ${pair#* }, no verdict is printed, and no process is left running" \
       "$([[ -s "$T/sweep-sent-$name/first/PIDS" ]] && echo started) $rc $(grep -c '^VERDICT' "$T/sweep-sent-$name.out") $(alive "$T/sweep-sent-$name/first/PIDS") $(under "$T/sweep-sent-$name")" "started ${pair#* } 0 0 0"
   done
-else echo "not run: 25 cases of the sweep, for want of an lsof on a system with no /proc"; fi
+else echo "not run: 44 cases of the sweep, for want of an lsof on a system with no /proc"; fi
 # A system with neither /proc nor lsof, made here by a PATH that holds ps alone: the sweep says so first, and goes by the pids in
-# a probe's PIDS file. A stand-in that the signal ends before it has stopped its process has that process found and stopped.
+# a probe's PIDS file. The stand-in that the signal ends before it has stopped its process has that process found and stopped.
 if [[ ! -d /proc/self ]]; then
   mkdir "$T/only-ps"; ln -s "$(command -v ps)" "$T/only-ps/ps"
-  printf '%s\n' 'import os, subprocess, sys' 'def late():' '    child.kill(); child.wait()' 'def main():' '    global child' '    os.makedirs(sys.argv[-1])' '    child = subprocess.Popen(["/bin/sleep", "900"], cwd=sys.argv[-1])' '    with open(os.path.join(sys.argv[-1], "PIDS"), "w") as f:' '        f.write(f"{child.pid}\n")' '    late()' '    return 0' 'sys.exit(main())' > "$T/stand-ins/leaves.py"
   PATH="$T/only-ps" "$(python3 -c 'import sys; print(sys.executable)')" "$W" --function late "$T/sweep-only-ps" "$T/stand-ins/leaves.py" > "$T/sweep-only-ps.out" 2>&1; rc=$?
   is "the sweep, with neither /proc nor lsof: it says so on its first line" "$(head -n 1 "$T/sweep-only-ps.out")" "note: this system has neither /proc nor lsof, so only the pids a probe wrote in PIDS are looked at, and of those the ones ps shows as \`/bin/sleep 900\`"
   is "the sweep, with neither: a process named in PIDS is found and stopped" "$rc $(grep -c '^LEFT	leaves.py:late:3	exit -15	1 running, and stopped by the sweep: pids [0-9]*$' "$T/sweep-only-ps.out") $(tail -n 1 "$T/sweep-only-ps.out") $(alive "$T/sweep-only-ps/run1/PIDS")" "1 1 VERDICT: 1 wrong 0"
-else echo "not run: 2 cases of the sweep, for want of a system with no /proc"; fi
+  # The same system with a ps that shows nothing: the pids of a PIDS file cannot be told by their commands, so the sweep could
+  # not run. It would otherwise take the process that the stand-in leaves for one that has ended, and say `clean`.
+  mkdir "$T/only-mute-ps"; printf '%s\n' '#!/bin/sh' 'exit 1' > "$T/only-mute-ps/ps"; chmod +x "$T/only-mute-ps/ps"
+  o="$(PATH="$T/only-mute-ps" "$(python3 -c 'import sys; print(sys.executable)')" "$W" --function late "$T/sweep-only-mute-ps" "$T/stand-ins/leaves.py" 2>&1)"
+  has "the sweep, with neither and a ps that shows nothing: exit 3, and it says what it cannot believe" "$? $o" "^3 VERDICT: error \(ps showed '' for a process that the sweep started as \`/bin/sleep 300\` \(pid [0-9]+\), so what it shows of a probe's processes cannot be believed\)$"
+  # An lsof that is there and cannot be started, here a file of that name that is no program: that is no system without lsof,
+  # which the sweep would go on in by the PIDS files alone. The system was not asked, and the sweep could not run.
+  mkdir "$T/no-start"; ln -s "$(command -v ps)" "$T/no-start/ps"; : > "$T/no-start/lsof"
+  o="$(PATH="$T/no-start" "$(python3 -c 'import sys; print(sys.executable)')" "$W" "$T/sweep-no-start" "$T/stand-ins/odd.py" 2>&1)"
+  is "the sweep, where lsof is there and cannot be started: exit 3, and it does not go by the PIDS files alone" "$? $o" "3 VERDICT: error (lsof could not be started (Permission denied), so the system was not asked what a run left)"
+else echo "not run: 4 cases of the sweep, for want of a system with no /proc"; fi
 
 # --- probe-names-stated.py, which starts nothing and writes nothing
 M="$D/probe-names-stated.py"

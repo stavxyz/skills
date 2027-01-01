@@ -7,9 +7,11 @@ It makes OUTDIR, which must not exist, and in it files for `ledger` and pull req
 descriptions for `boxes`: lines that end in each of the three ways and in mixtures, a
 byte-order mark at the start of a file and of a later line, files saved as UTF-16 and UTF-32,
 a stray NUL byte, every control character, and bytes that are not UTF-8. `ledger` is given
-each file through a symbolic link in OUTDIR whose name holds a control character, so that
-the path it was given, the path it must print, and the file's own path are three. `boxes`
-reads the descriptions through a stand-in `gh` in OUTDIR/bin, so no remote is contacted.
+each file through a symbolic link in OUTDIR whose name holds two control characters, so that
+the path it was given, the path it must print, and the file's own path are three. One file
+it is given a second time, from OUTDIR, by a path through that link that is neither absolute
+nor normalized, which must be printed as it was given. `boxes` reads the descriptions
+through a stand-in `gh` in OUTDIR/bin, so no remote is contacted.
 Each file and description is asked under /usr/bin/python3 and under the Python running the
 probe, and a `not asked` line is printed where there is no /usr/bin/python3.
 
@@ -37,7 +39,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MARK = "\ufeff"
 ENDS = {"lf": "\n", "crlf": "\r\n", "cr": "\r"}
 CONTROLS = "".join(chr(c) for c in [*range(1, 0x20), *range(0x7f, 0xa0)] if chr(c) not in "\n\r\t")
-LINK = "by\x1blink"     # the symbolic link to OUTDIR/led that `ledger` is given each file through
+LINK = "by\x1b\x07link"   # the symbolic link to OUTDIR/led that `ledger` is given each file through: one control character
+                           # would not tell a script that replaces every one from a script that replaces that one
 REFUSED = "refused"     # `ledger` must refuse the file, with exit 3
 UNJUDGED = "unjudged"   # what is listed is not judged: the count, the exit code, and the control characters are
 
@@ -126,11 +129,11 @@ def descriptions():
     return bodies
 
 
-def ask(python, script, out, args):
-    """One run of the script, with the stand-in gh first on PATH."""
+def ask(python, script, out, args, cwd=None):
+    """One run of the script, with the stand-in gh first on PATH, in the folder cwd where one is given."""
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GH_CANNED": os.path.join(out, "pr"),
            "PATH": os.path.join(out, "bin") + os.pathsep + os.environ.get("PATH", "")}
-    return subprocess.run([python, script, *args], capture_output=True, env=env)
+    return subprocess.run([python, os.path.abspath(script), *args], capture_output=True, env=env, cwd=cwd)
 
 
 def faults(done, want, column, exits, named=None):
@@ -234,6 +237,14 @@ def main(argv):
         if done.returncode != 3 or len(lines) != 3 or named[1] not in lines[-1] or any(named[2] in line for line in lines):
             wrong += 1
             print(f"WRONG\t{python}\tledger, three files with a refused one between\texit {done.returncode}, {lines!r}")
+        # One file asked from OUTDIR by a path that is neither absolute nor normalized: its lines are named by the path as
+        # it was given. A script that makes the path absolute, or normalizes it, prints the absolute paths above as they are.
+        name = "empty-line-before-a-box"
+        given = os.path.join(".", LINK, name + ".md")
+        found = faults(ask(python, script, out, ["ledger", given], cwd=out), files[name][1], 1, lambda rows: 0, named=given)
+        if found:
+            wrong += 1
+            print(f"WRONG\t{python}\tledger, a file asked by a relative path\t{'; '.join(found)}")
     print(f"VERDICT: {'clean' if not wrong else f'{wrong} wrong'}")
     return 1 if wrong else 0
 

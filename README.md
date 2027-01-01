@@ -223,10 +223,11 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   for each mutation, so start it in the background; run both after any change to
                            #   the script or its tests; a test that a signal stopped is KILLED, which is no
                            #   result: run that mutation again, and a signal that stops only one command inside
-                           #   a test is not seen; it removes each test's folder when the test has ended, and keeps
-                           #   the ones that its output names); a test that
-                           #   the harness stops its test runs when it is interrupted, tells a stopped test from a
-                           #   failed one, and leaves no folder that its output does not name; fuzz-branches.py,
+                           #   a test is not seen; it removes each test's folder when the test has ended, also
+                           #   when TERM, INT, or HUP ends the run, and keeps the ones that its output names);
+                           #   a test that the harness stops its test runs when it is interrupted, tells a stopped
+                           #   test from a failed one, and leaves no folder of its own that its output does not
+                           #   name; fuzz-branches.py,
                            #   which builds random branches and bases and
                            #   checks every `removable` answer against a rule of its own (run it after changing
                            #   how a branch is compared with its base), with a test that it cannot pass on
@@ -256,7 +257,8 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   when a signal arrives before a line of it; it runs the names probe or the links
                            #   probe once for each line that ran in a first run of the functions named, which is
                            #   a quick run as its docstring starts it, so it covers those lines and no branch
-                           #   that run did not take, and it stops a run that does not end within a time limit;
+                           #   that run did not take, it stops a run that does not end within a time limit, and
+                           #   it says `error`, not `clean`, where lsof or ps does not show a process of its own;
                            #   after changing how either starts or stops its processes, or handles a signal), and
                            #   probe-names-stated.py (does the names probe count a listing as stated exactly
                            #   where the usage text of `processes` states it; it starts nothing, and asks about

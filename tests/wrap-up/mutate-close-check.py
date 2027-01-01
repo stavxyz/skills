@@ -18,20 +18,28 @@ rewritten. The unchanged script is run first: if its test fails, no
 mutation's result would mean anything, and the run stops. Nothing in the
 repository is changed. Every test run gets its own
 process group, which is stopped when the run ends or when this script is
-interrupted, and its own folder, with a temp folder in it, inside a scratch
-folder that this script makes under the system temp folder. A test that is
-stopped cannot make readable again a folder it had locked, so this script
-does that for it.
+interrupted, by SIGTERM, SIGINT, or SIGHUP, and its own folder, with a temp
+folder in it, inside a scratch folder that this script makes under the
+system temp folder. A SIGHUP that was ignored when the script started, as
+under nohup, stays ignored, and the run goes on. A test that is stopped
+cannot open again a folder it had locked, so this script does that for it.
 
 A test's folder holds everything its test wrote, and is removed as soon as
 the test has ended, unless a printed line names it: the folder of a MISSED
 or a KILLED mutation stays to be read, and so does the one of the unchanged
-script when its test fails. When the run ends, by its verdict, by an error,
-or by an interrupt, every test's folder that no line names is removed, and
-the scratch folder with them when nothing is left in it. Where something
-stays, a line `kept<TAB>the scratch folder<TAB>N folder(s) named above` is
-printed before the verdict. A run that is ended by SIGKILL removes nothing
-more: the folders of the tests that were running then are left.
+script when its test fails. When the run ends, by its verdict, by an error
+of Python's, or by one of those three signals, every test's folder that no
+line names is removed, and the scratch folder with them when nothing is
+left in it. Only the folders this script made are removed: what a test put
+beside its folder stays, whatever its name, and so does a link that a test
+put where its folder was, which is not followed. Where something stays, a
+line `kept<TAB>the scratch folder<TAB>N folder(s) named in this output` is
+printed before the verdict, and it goes on to count the folders that could
+not be removed and what this run did not make. A signal that arrives once
+the last test has ended changes nothing: the folders are removed, and the
+verdict is printed as it stands. A run that any other signal ends, as
+SIGKILL does, removes nothing more: the tests that were running then go on
+to their end, and their folders are left.
 
 --fuzz       break tests/wrap-up/fuzz-branches.py, the check that judges
              `branches` on random histories, and run test-fuzz-branches.sh
@@ -57,8 +65,9 @@ rests on what holds on macOS, where the filesystem takes one way of composing
 an accented letter, or one case, for another in a file's name, and where
 Python reads a file's name as UTF-8 in every locale. The last line of stdout is
 `VERDICT: all N mutations caught` (exit 0) or `VERDICT: M missed, H hung,
-S stale, K stopped by a signal` (exit 1). Exit 3 is a usage error, or a test that fails on the
-unchanged script.
+S stale, K stopped by a signal` (exit 1). Exit 3 is a usage error, a test that fails on the
+unchanged script, an interrupt (`VERDICT: error (interrupted)`), or an error of
+Python's in the run, whose traceback goes to stderr before `VERDICT: error (...)`.
 """
 import concurrent.futures
 import os
@@ -69,6 +78,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = "skills/wrap-up/close-check.py"
@@ -419,6 +429,7 @@ LIVE_LOCK = threading.Lock()
 STOPPING = threading.Event()
 STARTING = False   # the main thread is between starting a test and noting its process group
 NAMED = set()   # the folders of the tests that a printed line names: they stay to be read
+MADE = set()    # every folder that run_test made: the end of a run removes these, and nothing else
 
 
 class Interrupted(Exception):
@@ -444,7 +455,10 @@ def interrupted(signum, _frame):
 
 
 def unlock(folder):
-    """Make readable again what a stopped test had locked: its own trap does not run on SIGKILL."""
+    """Open again what a stopped test had locked: its own trap does not run on SIGKILL. A link that stands where
+    the folder was is not followed: what it points at is not this run's."""
+    if os.path.islink(folder):
+        return
     for at, dirs, files in os.walk(folder):   # top-down, so a folder is opened before it is walked into
         for name in dirs + files:
             path = os.path.join(at, name)
@@ -452,7 +466,7 @@ def unlock(folder):
                 if os.path.islink(path):
                     continue   # what it points at may be outside the folder, and is not this run's
                 if os.path.isdir(path):
-                    if not os.access(path, os.R_OK | os.X_OK):
+                    if not os.access(path, os.R_OK | os.W_OK | os.X_OK):   # one that cannot be written in cannot be emptied
                         os.chmod(path, 0o700)
                 elif os.stat(path).st_nlink == 1 and not os.access(path, os.R_OK):
                     os.chmod(path, 0o600)   # a file with a second name may have it outside the folder
@@ -477,31 +491,44 @@ def discard(d):
 
 
 def finish(scratch):
-    """Ends a run: removes every test's folder in the scratch folder that no printed line names, and the scratch
-    folder itself when nothing is left in it. Where something is left, a line says where, and it is printed before
-    the verdict. A test's folder is made under the same lock, so none appears while these are removed. A test
-    that was stopped a moment ago may still write a file as its folder is emptied, so what is left is tried
-    again."""
+    """Ends a run: removes every folder that run_test made and that no printed line names, and the scratch folder
+    itself when nothing is left in it. Nothing else is removed: what a test put in the scratch folder is not this
+    run's, whatever its name. Where something is left, a line says where and counts it, and it is printed before
+    the verdict. A test's folder is made under the same lock, so none appears while these are removed. A test that
+    was stopped a moment ago may still write a file as its folder is emptied, so what is left is tried again."""
     with LIVE_LOCK:
         for _ in range(10):
             try:
                 names = os.listdir(scratch)
             except OSError:
                 return   # it is gone already, or was never made
-            rest = [name for name in names if os.path.join(scratch, name) not in NAMED]
-            for name in rest:
-                if name.startswith("mut."):   # what run_test made, and nothing else
-                    discard(os.path.join(scratch, name))
+            mine = [os.path.join(scratch, name) for name in names if os.path.join(scratch, name) in MADE - NAMED]
+            for d in mine:
+                discard(d)
             try:
                 os.rmdir(scratch)
                 return
             except OSError:
-                if not rest or not any(os.path.lexists(os.path.join(scratch, name)) for name in rest):
+                if not any(os.path.lexists(d) for d in mine):
                     break
                 time.sleep(0.2)
-        named = sum(os.path.join(scratch, name) in NAMED for name in names)
-        more = len([name for name in rest if os.path.lexists(os.path.join(scratch, name))])
-        print(f"kept\t{scratch}\t{named} folder(s) named above{f', and {more} that could not be removed' if more else ''}", flush=True)
+        left = [d for d in (os.path.join(scratch, name) for name in names) if os.path.lexists(d)]
+        stuck = sum(d in MADE - NAMED for d in left)
+        other = sum(d not in MADE for d in left)
+        counts = [f"{len(left) - stuck - other} folder(s) named in this output"]
+        counts += [f"{stuck} that could not be removed"] if stuck else []
+        counts += [f"{other} that this run did not make"] if other else []
+        print(f"kept\t{scratch}\t{', '.join(counts[:-1])}{', and ' if counts[:-1] else ''}{counts[-1]}", flush=True)
+
+
+def ended(scratch, why):
+    """Ends a run that an interrupt or an error of Python's cut short, with STOPPING set: stops every test, removes
+    the folders that no printed line names, and exits 3 with the reason as the verdict."""
+    stop_all()
+    unlock(scratch)
+    finish(scratch)
+    print(f"VERDICT: error ({why})", flush=True)
+    os._exit(3)   # worker threads may still be reading from the tests that were just stopped
 
 
 def run_test(script, test, beside, scratch):
@@ -517,6 +544,7 @@ def run_test(script, test, beside, scratch):
             raise Interrupted()
         # The folder is made under the lock: the end of a run removes folders under it, and must not miss one.
         d = tempfile.mkdtemp(prefix="mut.", dir=scratch)
+        MADE.add(d)
         for rel, text in ((SCRIPT, script), (TEST, test), *beside):
             os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
             with open(os.path.join(d, rel), "w") as f:
@@ -541,7 +569,8 @@ def run_test(script, test, beside, scratch):
         out, code = "", None
     finally:
         stop_group(proc.pid)
-        unlock(os.path.join(d, "tmp"))
+        if not os.path.islink(d):   # a test may have put a link where its folder was, and what that holds is not this run's
+            unlock(os.path.join(d, "tmp"))
     if code is None:
         proc.communicate()
     with LIVE_LOCK:
@@ -603,20 +632,19 @@ def main(argv):
     scratch = tempfile.mkdtemp(prefix="mutate-close-check.")
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
+    if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:   # under nohup it stays ignored, and the run goes on
+        signal.signal(signal.SIGHUP, interrupted)
     try:
         code, verdict = mutate(chosen, script, test, beside, scratch, jobs)
+        STOPPING.set()   # the last test has ended: a signal from here on finds nothing to stop, and the verdict stands
         finish(scratch)
     except Interrupted:
-        stop_all()
-        unlock(scratch)
-        finish(scratch)
-        print("VERDICT: error (interrupted)", flush=True)
-        os._exit(3)   # worker threads may still be reading from the tests that were just stopped
-    except BaseException:   # an error of Python's: the run ends all the same, and leaves no folder that no line names
-        STOPPING.set()
-        stop_all()
-        finish(scratch)
-        raise
+        ended(scratch, "interrupted")
+    except BaseException as e:   # an error of Python's: the run ends all the same, and leaves no folder of its own that no line names
+        STOPPING.set()   # first, so that a signal from here on does not unwind what ends the run
+        traceback.print_exc()
+        sys.stderr.flush()
+        ended(scratch, f"{type(e).__name__}: {' '.join(str(e).split())}")
     print(verdict)
     return code
 

@@ -107,7 +107,7 @@ def noted(kept):
     try:
         with open(os.path.join(kept, "TEXTS"), "rb") as f:
             lines = f.read().decode("utf-8").split("\n")
-    except OSError:
+    except FileNotFoundError:   # a TEXTS that is there and cannot be read is another fault, and reaches main with its reason
         return None
     except UnicodeDecodeError:
         raise CouldNot(f"the TEXTS file in {kept} is not UTF-8")

@@ -1,6 +1,6 @@
 # stavxyz/skills
 
-A small [Claude Code](https://claude.com/claude-code) plugin marketplace with five skills you run, and one that three of them use:
+A small [Claude Code](https://claude.com/claude-code) plugin marketplace with six skills you run, and one that three of them use:
 
 | Skill | Command | What it does |
 | --- | --- | --- |
@@ -9,6 +9,7 @@ A small [Claude Code](https://claude.com/claude-code) plugin marketplace with fi
 | **land-pr** | `/stavxyz:land-pr <PR#> [<PR#> ...]` | Takes one or more PRs from open to verified: runs polish-pr on each, merges on the exact commit that was blessed, checks the change where it runs, tells the other Claude Code sessions on the project, and starts the next piece of work. |
 | **reboot-ready** | `/stavxyz:reboot-ready` | Pre-reboot sweep: censuses running Claude Code sessions, dirty worktrees, and unpushed branches, parks dirty checkouts as zero-touch rescue refs, and writes a resume manifest to `~/.claude/reboot-manifest.md` + `.json`. |
 | **wrap-up** | `/stavxyz:wrap-up` | Makes a chat safe to close, or consolidates several into one: finishes the work that is too fragile to hand over, hands the rest to live peer sessions item by item (ownership moves only on an answer), brings pull requests, issues, docs and memory up to date, cleans up what the session created, and reports whether it is safe to close. It merges, deploys and deletes nothing it was not already allowed to. |
+| **away** | `/stavxyz:away [--all]` | For when you leave the keyboard and want the sessions to keep working: asks in one batch what the absence will need from you (until when, the questions ahead, and what may be landed), checks that the session will outlive the logout on a machine that stays awake, tells the project's other sessions (every session on the machine with `--all`), then works without asking and waiting, parks every gate that was not approved, and ends with one report. Being away loosens nothing: a merge happens only through `land-pr`, on a pull request that your answer, or the default you took by typing the command, covers. |
 | **run-in-subagent** | none: Claude invokes it | Runs `land-pr`, `polish-pr`, or `validate` in a subagent that may dispatch reviewers, when one of them was started with `/subtask`. |
 
 ## Install
@@ -18,7 +19,7 @@ A small [Claude Code](https://claude.com/claude-code) plugin marketplace with fi
 /plugin install stavxyz@skills
 ```
 
-The first command registers this repo as a marketplace named `skills`; the second installs the `stavxyz` plugin from it. Plugin skills are namespaced by the plugin name, so after installing they're invoked as `/stavxyz:validate`, `/stavxyz:polish-pr`, `/stavxyz:land-pr`, `/stavxyz:reboot-ready`, and `/stavxyz:wrap-up`.
+The first command registers this repo as a marketplace named `skills`; the second installs the `stavxyz` plugin from it. Plugin skills are namespaced by the plugin name, so after installing they're invoked as `/stavxyz:validate`, `/stavxyz:polish-pr`, `/stavxyz:land-pr`, `/stavxyz:reboot-ready`, `/stavxyz:wrap-up`, and `/stavxyz:away`.
 
 To update later:
 
@@ -118,6 +119,20 @@ Makes a chat safe to close: when it finishes, nothing the session did exists onl
 
 Wrapping up is not a permission to merge, deploy, or release anything. Run it from the main conversation: it cannot run in a `/subtask` fork or a subagent.
 
+### `/stavxyz:away`
+
+For the moment you leave the keyboard and want the sessions to keep working. It has three parts.
+
+1. **Before you go**, in about a minute of your time: it looks through the queued work, checks the session and the machine, sets a scheduled prompt that starts the next turn, and puts one batch to you. The batch holds what will stop the session and the fix (a usage limit among them, with the chance to name a stopping point), until when you are away and whether a phone reaches you, each question the work will raise with a recommendation, and the standing answers. When you type its command and say nothing else, the pull requests that your account opened, that are not drafts, and that this session opened or was given by you are landed through `land-pr`, and so is a draft that this session opened for work you named, once that work is finished (name other pull requests, or say all of the project's, to widen that). A pull request that you said to hold stays held, and a promotion from one long-lived branch to another is landed only when you name it. Those answers hold until the return time you gave, or for 24 hours where you gave none: after that the session goes on working and lands nothing more. When a session loads the skill by itself from what you said, it lands nothing unless your answer says so. Either way, new work that the session starts for itself stays a draft, nothing is deployed except by a landed pull request, and nothing is released, announced, sent to a person, or bought. The session's own usage counts as on any night, and can be billed where you have turned on usage beyond your plan's limit. A step that needs a secret or an approval of yours is run while you are still there.
+2. **While you are away**: no question is asked and waited on. A choice that can be undone is made and written down with its undo, a gate that was not approved is prepared and parked, a blocked item is parked and the next one taken, and finished work is pushed as it goes. After the work you named, the session lands what is ready and covered, polishes its other open pull requests, fixes small diagnosed issues that the repository's owner, a member of its organization, or an invited collaborator wrote, and then starts the next piece of work that those issues name. A line you send in the night is taken as an answer or an instruction: the absence ends when you say that you are back, or write after the return time you gave, and each reply before that ends with a line saying that you are still treated as away. A phone notification is sent for two things only: harm in production that is happening now, and a session with nothing left that it can do without you.
+3. **When you are back**: one report, in this order: waiting on you, decided without you (with the undo for each), done (merged, deployed, and verified as three words), and stopped.
+
+The other sessions on the project get one message saying that you are away and until when. It is information: it grants no permission and adds no work. `--all` sends it to every session on the machine.
+
+`away-check.py` answers the one part a command can answer, with a `VERDICT:` line: whether the session will outlive the logout (a background session, or one inside `tmux`, `screen`, or `zellij`, and not a bare ssh shell), and, on macOS, whether the sleep timer will put the machine to sleep. It reads, and changes nothing. A pass is narrow: where something is holding sleep off at the moment, it says that it could not tell for how long, and under `sudo` it says that it could not tell how the session is attached. Its output names what it did not check: a laptop's lid and power source, and a system without `pmset`. The header of the file lists the rest: a shell that `su -` started, a multiplexer set to end with its terminal, permissions, secrets, and the network.
+
+A usage or spend limit, a machine that sleeps, and a process that is ended all stop a session whatever this skill says, which is why work is pushed and a ledger is kept on disk as the session goes. The ledger is a file in the session's working directory, under `.away/`, which git does not list (a background session keeps it in its own scratch folder). Run it from the main conversation: it cannot run in a `/subtask` fork or a subagent.
+
 ### Starting a skill in the background
 
 `/subtask /stavxyz:land-pr 142` runs the skill beside your conversation, and its report arrives there. The same works for `polish-pr` and `validate`.
@@ -148,9 +163,10 @@ ln -s "$PWD/skills/skills/polish-pr" ~/.claude/skills/polish-pr
 ln -s "$PWD/skills/skills/land-pr"   ~/.claude/skills/land-pr
 ln -s "$PWD/skills/skills/run-in-subagent" ~/.claude/skills/run-in-subagent
 ln -s "$PWD/skills/skills/wrap-up" ~/.claude/skills/wrap-up
+ln -s "$PWD/skills/skills/away" ~/.claude/skills/away
 ```
 
-Installed this way they are **user skills**, which are not namespaced, so you invoke them by bare name (`/validate`, `/polish-pr`, `/land-pr`, `/wrap-up`) rather than the `/stavxyz:` prefix used for the plugin install. `validate` resolves its reviewer templates relative to the installed skill directory, so it works under either install method.
+Installed this way they are **user skills**, which are not namespaced, so you invoke them by bare name (`/validate`, `/polish-pr`, `/land-pr`, `/wrap-up`, `/away`) rather than the `/stavxyz:` prefix used for the plugin install. `validate` resolves its reviewer templates relative to the installed skill directory, so it works under either install method.
 
 > **Recommended for development.** The symlinks point at your live working tree, so editing a skill and running `/reload-plugins` (or starting a new session) picks the change up instantly — no version bump, no `/plugin marketplace update`. Reserve the versioned plugin/marketplace flow (see [RELEASING.md](RELEASING.md)) for distributing to others.
 
@@ -186,6 +202,9 @@ Installed this way they are **user skills**, which are not namespaced, so you in
 │   ├── wrap-up/
 │   │   ├── SKILL.md
 │   │   └── close-check.py
+│   ├── away/
+│   │   ├── SKILL.md
+│   │   └── away-check.py
 │   └── run-in-subagent/
 │       └── SKILL.md
 └── tests/                 # dev-only, not part of the installed plugin
@@ -216,6 +235,14 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   after a Claude Code update, and with --plugin <installed copy> after a plugin update)
     ├── skill-bodies/      # no skill body may hold a positional token that argument substitution would replace
     ├── reboot-ready/      # automated tests for census.sh
+    ├── away/              # automated tests for away-check.py (run them after an update of macOS too: the last
+    │                      #   case reads this machine's own `pmset -g`), and mutate-away-check.py, which breaks
+    │                      #   the script one behaviour at a time and checks that the tests notice (one run of
+    │                      #   the tests for each change, so start it in the background), with a test of its
+    │                      #   own (test-mutate-away-check.sh), and scenario-paper.md,
+    │                      #   an exercise on paper for the skill's text: give it to subagents with the prompts in
+    │                      #   scenario-paper-prompts.md (without the skill, with the command typed, and with the
+    │                      #   skill loaded by the session), and compare (the design document has the answers)
     └── wrap-up/           # automated tests for close-check.py (run them after an update of the operating system
                            #   too: they compare how the script spells a folder's name with what this machine's
                            #   lsof prints); mutate-close-check.py, which breaks the script

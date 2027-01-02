@@ -7,7 +7,7 @@ It makes OUTDIR, which must not exist, and in it files for `ledger` and pull req
 descriptions for `boxes`: lines that end in each of the three ways and in mixtures, a
 byte-order mark at the start of a file and of a later line, files saved as UTF-16 and UTF-32,
 a stray NUL byte, every control character, and bytes that are not UTF-8. `ledger` is given
-each file through a symbolic link in OUTDIR whose name holds two control characters, so that
+each file through a symbolic link in OUTDIR whose name holds five control characters, so that
 the path it was given, the path it must print, and the file's own path are three. One file
 it is given a second time, from OUTDIR, by a path through that link that is neither absolute
 nor normalized, which must be printed as it was given. `boxes` reads the descriptions
@@ -39,8 +39,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MARK = "\ufeff"
 ENDS = {"lf": "\n", "crlf": "\r\n", "cr": "\r"}
 CONTROLS = "".join(chr(c) for c in [*range(1, 0x20), *range(0x7f, 0xa0)] if chr(c) not in "\n\r\t")
-LINK = "by\x1b\x07link"   # the symbolic link to OUTDIR/led that `ledger` is given each file through: one control character
-                           # would not tell a script that replaces every one from a script that replaces that one
+# The symbolic link to OUTDIR/led that `ledger` is given each file through. Its name holds one control character of each kind
+# that a script could miss by itself: two of U+0000 to U+001F, so that one replaced alone is not all of them, a tab, which is
+# kept in a line and not in a path, U+007F, and one of U+0080 to U+009F, which can start an escape sequence as the escape
+# character does.
+LINK = "by\x1b\x07\t\x7f\x9blink"
 REFUSED = "refused"     # `ledger` must refuse the file, with exit 3
 UNJUDGED = "unjudged"   # what is listed is not judged: the count, the exit code, and the control characters are
 
@@ -139,9 +142,11 @@ def ask(python, script, out, args, cwd=None):
 def faults(done, want, column, exits, named=None):
     """What is wrong with one answer, each as a few words. column is the tab-separated column
     at which a row's text starts, and exits maps a number of rows to the exit code wanted.
-    named is the path `ledger` was given the file by: each row is then read with the number
-    that ends its first column, after a colon, and what stands before that colon must be
-    that path, with a `?` for each control character in it, as the script prints a path."""
+    named is the path `ledger` was given the file by: each row is then read as a path, a
+    colon, a number, a tab, and the line, and that path must be the one given, with a `?`
+    for each control character in it, as the script prints a path. The path is read up to
+    the first colon, number, and tab, so one that was printed with a tab of its own in it is
+    named whole."""
     lines = done.stdout.decode("utf-8", "replace").split("\n")[:-1]
     verdict, rows = (lines[-1] if lines else ""), lines[:-1]
     if want is REFUSED:
@@ -151,10 +156,12 @@ def faults(done, want, column, exits, named=None):
         return [f"refused: {verdict!r}"]
     listed = [row.split("\t", column)[-1] for row in rows]
     if named is not None:
-        firsts = [row.split("\t")[0].rpartition(":") for row in rows]
-        listed = [(int(number) if number.isdigit() else number, text) for (_, _, number), text in zip(firsts, listed)]
+        firsts = [(re.match(r"(?s)(.*?):(\d+)\t", row), row) for row in rows]
+        firsts = [(found.group(1), found.group(2)) if found else row.split("\t")[0].rpartition(":")[::2] for found, row in firsts]
+        listed = [(int(number) if number.isdigit() else number, row[len(name) + len(number) + 2:] if row.startswith(f"{name}:{number}\t") else text)
+                  for (name, number), row, text in zip(firsts, rows, listed)]
         shown = re.sub(r"[\x00-\x1f\x7f-\x9f]", "?", named)
-        others = sorted({name for name, _, _ in firsts if name != shown})
+        others = sorted({name for name, _ in firsts if name != shown})
         if others:
             found.append(f"its lines are named {others!r}, and the file is {shown!r}")
     if want is not UNJUDGED and listed != want:

@@ -9,7 +9,7 @@ type: spec
 
 ## Problem
 
-A user who leaves the keyboard often tells a session "keep working, I will not be here to answer". The sentence asks the session not to stop. What stops a session in the night is mostly something else: a prompt nobody answers, a secret behind an approval, a question asked and waited on, a merge or deploy that was never approved, a turn that ends with nothing set to start the next one, a usage limit, one blocked item that holds the others, and a named task that finishes with no list behind it. Issue 55 lists these and the first nights that were run by hand.
+A user who leaves the keyboard often tells a session to keep working, because nobody will be there to answer. The sentence asks the session not to stop. What stops a session in the night is mostly something else: a prompt nobody answers, a secret behind an approval, a question asked and waited on, a merge or deploy that was never approved, a turn that ends with nothing set to start the next one, a usage limit, one blocked item that holds the others, and a named task that finishes with no list behind it. Issue 55 lists these and the first nights that were run by hand.
 
 `away` is the procedure for that moment. It is text for the session to follow, with one small script.
 
@@ -26,7 +26,7 @@ The skill has three parts.
 | Question | Decision |
 | --- | --- |
 | The name | `away`, invoked as `/stavxyz:away`. The owner called it "our upcoming /away skill" on 2026-12-28. |
-| Phone notifications | Two events only: harm in production that is happening now, and a session that is fully stuck (every queued item is blocked and nothing is left that it can do without the user). The owner chose "Harm, or fully stuck". One notification for each such event. None for a question, a finished task, or a gate reached. |
+| Phone notifications | Two events only: harm in production that is happening now, and a session that is fully stuck (every queued item is blocked and nothing is left that it can do without the user). The owner chose the option labelled "Harm, or fully stuck". One notification for each such event. None for a question, a finished task, or a gate reached. |
 | Which sessions are told | The owner's words: "same project only by default with a --flag that overrides and notifies all". The flag is `--all`. |
 | When the named work runs out | The owner's words: "everything it can possibly do, so (1) and/or start new work. sessions can also go ahead and merge PRs with /land-pr while i am away". Option (1) was to polish open pull requests and then fix small diagnosed open issues on branches. |
 
@@ -62,6 +62,7 @@ What this means for the design: no script reads the mode or the allow list. The 
 - The same page lists what ends the wait without continuing, among them "You exit Claude Code" and a move of the session to "Claude Desktop, a background session, or the cloud". After a sleep of "more than about 30 minutes" during which the limit reset, it says: "Press `Enter` to continue."
 - `scheduled-tasks.md`: "Tasks only fire while Claude Code is running and idle. Closing the terminal or letting the session exit stops them firing." And: "No catch-up for missed fires."
 - UNVERIFIED: whether a prompt that a scheduled task fires while a usage limit blocks requests is kept until the reset or is lost. No sentence was found.
+- UNVERIFIED: whether a session connected to Remote Control may create a session-scoped scheduled task. `errors.md` lists a message that says Claude cannot create or change scheduled tasks while the session is connected to Remote Control, and does not say which kind of scheduled task it means.
 - UNVERIFIED: whether anything continues by itself after a spend limit. `errors.md` describes the message ("You've hit your monthly spend limit") and how to raise the limit, and says nothing about continuing. The skill treats a spend limit as the end of the session's work until the user acts.
 
 What this means for the design: the skill tells the user before they go that a limit can stop the night, and does not promise that work goes on. Pushing as the work goes, and the ledger on disk, are what a stopped session leaves behind.

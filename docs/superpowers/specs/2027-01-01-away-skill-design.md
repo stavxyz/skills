@@ -113,7 +113,7 @@ What the script does not decide, and says so in its output or its header:
 - Permissions, secrets, and the allow list. A script cannot see what the night's commands will be, whether an approval will lapse, or which mode the session is in.
 - Git state. That is `close-check.py unpushed`, from the `wrap-up` skill.
 
-On macOS 26.6.2 on 2027-01-01, with eighteen holders, `pmset -g` ended the `sleep` line with no closing bracket and with the last name cut. The test's last case, which reads the machine's own `pmset -g`, found it. The script reads such a line, leaves the last name out, and says that the list was cut short.
+On macOS 26.6.2 on 2027-01-01, on a line of 277 characters that named `caffeinate` eighteen times, `pmset -g` ended the `sleep` line with no closing bracket and with the last name cut. The test's last case, which reads the machine's own `pmset -g`, found it. The script reads such a line, leaves the last name out, and says that the list was cut short.
 
 `pmset -g assertions` is not read. `pmset -g` already names the processes that hold sleep off, on the `sleep` line, and one command is one less thing to parse.
 

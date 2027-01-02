@@ -29,9 +29,10 @@ lines() { local IFS=$'\n'; echo "$*"; }
 
 cat > "$S/stub/pmset" <<'EOF'
 #!/bin/sh
-# A stand-in for pmset: prints PMSET_OUT and exits PMSET_EXIT, for `pmset -g` alone.
+# A stand-in for pmset: prints PMSET_OUT, and PMSET_ERR on stderr if there is one, and exits PMSET_EXIT, for `pmset -g` alone.
 if [ "$#" -ne 1 ] || [ "$1" != "-g" ]; then echo "stand-in pmset: unexpected call: $*" >&2; exit 64; fi
 printf '%s\n' "$PMSET_OUT"
+if [ -n "${PMSET_ERR:-}" ]; then echo "$PMSET_ERR" >&2; fi
 exit "${PMSET_EXIT:-0}"
 EOF
 printf '#!/nonexistent/interpreter\n' > "$S/broken/pmset"
@@ -95,16 +96,16 @@ for py in "${pythons[@]}"; do
   case_is "a local terminal" 0 "$(lines "$LOCAL" "$LOCAL_NOTE" "$SLEEP_OFF" "$LID" "$PASS")"
 
   # --- sleep (inside tmux in each, so that only the sleep lines vary)
-  run "$S/stub" TMUX=1 PMSET_OUT="$(pm ' sleep                1 (sleep prevented by caffeinate, caffeinate, powerd, caffeinate)')"
-  case_is "sleep held off" 0 "$(lines "$(mux TMUX)" "ok: sleep: the timer is 1 minute(s), and sleep is held off now by caffeinate, powerd" "$HELD_NOTE" "$LID" "$PASS")"
+  run "$S/stub" TMUX=1 PMSET_OUT="$(pm ' sleep                1 (sleep prevented by caffeinate, caffeinate, powerd, caffeinate, coreaudiod)')"
+  case_is "sleep held off" 0 "$(lines "$(mux TMUX)" "ok: sleep: the timer is 1 minute(s), and sleep is held off now by caffeinate, powerd, coreaudiod" "$HELD_NOTE" "$LID" "$PASS")"
   run "$S/stub" TMUX=1 PMSET_OUT="$(pm ' sleep                10')"
   case_is "a sleep timer and nothing holding it off, while the display's sleep is held off" 1 "$(lines "$(mux TMUX)" \
     "will stop: sleep: the machine sleeps after 10 idle minute(s), and nothing is holding sleep off now (pmset -g: sleep 10)" "$LID" "VERDICT: will stop (1 seen)")"
   run "$S/stub" TMUX=1 PMSET_OUT="$(pm ' sleep                0 (sleep prevented by caffeinate)')"
   case_is "a timer that is off, with a holder named" 0 "$(lines "$(mux TMUX)" "$SLEEP_OFF" "$LID" "$PASS")"
-  run "$S/stub" TMUX=1 PMSET_OUT="$(pm ' sleep                5 (imposed by policy)')"
+  run "$S/stub" TMUX=1 PMSET_OUT="$(pm ' sleep                5 (imposed by a policy of the administrator, always)')"
   case_is "words after the timer that the script does not know" 3 "$(lines "$(mux TMUX)" \
-    "could not tell: sleep: pmset -g gave \`sleep 5 (imposed by policy)\`, which this script does not know" "VERDICT: could not tell (1 not checked or not read)")"
+    "could not tell: sleep: pmset -g gave \`sleep 5 (imposed by a policy of the administrator, always)\`, which this script does not know" "VERDICT: could not tell (1 not checked or not read)")"
   run "$S/stub" TMUX=1 PMSET_OUT="$(pm ' sleep                5 (sleep prevented by )')"
   case_is "a holder list with no name in it" 3 "$(lines "$(mux TMUX)" \
     "could not tell: sleep: pmset -g gave \`sleep 5 (sleep prevented by )\`, which this script does not know" "VERDICT: could not tell (1 not checked or not read)")"
@@ -122,6 +123,8 @@ for py in "${pythons[@]}"; do
   case_is "no sleep line that can be read" 3 "$(lines "$(mux TMUX)" "could not tell: sleep: pmset -g printed no sleep line that this script can read" "VERDICT: could not tell (1 not checked or not read)")"
   run "$S/stub" TMUX=1 PMSET_OUT="$PM_HEAD"
   case_is "no sleep line at all, beside disksleep and Sleep On Power Button" 3 "$(lines "$(mux TMUX)" "could not tell: sleep: pmset -g printed no sleep line that this script can read" "VERDICT: could not tell (1 not checked or not read)")"
+  run "$S/stub" TMUX=1 PMSET_OUT="$OFF" PMSET_ERR="pmset: a warning"
+  case_is "what pmset writes to stderr is not passed on" 0 "$(lines "$(mux TMUX)" "$SLEEP_OFF" "$LID" "$PASS")"
   run "$S/stub" TMUX=1 PMSET_OUT="$OFF" PMSET_EXIT=1
   case_is "a pmset that fails, though it printed a timer that is off" 3 "$(lines "$(mux TMUX)" "could not tell: sleep: pmset -g exited 1" "VERDICT: could not tell (1 not checked or not read)")"
   run "$S/broken" TMUX=1

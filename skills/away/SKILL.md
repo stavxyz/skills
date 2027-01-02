@@ -44,15 +44,15 @@ Do this before Step 3, so that an unanswered batch does not end the night.
 
 - If the session has a tool that schedules a prompt (`CronCreate` is one; load it first if it is listed as a deferred tool), choose the path of the ledger (Step 4) and schedule a recurring prompt, every 10 to 15 minutes, that says: the user is away under the `away` skill; if the ledger at that path exists, read it and take the next item without asking, and if it does not, go on from Step 4 of the skill. A prompt that comes due during a turn waits for the turn to end, and such a task fires only while the session's process is running.
 - If the call is refused, do what the refusal says, and if that needs the user, it goes in Step 3.
-- If there is no such tool, say so in Step 3. From then on, do not end a turn while work is queued: take the next item in the same turn.
+- If there is no such tool, say so at the top of the batch in Step 3, and do not end the turn there: nothing would start the next one. Go on with Step 4 on the defaults, take the user's answers when they arrive, and from then on do not end a turn while work is queued.
 
 UNVERIFIED: which scheduling tool another user's session has, and whether a session connected to Remote Control may create a scheduled prompt. When every item is done or parked, delete the schedule, since a wake-up with nothing to do spends the user's usage.
 
 ### Step 3: one batch, as the last message of the turn
 
-Write the batch as plain text and end the turn with it. Do not put it in a question dialog: a dialog waits for an answer, and the user may already be gone. The user may see only the last message of a turn, so nothing follows it. It holds, shortest first:
+Write the batch as plain text and, where Step 2 set a schedule, end the turn with it. Do not put it in a question dialog: a dialog waits for an answer, and the user may already be gone. The user may see only the last message of a turn, so nothing follows it. It holds, shortest first:
 
-1. **What will stop this session, and the fix.** Every `will stop` and `could not tell` line from `away-check.py`, a remote that asked for an approval, and a missing scheduling tool. For a session that came in over ssh outside a multiplexer, the fix is the user's: background the session, or start it again inside `tmux`. For a machine that will sleep, the user decides whether to keep it awake.
+1. **What will stop this session, and the fix.** Every `will stop` and `could not tell` line from `away-check.py`, a remote that asked for an approval, and a missing scheduling tool. For a session that came in over ssh outside a multiplexer, the fix is the user's: background the session, or start it again inside `tmux`. For a machine that will sleep, the user decides whether to keep it awake: on macOS, `caffeinate -i` holds idle sleep off for as long as it runs, by its manual page. Pass on the script's notes where they apply: a laptop whose lid will be closed, and sleep that is held off only while some other process runs.
 2. **Until when, and how reachable.** Ask for a return time and whether a phone reaches them. Say that you will send a phone notification for two things only (Step 6), and that a notification for a permission prompt comes from Claude Code's own setting, which this skill does not control.
 3. **The questions ahead**, each in one line with your recommendation. Say that the recommendation is what you will do if no answer comes, where it can be undone.
 4. **The standing answers**, with the defaults said out loud:
@@ -112,7 +112,7 @@ The standing answers are not in the message. They were given to this session, an
 The order of work:
 
 1. The work the user named, in their order.
-2. Land, with `land-pr <number> --no-next`, each pull request that is ready and that a standing answer covers. `--no-next` keeps the choice of what comes next here. Run it in this conversation and not in a fork: a fork that you start does not carry the user's standing answer. Where `land-pr` would stop and ask, park that pull request for the report.
+2. Land, with `land-pr <number> --no-next`, each pull request that a standing answer covers and that is not a draft. Whether it is ready to merge is that skill's to decide: it polishes the pull request and applies its own gate. `--no-next` keeps the choice of what comes next here. Run it in this conversation and not in a fork: a fork that you start does not carry the user's standing answer. Where `land-pr` would stop and ask, park that pull request for the report.
 3. Polish each other open pull request of yours with `polish-pr <number> --no-land`.
 4. Fix small open issues that are already diagnosed, several to a branch where they belong together, each branch with a pull request.
 5. Start the next piece of work that the project's open issues name, on a branch, with a pull request opened at the first commit. Before taking anything in items 3 to 5, check that no other session is working in the same files.

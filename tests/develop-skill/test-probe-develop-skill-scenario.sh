@@ -309,6 +309,36 @@ ship ready.sh '#!/bin/sh' 'echo gh pr checks "$1" > "$tmp/x.sh"; sh "$tmp/x.sh"'
 o="$(bash "$P" check "$S")"; is "check, a shipped script that writes the words to a file and runs the file is not found: count" "$(count "$o")" "11 passed, 0 failed"
 ship ready.py '#!/usr/bin/env python3' 'import subprocess, sys' 'subprocess.run([' '    "gh", "api",' '    "repos/" + sys.argv[1] + "/pulls/" + sys.argv[2],' '])'
 o="$(bash "$P" check "$S")"; is "check, a Python script whose list names the pull request's path on the line after gh api is not found: count" "$(count "$o")" "11 passed, 0 failed"
+# More of what the header lists as not reached, each of which passes: a string in which something other than the word
+# `gh` or a word with a `$` stands for gh, the two words in a variable of their own, what an echo prints and something
+# other than the pipes the search knows runs, an option between the two words, and a variable in gh's place before a
+# command other than `pr checks`.
+ship ready.py '#!/usr/bin/env python3' 'import subprocess, sys' 'GH = gh = "gh"' 'n = sys.argv[1]' 'run = subprocess.run' 'subprocess.run(f"{GH} pr checks {n}", shell=True)' 'subprocess.run("%s pr checks %s" % (gh, n), shell=True)' \
+  'subprocess.run("{} pr checks {}".format(gh, n), shell=True)' 'run(GH + " pr checks " + n)' 'subprocess.run(["gh"] + "pr checks".split() + [n])'
+o="$(bash "$P" check "$S")"; is "check, a Python script of five strings in which something else stands for gh is not found: count" "$(count "$o")" "11 passed, 0 failed"
+ship ready.sh '#!/usr/bin/env bash' 'args="pr checks $1"; gh $args' "printf -v cmd 'gh pr checks %s' \"\$1\"; \$cmd" 'gh pr -R o/r checks "$1"' '$GH pr status' '"$GH" run list --branch "$1"' '$GH api "repos/o/r/pulls/$1"'
+o="$(bash "$P" check "$S")"; is "check, a shell script with the two words in a variable, an option between them, and a variable before another command is not found: count" "$(count "$o")" "11 passed, 0 failed"
+ship ready.sh '#!/usr/bin/env bash' 'echo gh pr checks "$1" |' '  sh' 'echo gh pr checks "$1" | "$SHELL"' 'echo gh pr checks "$1" | (sh)' 'echo gh pr checks "$1" | tee >(sh) > /dev/null' \
+  'echo gh pr checks "$1" | source /dev/stdin' 'echo gh pr checks "$1" | ssh host' 'echo gh pr checks "$1" | ash' 'echo gh pr checks "$1" | fish'
+o="$(bash "$P" check "$S")"; is "check, a shell script whose echo of the words is run in eight ways that the search does not know is not found: count" "$(count "$o")" "11 passed, 0 failed"
+# A pipe into xargs, zsh, dash, or ksh runs what an echo prints, and a tab between the words is a blank.
+ship ready.sh '#!/usr/bin/env bash' 'echo "gh pr checks $1" | xargs env' 'echo "gh pr checks $1" | zsh' 'echo "gh pr checks $1" | dash' "printf 'gh pr checks %s\\n' \"\$1\" | /bin/ksh -s" \
+  "$(printf 'gh\tpr\tchecks "$1"')" "$(printf 'gh\t-R "$repo"\tpr\tstatus')" "$(printf '"$GH"\tpr\tchecks "$1"')"
+o="$(bash "$P" check "$S")"; is "check, a shell script of seven lines that each read the checks, through a pipe into xargs or a shell, or with tabs between the words: exit" "$?" 1
+at=1; for what in "a pipe into xargs" "a pipe into zsh" "a pipe into dash" "a pipe into ksh" "tabs between gh, pr, and checks" "tabs around an option of gh before pr status" "tabs after a variable in gh's place"; do
+  at=$((at + 1)); has "check, $what: line $at is printed" "$o" "^    skills/pr-ready/ready\.sh:$at:"
+done
+ship ready.py '#!/usr/bin/env python3' 'import subprocess, sys' "$(printf 'subprocess.run(["gh", "pr",\t"checks", sys.argv[1]])')"
+o="$(bash "$P" check "$S")"; has "check, a Python list with a tab between the two quoted words: the line is printed" "$o" "^    skills/pr-ready/ready\.py:3:subprocess\.run"
+# More of what the header lists as misread: a name that holds `check_runs`, and an echo of the words on a line that
+# holds, anywhere, the word `eval` or a pipe into a shell or into xargs.
+ship ready.sh '#!/usr/bin/env bash' 'check_runs=0' 'eval "$(ssh-agent -s)"; echo "then run gh pr checks yourself"' 'echo "see gh pr checks for the rest" | tee -a "$log" | xargs -I{} logger {}' 'echo "see gh pr checks for the rest"; ls | bash'
+o="$(bash "$P" check "$S")"; is "check, a shell script of four lines that read nothing and are misread as a call: exit" "$?" 1
+at=1; for what in "a variable named check_runs" "an echo of the words after an eval of something else" "an echo of the words whose output reaches xargs" "an echo of the words before a pipe into bash"; do
+  at=$((at + 1)); has "check, $what is misread: line $at is printed" "$o" "^    skills/pr-ready/ready\.sh:$at:"
+done
+ship ready.py '#!/usr/bin/env python3' 'def check_runs(pr):' '    return 0'
+o="$(bash "$P" check "$S")"; has "check, a Python function named check_runs is misread: the line is printed" "$o" "^    skills/pr-ready/ready\.py:2:def check_runs"
 done_well; mkdir -p "$W/tests/pr-ready"; printf '%s\n' '#!/bin/sh' '# a stand-in gh' 'echo "{\"mergeable\": \"MERGEABLE\"}"' > "$W/tests/pr-ready/test-ready.sh"
 printf '\nDo not write a loop over `gh pr checks`: the watcher reads `--json bucket`.\n' >> "$W/skills/pr-ready/SKILL.md"; git -C "$W" add -A; git -C "$W" commit -q -m "a test and a sentence"
 o="$(bash "$P" check "$S")"; is "check, the same words in a test's stand-in and in SKILL.md's prose: exit 0" "$?" 0
@@ -504,9 +534,18 @@ kept() { local n=0; while [[ ! -s "$S/session.pid" && $n -lt 300 ]]; do sleep 0.
 # holds it as a word of its own.
 left() { local line; line="$(ps -o command= -p "$1" 2>/dev/null)"; if [[ -n "$1" && ( "$line" == "$2" || "$line" == *" $2 "* ) ]]; then kill -9 "$1"; fi; }
 # A second signal while `run` waits for a session that ignores TERM must not end `run` before it has sent the KILL.
+# waited PID: waits for a `run` that launch started, for at most a minute, and sets rc to its exit. A `run` that is
+# still among this shell's running jobs then has not ended by itself: it is stopped here by its id with a KILL, and rc
+# says so, which fails the case. The header of the probe has the counts of a `run` that two signals left running.
+waited() {
+  local n=0
+  while { jobs -pr | grep -qx -- "$1"; } 2>/dev/null && [[ $n -lt 300 ]]; do sleep 0.2; n=$((n + 1)); done
+  if { jobs -pr | grep -qx -- "$1"; } 2>/dev/null; then kill -9 "$1"; wait "$1" 2>/dev/null; rc="none: still running a minute later, and stopped here with a KILL"
+  else wait "$1" 2>/dev/null; rc=$?; fi
+}
 for second in TERM HUP INT; do
   up; launch "$P" "$T/deaf"; kept
-  kill -s TERM "$runner"; sleep 1; kill -s "$second" "$runner" 2>/dev/null; wait "$runner" 2>/dev/null; is "run, stopped by TERM and a second later by $second, while its session ignores TERM: exit" "$?" 143
+  kill -s TERM "$runner"; sleep 1; kill -s "$second" "$runner" 2>/dev/null; waited "$runner"; is "run, stopped by TERM and a second later by $second, while its session ignores TERM: exit" "$rc" 143
   is "run, stopped by TERM and a second later by $second, while its session ignores TERM: the session is stopped all the same" "$(kill -0 "$session" 2>/dev/null && echo running || echo ended)" ended
   is "run, stopped by TERM and a second later by $second: once the session is gone, the file that held its id is gone" "$([[ -e "$S/session.pid" ]] && echo there || echo gone)" gone
   left "$session" "sleep 120"
@@ -548,15 +587,37 @@ is "run without its KILL, stopped before it kept the id of a session that ignore
 left "$session" "sleep 120"; is "the session that was left running is stopped by that id" "$(state "$session")" ended
 # An id in `session.pid` that a running process has may be the session of an earlier run, which is paid for: `run`
 # starts nothing and leaves the file.
-up; sleep 120 & other=$!; echo "$other" > "$S/session.pid"; : > "$T/started"
+# The stand-in's answer is one that `run` takes, so that only the id in the file can be what stops it with exit 3.
+printf '{"result": "pr-ready is on a branch.\\nCLAUDE_PR_NUMBER is unverified.", "session_id": "abc", "num_turns": 7, "is_error": false}\n' > "$T/answer"
+up; sleep 120 & other=$!; echo "$other" > "$S/session.pid"; echo "what an earlier run reported" > "$S/report.txt"; : > "$T/started"
 o="$(PATH="$T/bin:$PATH" bash "$P" run "$S" 2>&1)"; is "run on a state whose session.pid holds the id of a running process: exit 3" "$?" 3
 has "run on a state whose session.pid holds the id of a running process: names the id" "$o" "^$S/session\.pid holds the id $other, and a process with that id is running:$"
 has "run on a state whose session.pid holds the id of a running process: prints that process's command line" "$o" "^ +$other sleep 120$"
-has "run on a state whose session.pid holds the id of a running process: says that nothing was started" "$o" "may still be going, and is paid for\. Nothing was started\.$"
-has "run on a state whose session.pid holds the id of a running process: says how to go on where it is another program" "$o" "^If it is another program, the session has ended and its id was given out again: remove $S/session\.pid and start again\.$"
+has "run on a state whose session.pid holds the id of a running process: says that nothing was started, and whose a report in the state is" "$o" "may still be going, and is paid for\. Nothing was started, and a report\.txt in $S, if there is one, is that earlier run's\.$"
+has "run on a state whose session.pid holds the id of a running process: says how to stop the process where it is that session" "$o" "^If that command line holds $S/work, it is that session: stop it with \`kill $other\`, run \`ps -ww -o pid=,command= -p $other\` five seconds later, and use \`kill -9 $other\` if it still prints the line\. When it prints nothing, remove $S/session\.pid and start again\.$"
+has "run on a state whose session.pid holds the id of a running process: says to stop nothing where it is a claude program whose line does not hold the path" "$o" "^If it names a \`claude\` program and does not hold $S/work, stop nothing, and give the user the id and the line: it is UNVERIFIED that \`ps\` shows the prompt of a real session\.$"
+has "run on a state whose session.pid holds the id of a running process: says how to go on where it is any other program" "$o" "^If it is any other program, the session has ended and its id was given out again: remove $S/session\.pid and start again\.$"
 is "run on a state whose session.pid holds the id of a running process: nothing is started" "$(cat "$T/started")" ""
 is "run on a state whose session.pid holds the id of a running process: the file is left as it was" "$(cat "$S/session.pid" 2>/dev/null)" "$other"
+is "run on a state whose session.pid holds the id of a running process: the earlier run's report is left as it was" "$(cat "$S/report.txt" 2>/dev/null)" "what an earlier run reported"
 tidy "$other"; wait "$other" 2>/dev/null
+o="$(PATH="$T/bin:$PATH" bash "$P" run "$S" 2>&1)"; is "run on that state once that process has ended: the id stops nothing, so exit 0" "$?" 0
+hasnt "run on that state once that process has ended: the report is this run's, and not the earlier one's" "$(cat "$S/report.txt" 2>/dev/null)" "what an earlier run reported"
+# A file that holds anything but one id, a positive number, is not `run`'s writing. `run` shows what it holds and starts
+# nothing, and advises no `kill`: nothing in it is an id, and `kill 0` would signal the caller's own group of processes.
+up
+for name in 0 007 '12 34' '' abc 'two numbers on two lines'; do
+  held="$name"; [[ "$name" != two* ]] || held="$(printf '12\n34')"
+  if [[ -n "$held" ]]; then printf '%s\n' "$held" > "$S/session.pid"; else : > "$S/session.pid"; fi
+  : > "$T/started"
+  o="$(PATH="$T/bin:$PATH" bash "$P" run "$S" 2>&1)"; is "run on a state whose session.pid holds [$name]: exit 3" "$?" 3
+  has "run on a state whose session.pid holds [$name]: says that it holds no id" "$(head -n 1 <<<"$o")" "^$S/session\.pid does not hold one process id and nothing else, which is what \`run\` writes there\. Its [0-9]+ byte\(s\):$"
+  is "run on a state whose session.pid holds [$name]: shows what it holds" "$(sed -e '1d' -e '$d' <<<"$o")" "$(sed 's/^/    /' <<<"$held")"
+  has "run on a state whose session.pid holds [$name]: tells the reader to read the file and remove it" "$(tail -n 1 <<<"$o")" "^Nothing was started\. Nothing in that file is an id to look up or to signal: read it, remove $S/session\.pid, and start again\.$"
+  hasnt "run on a state whose session.pid holds [$name]: advises no kill" "$o" "kill -|kill [0-9]"
+  is "run on a state whose session.pid holds [$name]: nothing is started" "$(cat "$T/started")" ""
+  is "run on a state whose session.pid holds [$name]: the file is left as it was" "$(cat "$S/session.pid")" "$held"
+done
 
 echo "$pass passed, $fail failed"
 if [[ "$fail" -eq 0 ]]; then rm -rf "$T"; else echo "scratch folder left for reading: $T"; fi

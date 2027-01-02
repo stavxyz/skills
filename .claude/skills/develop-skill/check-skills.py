@@ -53,15 +53,23 @@ Usage:
       note on the word UNVERIFIED is printed only for a SKILL.md that
       changed. That note counts the word, as a word of its own
       (`CURRENCY_UNVERIFIED` is none), where Markdown shows it as text
-      and not as code, with or without a base. Code is a fenced block,
-      which opens on a line that starts with three or more backticks or
-      tildes, at any indentation, with no backtick after a run of
+      and not as code, with or without a base. One or two underscores
+      on each side of the word are emphasis and no part of a word
+      (`__UNVERIFIED__` is counted). Code is a fenced block, which
+      opens on a line that starts with three or more backticks or
+      tildes, at any indentation and after the markers of a list item
+      (`- `, `* `, `+ `, `1. `, `1) `), with no backtick after a run of
       backticks, and closes on a line that holds only a run of the same
       character at least as long (one that is never closed runs to the
-      end); and on a line outside such a block, what stands between a
-      run of backticks and the next run of the same length. A backtick
-      with no such partner hides nothing. So write the word bare where
-      it marks a claim.
+      end of the file, one in a list item too); and on a line outside
+      such a block, what stands between a run of backticks and the next
+      run of the same length. A backtick with no such partner hides
+      nothing. A fence behind the `>` of a block quote is not read as
+      one. The note miscounts these: a code span that runs over two
+      lines, a span that closes at the start of a line before another
+      span on that line, backticks written with a backslash, the word
+      in an HTML comment, and the word between three or more
+      underscores. So write the word bare where it marks a claim.
       A file git does not track yet, and is not told to ignore,
       counts as added. REF has to name a commit here and may not start
       with `-`: without one the answer is exit 3, and a REF that is behind
@@ -72,9 +80,17 @@ Usage:
       own reader knows the YAML these files use, not all of YAML. A
       tab is one place where it knows less: it names a tab in a value on
       the field's own line, and one on a later line that holds no quote
-      and does not begin inside a quoted value. A tab in a line's
-      indentation, and one on a later line that holds a quote, it does
-      not judge, and PyYAML refuses both outside quotes.
+      and does not begin inside a quoted value. A quoted value is what
+      this reader pairs as one: a quote opens it at the start of a line
+      or after a blank or one of `[{,:`, in the middle of plain text too
+      (`note: 6 " wide`, `note: get 'em`), and no line from there to the
+      quote that closes it is judged. Nor is any line below one that
+      opens a nested block of text (`note: |`, the same with a tag or an
+      anchor before the bar, and a bar alone on the line under its key,
+      indented further than the key), to the end of the field, a
+      sibling key among them. A tab in a
+      line's indentation, and one on a later line that holds a quote, it
+      does not judge either, and PyYAML refuses both outside quotes.
       It reads the files as they are in the checkout, committed or not,
       and changes nothing.
       Exit 0 when nothing failed, 1 when something did, 3 when REPO could
@@ -140,6 +156,11 @@ TOKENS_TEST = "tests/skill-bodies/test-no-positional-tokens.sh"
 TABLE = re.compile(r"\|\s*Skill\s*\|\s*Command\s*\|")   # the header row of the README's skills table
 UNDER_HEADER = re.compile(r"\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$")   # the row of dashes under a table's header row
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")   # a line that may open or close a fenced block of a Markdown file
+# A line that may open one: the fence may stand after the markers of a list item too, which a closing fence has none of.
+OPENS = re.compile(r"^[ \t]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*(`{3,}|~{3,})(.*)$")
+# What opens a block of text after a key or a dash of a nested map, or alone on the line after a key: the bar, with
+# a tag or an anchor before it (`!!str |`, `&n |`).
+BAR = r"(?:[!&][^ \t]*[ \t]+)*[|>][-+0-9]*[ \t]*"
 
 
 class Failed(Exception):
@@ -251,9 +272,10 @@ def stray_tab(written):
     value on the field's own line and then the lines after it, as they are written. A tab counts where it is not
     in the line's indentation and not in a comment, on a line that holds no quote character and does not begin
     inside a quoted value which a line before it opened: the lines after a field may be a map or a list, whose
-    quotes this reader pairs no further than that. The lines below one that opens a block of text (`note: |`) are
-    not judged, since a tab there is text."""
-    quote = ""
+    quotes this reader pairs no further than that. The lines below one that opens a block of text are not judged,
+    since a tab there is text: `note: |`, the same with a tag or an anchor before the bar (`note: !!str |`,
+    `note: &n |`), and a bar alone on the line under its key, indented further than the key."""
+    quote, under = "", -1
     for at, line in enumerate(written):
         began, char_at, end = quote, 0, len(line)
         while char_at < len(line):
@@ -271,13 +293,20 @@ def stray_tab(written):
             elif not quote and char in "\"'" and (char_at == 0 or line[char_at - 1] in " \t[{,:"):
                 quote = char
             char_at += 1
-        if not at or began:
-            continue
         told = line[:end].lstrip(" \t")
-        if "\t" in told and not re.search("[\"']", line):
-            return True
-        if re.search(r"[:-][ \t]+[|>][-+0-9]*[ \t]*$", told):
-            return False
+        indent = len(line) - len(line.lstrip(" \t"))
+        if at and not began:
+            if "\t" in told and not re.search("[\"']", line):
+                return True
+            if re.search(r"[:-][ \t]+" + BAR + "$", told) or (-1 < under < indent and re.fullmatch(BAR, told)):
+                return False
+        # under is the indentation of the last line that is a key with nothing after it, or -1: the field's own line
+        # where it holds no value, which is a key at no indentation, and a later `name:`. A blank line and a comment
+        # between such a key and its bar change nothing.
+        if not at:
+            under = -1 if told.strip(" \t") else 0
+        elif told.strip(" \t"):
+            under = indent if not began and not quote and told.rstrip(" \t").endswith(":") else -1
     return False
 
 
@@ -650,23 +679,33 @@ def check_scripts(skill):
     return out
 
 
-def prose_lines(text):
-    """(number, line) for each line of a Markdown text that is in no fenced block. A block opens on a line that
+def fenced(text):
+    """(number, line, opened) for each line of a Markdown text: opened is 0 for a line in no fenced block, and for a
+    line of one, its fences among them, the number of the line that opened it. A block opens on a line that
     starts with three or more backticks or tildes, at any indentation, since a block inside a list item is
     indented by the item's own (so a line indented four spaces at the top level, which Markdown takes for code of
-    another kind, opens one here too). A line with a backtick after its run of backticks is no opener: it is code
+    another kind, opens one here too), and after the markers of a list item, where the item opens with the block
+    (`- ```text`). A line with a backtick after its run of backticks is no opener: it is code
     within a line. The block closes on a line that holds only a run of the same character, at least as long, and
-    one that is never closed runs to the end, which is how it is rendered."""
-    fence = ""
+    one that is never closed runs to the end of the text here, one that a list item holds too. A fence behind the
+    `>` of a block quote is not read."""
+    fence, opened = "", 0
     for number, line in enumerate(text.split("\n"), 1):
-        found = FENCE.match(line)
+        found = (FENCE if fence else OPENS).match(line)
         if fence:
+            yield number, line, opened
             if found and found.group(1).startswith(fence) and not found.group(2).strip():
                 fence = ""
         elif found and not (found.group(1)[0] == "`" and "`" in found.group(2)):
-            fence = found.group(1)
+            fence, opened = found.group(1), number
+            yield number, line, opened
         else:
-            yield number, line
+            yield number, line, 0
+
+
+def prose_lines(text):
+    """(number, line) for each line of a Markdown text that is in no fenced block, as fenced reads them."""
+    return [(number, line) for number, line, opened in fenced(text) if not opened]
 
 
 def outside_code(line):
@@ -764,8 +803,14 @@ def check_strays(plugin, skills, readme, table):
                 out.append(("README.md", f"has {what.format(found.group(1))}, and skills/{found.group(1)} holds no skill"))
     if table is None:
         if there:
+            # For the message only: the first header row that a fenced block holds, and the line that opened the block.
+            lines = readme.split("\n")
+            hidden = next(((number, opened) for number, line, opened in fenced(readme) if opened and TABLE.match(line)
+                           and UNDER_HEADER.match("".join(lines[number:number + 1]))), None)
+            where = f". Line {hidden[0]} holds such a header row inside the fenced block that opens on line {hidden[1]}" if hidden else ""
             out.append(("README.md", "has no skills table: no line opens `| Skill | Command |` with a row of dashes under it,"
-                                     " outside a fenced block. That is the header row under which each plugin skill has its row"))
+                                     " outside a fenced block. That is the header row under which each plugin skill has its row"
+                                     + where))
         return out
     # A row for a project skill is no stray. A bold first cell in a table of another kind is not read at all.
     return out + [("README.md", f"has a row for `{name}` in its skills table, and skills/{name} holds no skill") for name in table if name not in known]
@@ -798,10 +843,11 @@ def check_manifests(repo, plugin_name, skills):
 def unverified(text):
     """The number of each line that holds the word UNVERIFIED outside code, once for each time it does. In code,
     which is a fenced block or a stretch between backticks as prose_lines and outside_code read them, a text names
-    the word (an instruction to write it, a template of a report). Part of a longer word is not the word."""
+    the word (an instruction to write it, a template of a report). Part of a longer word is not the word. One or
+    two underscores on each side of it are emphasis as Markdown writes it, and no part of a word."""
     on = []
     for number, line in prose_lines(text):
-        on += [number] * len(re.findall(r"\bUNVERIFIED\b", outside_code(line)))
+        on += [number] * len(re.findall(r"(?<!\w)_{0,2}UNVERIFIED_{0,2}(?!\w)", outside_code(line)))
     return on
 
 

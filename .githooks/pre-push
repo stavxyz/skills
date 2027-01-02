@@ -86,10 +86,16 @@ fail() { printf '✗ pre-push blocked: %s\n' "$1" >&2; exit 1; }
 #
 # The local ref is written as it was given to git, so it may hold spaces
 # (`work@{0 minutes ago}`): the id is not the line's second word. A remote ref
-# and an id hold no space, so the id is the third word from the line's end. A
-# line of two or three words is not one git writes, and its second word is read,
-# as it was before the line was read whole. The last line is read also where
-# nothing ends it, which happens only by hand.
+# and an id hold no space, so the id is the third word from the line's end. Of
+# a line of two or three words the second word is read, as it was before the
+# line was read whole. Git writes such a line in one case that was seen (git
+# 2.55.0, on 2027-01-01): a local ref that holds a newline is written as it was
+# given, so over two lines, and each is read here as a line of its own. A push
+# whose source holds a newline is therefore refused where a word read that way
+# names no commit, as `minutes` does in `work@{0 minutes<newline>ago}`,
+# whatever the commit it sends holds. That is a limit of this hook, which reads
+# lines and cannot tell where such a record ends. The last line is read also
+# where nothing ends it, which happens only by hand.
 commits=""
 sent=0
 if [ ! -t 0 ]; then

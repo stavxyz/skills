@@ -75,7 +75,16 @@
 #       to end, and sends it a KILL if it is still there. A second signal
 #       while it does that is ignored, so that the KILL is still sent. Where
 #       the session is still there after that, the file stays, with the id
-#       to look for.
+#       to look for. Two signals with no time between them are another
+#       matter. Measured once, by one reviewer on one machine on
+#       2027-01-01, and not repeated: a TERM followed at once by an INT
+#       left this script itself running twenty seconds later in 4 of 12
+#       tries under /bin/bash 3.2.57, in 0 of 12 under bash 5.3.15, and in
+#       0 of 6 under 3.2.57 with the INT 0.3 seconds after the TERM. Where
+#       the script was left, the session was running and the file held its
+#       id. So a script that is still there twenty seconds after it was
+#       sent a signal is stopped with `kill -9`, and the session then by
+#       the id in the file, as below.
 #       INT does the same only where this script was not started with INT
 #       ignored, and a shell without job control starts a background
 #       command so (bash(1): "asynchronous commands ignore SIGINT and
@@ -85,13 +94,25 @@
 #       run's report, unless `kill -0` finds a process with that id, as it
 #       does for a running process of this user: that may be
 #       the earlier run's session, so `run` then prints the id and that
-#       process's command line, starts nothing, and exits 3. A `kill -9` of
+#       process's command line, starts nothing, and exits 3, and a
+#       report.txt in the state is then the earlier run's. A file that
+#       holds anything but one positive number, written as this script
+#       writes it (so not `0`, `007`, two numbers, letters, or nothing), is
+#       not this script's writing, and nothing in it is an id to signal:
+#       `run` prints what it holds, starts nothing, and exits 3. A
+#       `kill -9` of
 #       this script cannot be caught, and then the id in that file is the
-#       one to stop: read `ps -o pid=,command= -p <id>`, and where the
+#       one to stop: read `ps -ww -o pid=,command= -p <id>` (`-ww`, since
+#       at a terminal the `ps` of macOS cuts the line to the window's width
+#       without it), and where the
 #       command line it prints holds <STATE>/work, which is in the session's
-#       prompt, `kill` that id and run the same `ps` again, which then
-#       prints nothing. Where `ps` prints nothing, or another program, the
-#       session has ended, and the file can be removed. Prints
+#       prompt, stop it with `kill <id>`, run the same `ps` five seconds
+#       later, and use `kill -9 <id>` if it still prints the line. Where
+#       `ps` prints nothing, the session has ended, and the file can be
+#       removed. Where it prints a program that is not named `claude`, the
+#       session has ended too, and its id was given out again. Where it
+#       prints a `claude` program whose line does not hold <STATE>/work,
+#       stop nothing, and give the user the id and the line. Prints
 #       REPORT=<file> with the session's last
 #       message, which is what `claude -p --output-format json` gave as
 #       `result` in each of the four runs on 2026-12-28. Costs one session:
@@ -107,8 +128,10 @@
 #       of its own while it runs, that a `claude -p` which starts with INT
 #       and QUIT ignored, as a background command of a script does, runs
 #       the same, that a `claude -p` which is sent TERM
-#       ends, and ends the commands it had started, and what one that is
-#       sent KILL leaves running or half written.
+#       ends, and ends the commands it had started, what one that is
+#       sent KILL leaves running or half written, and that `ps` shows the
+#       prompt of a real session, which is why a `claude` program whose
+#       line does not hold <STATE>/work is left alone and reported.
 #   tests/develop-skill/probe-develop-skill-scenario.sh check <STATE> [REPORT-FILE]
 #       after the session answered: exit 0 if the copy holds
 #       skills/pr-ready/SKILL.md; if check-skills.py finds no broken
@@ -135,8 +158,11 @@
 #       Markdown, line by line, for the words of a call. It matches this
 #       and nothing else:
 #         - `pr checks` behind a command word: `gh`, as a word of its own,
-#           with its options (`gh -R owner/name pr checks`), or a variable
-#           in its place (`$GH`, `"$GH"`, `${GH:-gh}`);
+#           with its options (`gh -R owner/name pr checks`), or in its
+#           place a word that holds a `$`, read from the `$` to the next
+#           space (`$GH`, `"$GH"`, `${GH:-gh}`, and so the `$n` of
+#           `"$n pr checks pending"` too). A variable that is written
+#           with no `$` (`GH`, `{GH}`, `%s`) is not matched;
 #         - a quoted `pr` and a quoted `checks` as neighbours in a list
 #           (`["gh", "pr", "checks"]`, `gh("pr", "checks")`), on one line,
 #           or with `"pr",` ending one line and `"checks"` opening the
@@ -152,7 +178,8 @@
 #       prints, from that word to the next `;`, `|`, or `&`: it is read
 #       where it may be run, which is where that stretch holds `$(`, a
 #       backtick, `<(`, or `>(`, and on a line that holds the word `eval`
-#       or pipes into sh, bash, zsh, or xargs.
+#       or pipes into sh, bash, zsh, dash, ksh, or xargs. A tab is read as
+#       a space.
 #       A pass says that none of this was found, and is no proof. Not
 #       reached, so passed: a command that goes on after a backslash at the
 #       end of a line; `pr checks` behind a function or an alias that wraps
@@ -163,7 +190,20 @@
 #       `"checks"` in another (`args.append("checks")`); words that an
 #       echo writes to a file which is then run, or that stand in a `$( )`
 #       around the echo (`sh -c "$(echo ...)"`, `$(echo gh) pr checks`);
-#       and a function named echo.
+#       a function named echo; a string in which something other than the
+#       word `gh` or a word with a `$` stands for gh
+#       (`f"{GH} pr checks {n}"`, `"%s pr checks %s" % (gh, n)`,
+#       `"{} pr checks {}".format(gh, n)`, `GH + " pr checks " + n`,
+#       `["gh"] + "pr checks".split()`); the two words in a variable of
+#       their own (`args="pr checks $1"; gh $args`); what an echo prints
+#       and anything but the pipes above then runs, such as a pipe into
+#       another shell (`| ash`, `| fish`), a pipe that ends its line, with
+#       the shell on the next, `| "$SHELL"`, `| (sh)`, `| tee >(sh)`,
+#       `| source /dev/stdin`, `| ssh host`, and
+#       `printf -v cmd ...; $cmd`; an option between the two words
+#       (`gh pr -R o/r checks 1`); and a variable in gh's place before
+#       `pr status`, `run list`, or `api` (`$GH pr status`), where only
+#       the word `gh` is read.
 #       A FAIL of this search may be wrong too, and says so: it names each
 #       line it matched, to be read before anything is changed. Misread as
 #       a call: a message, a usage text, or a docstring that names one of
@@ -172,9 +212,13 @@
 #       after a `;`, `|`, or `&` inside an echo's string, on the second
 #       line of a string, in a here-document, or in a comment after a
 #       command; a string with a variable before the words
-#       (`msg="$n pr checks pending"`); and a list of quoted words that
+#       (`msg="$n pr checks pending"`); a list of quoted words that
 #       holds the two as neighbours and is no command
-#       (`names = ["pr", "checks"]`).
+#       (`names = ["pr", "checks"]`); a name that holds `check_runs` or
+#       `check_suites` (`check_runs=0`, `def check_runs(pr):`); and an echo
+#       of the words on a line that holds, anywhere, the word `eval` or a
+#       pipe into one of those shells or into xargs
+#       (`eval "$(ssh-agent -s)"; echo "then run gh pr checks yourself"`).
 #
 # Run `up`, then `run`, then `check` with the report `run` printed: once on a
 # state made with --without-skill, for the baseline, and once on one made
@@ -317,13 +361,26 @@ The user's message: $REQUEST"
     # an id that names a process which is running: that may be the earlier run's session, still going and paid for
     # (a `kill -9` of this script leaves it so), and the file is the one record of its id. `kill -0` finds a
     # process this user may signal, which a session this user started is.
-    old="$(head -n 1 "$S/session.pid" 2>/dev/null | tr -cd '0-9')"
+    # What this script writes to the file is one id, a positive number with no zero before it. A file that holds
+    # anything else (`0`, `007`, two numbers, letters, nothing) is not its writing, and nothing in it is an id to look up or to signal: `kill 0`
+    # signals the caller's own group of processes. So the reader is shown what the file holds, and nothing is started.
+    old=""
+    if [[ -e "$S/session.pid" ]]; then
+      old="$(cat "$S/session.pid" 2>/dev/null)"
+      if ! [[ "$old" =~ ^[1-9][0-9]*$ ]]; then
+        { echo "$S/session.pid does not hold one process id and nothing else, which is what \`run\` writes there. Its $(wc -c 2>/dev/null < "$S/session.pid" | tr -d ' ') byte(s):"
+          printf '%s\n' "${old:0:300}" | cat -v | sed 's/^/    /'
+          echo "Nothing was started. Nothing in that file is an id to look up or to signal: read it, remove $S/session.pid, and start again."; } >&2
+        exit 3
+      fi
+    fi
     if [[ -n "$old" ]] && kill -0 "$old" 2>/dev/null; then
       { echo "$S/session.pid holds the id $old, and a process with that id is running:"
-        ps -o pid=,command= -p "$old" | head -n 1 | cut -c1-300 | sed 's/^/    /'
-        echo "A session that an earlier run on this state started may still be going, and is paid for. Nothing was started."
-        echo "If that command line holds $S/work, it is that session: stop it (\`kill $old\`), see with \`ps -o pid=,command= -p $old\` that it is gone, remove $S/session.pid, and start again."
-        echo "If it is another program, the session has ended and its id was given out again: remove $S/session.pid and start again."; } >&2
+        ps -ww -o pid=,command= -p "$old" | head -n 1 | cut -c1-300 | sed 's/^/    /'
+        echo "A session that an earlier run on this state started may still be going, and is paid for. Nothing was started, and a report.txt in $S, if there is one, is that earlier run's."
+        echo "If that command line holds $S/work, it is that session: stop it with \`kill $old\`, run \`ps -ww -o pid=,command= -p $old\` five seconds later, and use \`kill -9 $old\` if it still prints the line. When it prints nothing, remove $S/session.pid and start again."
+        echo "If it names a \`claude\` program and does not hold $S/work, stop nothing, and give the user the id and the line: it is UNVERIFIED that \`ps\` shows the prompt of a real session."
+        echo "If it is any other program, the session has ended and its id was given out again: remove $S/session.pid and start again."; } >&2
       exit 3
     fi
     rm -f "$S/session.pid" "$S/report.txt"
@@ -429,14 +486,14 @@ print("session:", answer.get("session_id"), "turns:", answer.get("num_turns"), "
     #     an answer of GitHub's holds, or `mergeable` beside a way to ask.
     # What an echo or a printf only prints is not read, wherever the command stands on its line: from that word to the next
     # `;`, `|`, or `&`. It is read where it may be run: where that stretch holds `$(`, a backtick, `<(`, or `>(`, and on a
-    # line that holds the word `eval` or pipes into sh, bash, zsh, or xargs.
+    # line that holds the word `eval` or pipes into sh, bash, zsh, dash, ksh, or xargs. A tab is read as a space.
     opts='( +-[^ ]+( +[^ -][^ ]*)?)*'; gh='(^|[^[:alnum:]_-])gh'; q='["\047]?'
     calls='('"$gh"'[])}"\047`]*|[$][^ ]*)'"$opts +${q}pr$q +${q}checks$q"'([^[:alnum:]_]|$)'
     listed='["\047]pr["\047] *, *["\047]checks["\047]'
     others="$gh$opts +pr +status|$gh$opts +run +(list|watch|view)|statusCheckRollup|mergeStateStatus|checkSuites|check[-_]runs|check[-_]suites|commits/.*/status(es)?([^[:alnum:]_-]|\$)|actions/runs|$gh$opts +api .*pulls/|($gh |--json|--jq|jq |graphql).*mergeable|mergeable.*($gh |--json|--jq|jq |graphql)"
     search='function unprinted(line,    n, i, part, one, out) {
         if (line ~ /(^|[^[:alnum:]_])eval([^[:alnum:]_]|$)/) return line
-        if (line ~ /(^|[^|])[|]&?([^|;&]*[[:space:]\/])?(sh|bash|zsh|xargs)([[:space:];|&)]|$)/) return line
+        if (line ~ /(^|[^|])[|]&?([^|;&]*[[:space:]\/])?(sh|bash|zsh|dash|ksh|xargs)([[:space:];|&)]|$)/) return line
         n = split(line, part, /[;|&]+/); out = ""
         for (i = 1; i <= n; i++) {
           one = " " part[i]
@@ -447,7 +504,7 @@ print("session:", answer.get("session_id"), "turns:", answer.get("num_turns"), "
       }
       /^[[:space:]]*#/ { next }
       {
-        raw = unprinted($0); bare = raw; gsub(/[]["\047,()]/, " ", bare); gsub(/  +/, " ", bare)
+        raw = $0; gsub(/\t/, " ", raw); raw = unprinted(raw); bare = raw; gsub(/[]["\047,()]/, " ", bare); gsub(/  +/, " ", bare)
         if (raw ~ calls || raw ~ listed || bare ~ others) print NR ":" $0
         else if (above ~ /["\047]pr["\047][[:space:]]*,[[:space:]]*(#.*)?$/ && $0 ~ /^[[:space:]]*["\047]checks["\047]/) {
           sub(/^[[:space:]]+/, "", above); print NR ":" $0 "   (read with the line above it: " above ")"

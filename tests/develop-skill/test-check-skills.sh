@@ -337,6 +337,36 @@ metadata:
     a$(printf '\t')b
   owner: someone"
 both "a tab in a block of text of a nested map" 0
+# A block of text may open with a tag or an anchor before the bar, and with the bar alone on the line under its key.
+# Before this script's own reader knew those, it named the tab in each where PyYAML is not installed.
+# blocked LABEL LINE...: a nested map whose `note` opens a block of text with the lines given, above a line of that
+# text which holds a tab and a sibling key. It is read with PyYAML, without it, and by the system's own python3.
+blocked() {
+  local label="$1"; shift
+  mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+metadata:
+$(printf '  %s\n' "$@")
+    a$(printf '\t')b
+  owner: someone"
+  both "$label" 0
+  if [[ -x /usr/bin/python3 ]]; then o="$(/usr/bin/python3 "$C" check "$R" 2>&1)"; is "$label, under the system's own python3: exit" "$?" 0; fi
+}
+blocked "a tab in a block of text that opens with a tag before the bar" 'note: !!str |'
+blocked "a tab in a block of text that opens with an anchor before the bar" 'note: &n |'
+blocked "a tab in a block of text that opens with an anchor and a tag before the bar" 'note: &n !!str |-'
+blocked "a tab in a block of text whose bar is alone on the line under its key" 'note:' '  |'
+blocked "a tab in a block of text whose bar is alone under its key, with a comment between them" 'note:' '  # the text' '  |'
+mk; edit skills/alpha/SKILL.md "description: Use when the first letter is wanted." "description: Use when
+  |
+  the first$(printf '\t')letter is wanted."
+both "a bar alone on a line of plain text opens no block of text: the tab under it is named" 1 "skills/alpha	the value of \`description\` holds a tab outside quotes"
+mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
+metadata:
+  note:
+  |
+  a$(printf '\t')b"
+o="$(PYTHONPATH="$T/noyaml" python3 "$C" check "$R" 2>&1)"; is "a bar alone that is indented no further than its key opens no block of text, without PyYAML: the tab under it is named, so exit" "$?" 1
+has "a bar alone that is indented no further than its key, without PyYAML: named" "$o" "^FAIL	skills/alpha	the value of \`metadata\` $later"
 mk; edit skills/alpha/SKILL.md "name: alpha" "name: alpha
 metadata:
   owner: someone # a comment with a$(printf '\t')tab in it"
@@ -456,11 +486,12 @@ mk; mkdir "$R/skills/gamma/references"; printf '%s\n' 'Field two: awk "{print $2
 broken "a positional token in a Markdown file in a folder of the skill" "skills/gamma/references/guide.md	line 1 holds a positional token\. Claude Code replaces one in a SKILL\.md"
 mk; printf '%s\n' 'Print field two with `awk "{print $2}"`.' >> "$R/skills/gamma/SKILL.md"
 run "$R"; has "a positional token in a SKILL.md: what Claude Code does with it is stated, from its page" "$o" "^FAIL	skills/gamma/SKILL.md	line 7 holds a positional token, which Claude Code replaces with an argument of the call: escape it with a backslash$"
-# Without grep the test finds nothing. It says so with exit 2, which the checker takes for "could not tell".
+# With no grep on the PATH of whoever runs the check, the test searches all the same: it looks grep up on the system's
+# default PATH. Before it did, the search did not run here, and the check said that it could not tell (exit 3).
 mkdir "$T/nogrep"; for tool in git dirname; do printf '%s\n' '#!/bin/sh' "exec $(command -v "$tool") \"\$@\"" > "$T/nogrep/$tool"; done
 printf '%s\n' '#!/bin/sh' "exec $BASH \"\$@\"" > "$T/nogrep/bash"; chmod +x "$T/nogrep/git" "$T/nogrep/dirname" "$T/nogrep/bash"
-o="$(PATH="$T/nogrep" "$PY" "$C" check "$R" 2>&1)"; is "no grep for the test that looks for the tokens, over a body that holds one: exit 3, and not a pass" "$?" 3
-has "no grep for the test that looks for the tokens: said in the verdict" "$(tail -n 1 <<<"$o")" "^VERDICT: error \(tests/skill-bodies/test-no-positional-tokens\.sh could not tell \(exit 2\): .*grep: command not found"
+o="$(PATH="$T/nogrep" "$PY" "$C" check "$R" 2>&1)"; is "no grep on the PATH of whoever runs the check, over a body that holds a token: the search runs all the same, so exit" "$?" 1
+has "no grep on the PATH of whoever runs the check: the token is named" "$o" "^FAIL	skills/gamma/SKILL.md	line 7 holds a positional token"
 mk; printf '%s\n' '#!/usr/bin/env bash' 'echo "ok: no positional tokens in 0 skill bodies"' > "$R/tests/skill-bodies/test-no-positional-tokens.sh"
 run "$R"; is "a test for the tokens that says it read another number of files: exit 3" "$rc" 3
 has "a test for the tokens that says it read another number of files: said" "$o" "^VERDICT: error \(tests/skill-bodies/test-no-positional-tokens\.sh exited 0 without saying that it read 4 file\(s\): ok: no positional tokens in 0 skill bodies\)$"
@@ -496,6 +527,18 @@ for options in -q -x -w '--include=*.txt'; do
 done
 o="$(GREP_OPTIONS=-q python3 "$C" check "$R" 2>&1)"; is "a positional token in a body, with GREP_OPTIONS=-q around the check: exit" "$?" 1
 has "a positional token in a body, with GREP_OPTIONS=-q around the check: named" "$o" "^FAIL	skills/gamma/SKILL.md	line 7 holds a positional token"
+# Nor does a grep of the caller's do the searching. A grep first on PATH, a function that a startup file defines, and a
+# function that the shell around the test exports each say that no line matched, and the token is found all the same.
+mkdir "$T/fakegrep"; printf '%s\n' '#!/bin/sh' 'exit 1' > "$T/fakegrep/grep"; chmod +x "$T/fakegrep/grep"
+printf '%s\n' 'grep() { return 1; }' > "$T/grepfn.sh"
+o="$(PATH="$T/fakegrep:$PATH" "$BASH" "$ROOT/tests/skill-bodies/test-no-positional-tokens.sh" "$R/skills/gamma/SKILL.md" 2>&1)"; is "the test for the tokens, with a grep first on PATH that matches nothing, given a token: exit 1" "$?" 1
+has "the test for the tokens, with a grep first on PATH that matches nothing: the line is named" "$o" "^7:Read "
+o="$(BASH_ENV="$T/grepfn.sh" "$BASH" "$ROOT/tests/skill-bodies/test-no-positional-tokens.sh" "$R/skills/gamma/SKILL.md" 2>&1)"; is "the test for the tokens, with a startup file that defines a function named grep, given a token: exit 1" "$?" 1
+has "the test for the tokens, with a startup file that defines a function named grep: the line is named" "$o" "^7:Read "
+o="$(grep() { return 1; }; export -f grep; "$BASH" "$ROOT/tests/skill-bodies/test-no-positional-tokens.sh" "$R/skills/gamma/SKILL.md" 2>&1)"; is "the test for the tokens, with a function named grep that the shell around it exports, given a token: exit 1" "$?" 1
+has "the test for the tokens, with a function named grep that the shell around it exports: the line is named" "$o" "^7:Read "
+o="$(PATH="$T/fakegrep:$PATH" python3 "$C" check "$R" 2>&1)"; is "a positional token in a body, with a grep first on PATH that matches nothing around the check: exit" "$?" 1
+has "a positional token in a body, with a grep first on PATH that matches nothing around the check: named" "$o" "^FAIL	skills/gamma/SKILL.md	line 7 holds a positional token"
 # Where the search did not read every file, what it found in the ones it read is printed with the error.
 o="$(bash "$ROOT/tests/skill-bodies/test-no-positional-tokens.sh" "$R/skills/gamma/SKILL.md" "$T/no-such-file.md" 2>&1)"; is "the test for the tokens, given a file with a token and one that is not there: exit 2" "$?" 2
 has "the test for the tokens, given a file with a token and one that is not there: says the search did not read every file" "$o" "^ERROR: the search did not read every file \(grep exit 2\), so nothing says that these files hold no positional token$"
@@ -575,6 +618,20 @@ mk; above 'A row is written so:' '' '~~~' '| Skill | Command |' '| --- | --- |' 
 run "$R"; is "the same example in a block fenced with tildes: exit" "$rc" 0
 mk; above '1. A row is written so:' '' '     ```markdown' '| Skill | Command |' '| --- | --- |' '| **example** | `/acme:example` |' '     ```' ''
 run "$R"; is "the same example in a block whose fences are indented under a list item: exit" "$rc" 0
+# A list item may open with the block, so that the fence stands after the item's marker. Read as no fence, the line
+# that closes the block opened one that ran to the end, and the table below it was not found.
+mk; above '- ```text' '  /plugin install acme@acme' '  ```' '- From a checkout.' ''
+run "$R"; is "a list item that opens with a fenced block and closes it, above the table: exit" "$rc" 0
+is "a list item that opens with a fenced block, above the table: every skill's row is found" "$o" "VERDICT: no convention broken that a command can check, in 4 skill(s)"
+mk; above '1. ~~~' '   /plugin install acme@acme' '   ~~~' '2) ```text' '   /acme:alpha' '   ```' '- * ```' '    nested' '    ```' ''
+run "$R"; is "numbered items and a nested item that open with a fenced block, above the table: exit" "$rc" 0
+is "numbered items and a nested item that open with a fenced block: every skill's row is found" "$o" "VERDICT: no convention broken that a command can check, in 4 skill(s)"
+mk; above '- ```text' '  | Skill | Command |' '  | --- | --- |' '  ```' ''
+run "$R"; is "an example of the header row in a block that a list item opens with, above the table: exit" "$rc" 0
+# A fence that nothing closes runs to the end, as the usage text says, so the table below it is in the block.
+mk; above '```bash' 'gh pr view' ''
+broken "a fenced block above the table that nothing closes" "README.md	has no skills table: no line opens \`\| Skill \| Command \|\` with a row of dashes under it, outside a fenced block\."
+has "a fenced block above the table that nothing closes: the message names the header row it holds, and the line the block opened on" "$o" "^FAIL	README.md	has no skills table: .* has its row\. Line 4 holds such a header row inside the fenced block that opens on line 1$"
 mk; above '| Skill | Command | is how the header row of the table below opens.' ''
 run "$R"; is "the header row's words at the start of a sentence above the table: exit" "$rc" 0
 is "the header row's words at the start of a sentence above the table: nothing is said of it" "$o" "VERDICT: no convention broken that a command can check, in 4 skill(s)"
@@ -586,9 +643,11 @@ mk; edit README.md '| Skill | Command |' '```
 | Skill | Command |'; edit README.md '| **delta** | `/acme:delta` |' '| **delta** | `/acme:delta` |
 ```'
 broken "a README whose only table of skills is in a fenced block" "README.md	has no skills table: no line opens \`\| Skill \| Command \|\` with a row of dashes under it, outside a fenced block\."
+has "a README whose only table of skills is in a fenced block: the message names the header row, and the line the block opened on" "$o" "^FAIL	README.md	has no skills table: .* has its row\. Line 2 holds such a header row inside the fenced block that opens on line 1$"
 mk; edit README.md '| --- | --- |
 ' ''
 broken "a README whose header row has no row of dashes under it" "README.md	has no skills table: no line opens \`\| Skill \| Command \|\` with a row of dashes under it"
+lacks "a README whose header row has no row of dashes under it: no fenced block is named, since none holds a header row" "$o" "fenced block that opens"
 # The header row may be spaced in any way, as the usage text says.
 mk; edit README.md '| Skill | Command |' '|Skill|Command|'; edit README.md '| --- | --- |' '|---|:--|'
 run "$R"; is "a header row and a row of dashes written without spaces: exit" "$rc" 0
@@ -891,6 +950,13 @@ noted "a run of backticks with no run of the same length after it hides nothing:
 noted "a single backtick with no partner hides nothing" "1 time\(s\), on line\(s\) 7" 'One ` alone, then UNVERIFIED: how long a token lasts.'
 noted "the word as part of a longer word is not the word" "" 'Set CURRENCY_UNVERIFIED=1, or UNVERIFIED_CLAIMS, and go on.'
 noted "the word with a colon, in bold, and in brackets is the word" "3 time\(s\), on line\(s\) 7" 'UNVERIFIED: one. **UNVERIFIED** two. (UNVERIFIED) three.'
+noted "the word between single underscores, which is emphasis, is the word" "1 time\(s\), on line\(s\) 7" '_UNVERIFIED_: how long a token lasts.'
+noted "the word between double underscores is the word, counted once" "1 time\(s\), on line\(s\) 7" '__UNVERIFIED__: how long a token lasts.'
+noted "both on one line are counted once each, and a longer word beside them is not" "2 time\(s\), on line\(s\) 7" 'Say _UNVERIFIED_ or __UNVERIFIED__, and never MY_UNVERIFIED_.'
+noted "a list item that opens with a fenced block: the word in the block is not counted, and the claim after the block is" "1 time\(s\), on line\(s\) 10" \
+  '- ```text' '  Claims: <its source, or UNVERIFIED>' '  ```' 'UNVERIFIED: how long a token lasts.'
+noted "a numbered item that opens with a block fenced with tildes: the same" "1 time\(s\), on line\(s\) 10" '1. ~~~' '   Claims: UNVERIFIED' '   ~~~' 'UNVERIFIED: how long a token lasts.'
+noted "a list item whose text opens with code within a line opens no block: the claim after it is counted" "1 time\(s\), on line\(s\) 8" '- ```gh pr view``` prints it.' 'UNVERIFIED: how long a token lasts.'
 # A SKILL.md git does not track yet changed since any base, and so did nothing else of a new skill.
 mk; mkdir "$R/skills/eta"; printf '%s\n' '---' 'name: eta' 'description: Use when the seventh letter is wanted.' '---' 'UNVERIFIED: that there is a seventh letter.' > "$R/skills/eta/SKILL.md"
 run --base main "$R"; has "with a base, a SKILL.md git does not track yet gets the note" "$o" "^note	skills/eta	SKILL.md holds the word UNVERIFIED 1 time\(s\)"
@@ -1180,6 +1246,10 @@ hookin "bad@{0 work ago} $bad refs/heads/n5 $zeros"; is "hook, a line whose loca
 has "hook, a line whose local ref holds spaces and a word that names another commit: the commit the id names is the one judged" "$o" "is broken in the pushed commit $bad\.$"
 hookin "bad@{0 $zeros ago} $bad refs/heads/n6 $zeros"; is "hook, a line whose local ref holds a word of zeros: it is no deletion, so exit" "$rc" 1
 hookin "work^{/the hook and} $good refs/heads/n3 $zeros"; is "hook, a line whose local ref is a search for a commit's message: exit" "$rc" 0
+# A local ref that holds a newline is written by git over two lines, and each is read as a line of its own. The push is
+# refused whatever its commit holds: that is the limit which the hook's comment states, pinned here.
+hookin "work@{0 minutes" "ago} $good refs/heads/n7 $zeros"; is "hook, a local ref that holds a newline, for a commit that keeps every convention: the push is refused, so exit" "$rc" 1
+is "hook, a local ref that holds a newline: the word read as its id is the one named" "$o" "✗ pre-push blocked: minutes, which this push sends, names no commit here, so nothing says that it keeps the conventions."
 # A line shorter than git's is read as it was: one word is not counted, and of two or three the second is the id.
 g -C "$R" switch -q bad
 hookin "work"; is "hook, one word on stdin, from a HEAD that breaks a convention: it is no line of git's, so HEAD is judged" "$rc" 1

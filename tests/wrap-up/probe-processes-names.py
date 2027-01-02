@@ -56,20 +56,60 @@ class CouldNot(Exception):
     """The probe could not run."""
 
 
+STARTED = []    # every process the probe has started
 STARTING = []   # holds a mark while a process is being started, and from when the probe begins to stop them all
 WAITING = []    # the signals that arrived meanwhile
 
 
 def stopped(signum, _frame):
-    """Ends the probe as an exit, so that the processes it started are stopped on the way
-    out. While a process is being started the signal waits: an exit raised between the
-    start of a process and the note of its pid would leave that process running, on no
+    """Ends the probe as an exit, with every process it started stopped first: the exit alone
+    would leave them running where it is raised just as the probe is about to stop them on
+    its way out. While a process is being started the signal waits: an exit raised between
+    the start of a process and the note of its pid would leave that process running, on no
     list. It waits too once the probe has begun to stop its processes, and is then not acted
     on: the probe is at its end."""
     if STARTING:
         WAITING.append(signum)
     else:
+        for process in STARTED:
+            process.kill()
         raise SystemExit(128 + signum)
+
+
+def handle_stops():
+    """Has HUP, INT, and TERM end the probe as an exit. One the caller has ignored stays ignored."""
+    for sig in STOPS:
+        if signal.getsignal(sig) is not signal.SIG_IGN:
+            signal.signal(sig, stopped)
+
+
+def start(where, started, pids):
+    """Starts a `sleep` in the folder where, and has it on the list started and its pid in the
+    open file pids before a signal that arrived meanwhile ends the probe. Returns the process."""
+    STARTING.append(where)
+    try:
+        process = subprocess.Popen(["/bin/sleep", "900"], cwd=where)
+        STARTED.append(process)
+        started.append(process)
+        pids.write(f"{process.pid}\n")
+        pids.flush()
+    finally:
+        STARTING.clear()
+    if WAITING:
+        raise SystemExit(128 + WAITING[0])
+    return process
+
+
+def stop(started):
+    """Stops every process on the list, each by its pid. From its first statement a signal
+    only waits, and the probe ends with the exit it had."""
+    STARTING.append(None)
+    for sig in STOPS:
+        signal.signal(sig, signal.SIG_IGN)   # a second signal must not end this halfway
+    for process in started:
+        process.kill()
+    for process in started:
+        process.wait()
 
 
 def listed(python, script, folder, lang):
@@ -112,14 +152,30 @@ def lsof_prints(pids):
     return shown
 
 
-def stated(shown, asked, holds):
+def same_folder(one, other):
+    """Whether two paths name one folder. The filesystem is asked only where they differ as
+    text, and a path that names nothing is no folder."""
+    if one == other:
+        return True
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
+def stated(shown, asked, holds, out):
     """Whether the usage text of `processes` states that a process in the folder named holds
     is also listed for the folder named asked. shown is what lsof itself printed for each of
-    the named folders. Judged by close-check.py's own `as_lsof`, a change there that spells
-    two names alike would have its extra listings counted as stated. The second pair is told
-    by the folder's own name: the path before it is printed as the filesystem holds it, which
-    is not always as OUTDIR was given."""
-    return shown[holds] == shown[asked] or ("^\\" in shown[holds] and os.path.basename(shown[holds]) == asked)
+    the named folders, and out is OUTDIR. Judged by close-check.py's own `as_lsof`, a change
+    there that spells two names alike would have its extra listings counted as stated. The
+    second pair is told by the folder's own name, where the path lsof prints before that name
+    is OUTDIR: lsof prints that path as the filesystem holds it, which is not always as OUTDIR
+    was given, so the filesystem is asked whether the two are one folder. Under an OUTDIR
+    whose own path lsof prints another way, the path before the name is OUTDIR only where
+    someone has made a link to it under that printed name: with none, no listing is stated
+    by a folder's name there (probe-names-stated.py asks, under paths that can hold none)."""
+    before, name = os.path.split(shown[holds])
+    return shown[holds] == shown[asked] or ("^\\" in shown[holds] and name == asked and same_folder(before, out))
 
 
 def running(process):
@@ -164,25 +220,14 @@ def main(argv):
         raise CouldNot(f"cannot make {rest[0]}: {e.strerror}")
     out = os.path.realpath(rest[0])
     started, inside, direct = [], {}, {}
-    for sig in STOPS:
-        if signal.getsignal(sig) is not signal.SIG_IGN:   # one the caller has ignored stays ignored
-            signal.signal(sig, stopped)
+    handle_stops()
     try:
         with open(os.path.join(out, "PIDS"), "w") as pids:
             for number, name in enumerate(names):
                 folder = os.path.join(out, name)
                 for where in (folder, os.path.join(folder, f"in{number}")):
                     os.mkdir(where)
-                    STARTING.append(where)
-                    try:
-                        process = subprocess.Popen(["/bin/sleep", "900"], cwd=where)
-                        started.append(process)
-                        pids.write(f"{process.pid}\n")
-                        pids.flush()
-                    finally:
-                        STARTING.clear()
-                    if WAITING:
-                        raise SystemExit(128 + WAITING[0])
+                    process = start(where, started, pids)
                     inside.setdefault(name, set()).add(process.pid)
                     direct.setdefault(name, process.pid)   # the first of the two is in the named folder itself
         by_pid = {process.pid: process for process in started}
@@ -214,7 +259,7 @@ def main(argv):
                             missed += 1
                             print(f"MISSED\t{python}\t{lang}\tasked for {ascii(name + tail)}: pid {pid} is in it and was not listed")
                         for holds in sorted({owner[pid] for pid in got - inside[name]}):
-                            if stated(shown, name, holds):
+                            if stated(shown, name, holds, out):
                                 known += 1
                             else:
                                 unexpected += 1
@@ -231,16 +276,7 @@ def main(argv):
     except OSError as e:
         raise CouldNot(f"{e.strerror}: {ascii(e.filename)}")
     finally:
-        # From here a signal only waits: an exit raised in this block would leave the processes
-        # running. (One handled after the block above has ended and before this statement
-        # still gets through.)
-        STARTING.append(None)
-        for sig in STOPS:
-            signal.signal(sig, signal.SIG_IGN)   # a second signal must not end this halfway
-        for process in started:
-            process.kill()
-        for process in started:
-            process.wait()
+        stop(started)
 
 
 if __name__ == "__main__":

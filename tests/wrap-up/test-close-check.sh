@@ -7,7 +7,9 @@
 # stops every process it starts, on an interrupt too. Scratch directories are
 # left under the system temp folder, readable again if it locked one. A
 # SIGKILL runs none of that: mutate-close-check.py, which stops tests that
-# way, stops their processes and unlocks their folders itself.
+# way, stops their processes and unlocks their folders itself. Every process
+# a case starts also ends by itself, within 900 seconds, so a test that
+# anything else stops that way leaves none running for good.
 #
 # Where there is no /proc, `processes` goes by how lsof prints a name, and
 # cases here compare that with what this machine's lsof prints: run this
@@ -1391,7 +1393,7 @@ if [[ ! -d /proc/self ]] && command -v lsof >/dev/null; then
   # The output goes to a file, here and wherever a case counts what the probe left running: a process left running would hold a
   # pipe open, and the count would wait until it had ended.
   python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 3 "$S/probe-names" > "$S/probe-names.out" 2>&1; rc=$?
-  alive=0; while read -r p; do if kill -0 "$p" 2>/dev/null; then alive=$((alive + 1)); kill "$p" 2>/dev/null; fi; done < "$S/probe-names/PIDS"
+  alive=0; while read -r p; do if [[ "$(ps -o command= -p "$p" 2>/dev/null)" == "/bin/sleep 900" ]]; then alive=$((alive + 1)); kill "$p" 2>/dev/null; fi; done < "$S/probe-names/PIDS"
   is "the probe of odd folder names, on its first three: nothing is missed or unexpected, the pair lsof prints alike is counted as stated, / finds all six processes, and none is left running" "$rc $(tail -n 3 "$S/probe-names.out" | cut -f3- | tr '\n' '|') $(wc -l < "$S/probe-names/PIDS" | tr -d ' ') $alive" "0 0 missed, 0 unexpected, 4 listed as the usage text states|asked for /: 0 of 6 missed|VERDICT: clean| 6 0"
   o="$(python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/work" 2>&1)"; rc=$?
   is "the probe refuses a folder that is there, and makes nothing in it" "$rc $o $([[ -e "$S/work/PIDS" ]] && echo written || echo untouched)" "3 VERDICT: error (cannot make $S/work: File exists) untouched"
@@ -1414,13 +1416,13 @@ subprocess.Popen = start
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")'
   SEND=SIGTERM LAST="$S/probe-last" python3 -c "$starting" "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/probe-stop" >/dev/null 2>&1; rc=$?
-  last="$(cat "$S/probe-last")"; alive=0; if kill -0 "$last" 2>/dev/null; then alive=1; kill "$last" 2>/dev/null; fi
+  last="$(cat "$S/probe-last")"; alive=0; if [[ "$(ps -o command= -p "$last" 2>/dev/null)" == "/bin/sleep 900" ]]; then alive=1; kill "$last" 2>/dev/null; fi
   is "the probe, sent TERM while it starts a process: the exit is 143, and that process is on its list and stopped" "$rc $(grep -c "^$last\$" "$S/probe-stop/PIDS") $alive" "143 1 0"
   # A signal the caller has ignored stays ignored, as HUP is under nohup: the probe runs to its end.
   o="$(SEND=SIGHUP IGNORED=1 LAST="$S/probe-last-hup" python3 -c "$starting" "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/probe-nohup" 2>&1)"; rc=$?
   is "the probe, sent a HUP that its caller has ignored: it runs to its end" "$rc $(tail -n 1 <<<"$o")" "0 VERDICT: clean"
-  # A signal that arrives as the probe begins to stop its processes only waits: an exit raised there would leave them running. The
-  # stand-in sends TERM as the first signal is set to be ignored, which is the second statement of that last block.
+  # A signal that arrives as the probe begins to stop its processes only waits, and the probe ends with the exit it had. The
+  # stand-in sends TERM as the first signal is set to be ignored, which is the second statement of the probe's `stop`.
   ending='import os, runpy, signal, sys
 real, sent = signal.signal, []
 def patched(sig, how):
@@ -1433,10 +1435,11 @@ signal.signal = patched
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")'
   python3 -c "$ending" "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 1 "$S/probe-ending" > "$S/probe-ending.out" 2>&1; rc=$?
-  left=0; while read -r p; do if kill -0 "$p" 2>/dev/null; then left=$((left + 1)); kill "$p" 2>/dev/null; fi; done < "$S/probe-ending/PIDS"
+  left=0; while read -r p; do if [[ "$(ps -o command= -p "$p" 2>/dev/null)" == "/bin/sleep 900" ]]; then left=$((left + 1)); kill "$p" 2>/dev/null; fi; done < "$S/probe-ending/PIDS"
   is "the probe, sent TERM as it begins to stop its processes: it stops them all, and its verdict stands" "$rc $(tail -n 1 "$S/probe-ending.out") $left" "0 VERDICT: clean 0"
   # OUTDIR given in another case than the filesystem holds it in, where the filesystem takes one case for the other: a listing that
-  # the usage text states is told by the folder's own name, and is still counted as stated. The seventh name is one of that pair.
+  # the usage text states is told by the folder's own name where the path lsof prints before it is OUTDIR, which the probe asks the
+  # filesystem, and is still counted as stated. The seventh name is one of that pair.
   mkdir "$S/ProbeCase"
   if [[ -d "$S/probecase" ]]; then
     o="$(python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$C" --quick --only 7 "$S/probecase/out" 2>&1)"; rc=$?
@@ -1453,7 +1456,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
   is "the probe, of a script that lists every process for every folder: only the pair lsof prints alike is counted as stated" "$rc $(grep -c '^UNEXPECTED' <<<"$o") $(tail -n 3 <<<"$o" | cut -f3- | tr '\n' '|')" "1 8 0 missed, 8 unexpected, 4 listed as the usage text states|asked for /: 0 of 6 missed|VERDICT: 8 wrong|"
   printf '%s\n' 'import os, signal, subprocess, time' 'with open(os.environ["PROBE_PIDS"]) as f:' '    pid = f.read().split()[0]' 'os.kill(int(pid), signal.SIGKILL)' 'for _ in range(100):   # until the system has it as ended' '    if subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()[:1] in ("Z", ""):' '        break' '    time.sleep(0.1)' 'print("VERDICT: clean")' > "$S/ends-one.py"
   PROBE_PIDS="$S/probe-ended/PIDS" python3 "$ROOT/tests/wrap-up/probe-processes-names.py" --script "$S/ends-one.py" --quick --only 1 "$S/probe-ended" > "$S/probe-ended.out" 2>&1; rc=$?
-  alive=0; while read -r p; do if kill -0 "$p" 2>/dev/null; then alive=$((alive + 1)); kill "$p" 2>/dev/null; fi; done < "$S/probe-ended/PIDS"
+  alive=0; while read -r p; do if [[ "$(ps -o command= -p "$p" 2>/dev/null)" == "/bin/sleep 900" ]]; then alive=$((alive + 1)); kill "$p" 2>/dev/null; fi; done < "$S/probe-ended/PIDS"
   is "the probe, when a process it started has ended: it says so, counts no miss, and leaves none running" "$rc $(grep -c '^MISSED' "$S/probe-ended.out") $(cat "$S/probe-ended.out") $alive" "3 0 VERDICT: error (pid $(head -n 1 "$S/probe-ended/PIDS"), which the probe started, has ended, as each does after fifteen minutes: start the probe again, and with --only or --quick if it cannot finish in that time) 0"
   # Where there is no /usr/bin/python3, or no en_US.UTF-8 locale, the probe says that it did not ask there, and makes no pass that
   # would be another pass a second time. The stand-in hides both from the probe. It is started in the C locale, so that the locale
@@ -1613,8 +1616,8 @@ is "stop with the printed start time: verdict" "$(verdict "$o")" "VERDICT: stopp
 kill -KILL "$in_dir" 2>/dev/null; wait "$in_dir" 2>/dev/null; forget "$in_dir"   # the kill is for a failed stop, which would otherwise hang this wait
 is "the others were left alone" "$(kill -0 "$by_cmd" 2>/dev/null && kill -0 "$other" 2>/dev/null && echo yes || echo no)" yes
 o="$(python3 "$C" stop "$in_dir" "$start")"; is "stop a pid that has gone: exit" "$?" 0; has "stop a pid that has gone: said so" "$o" "^VERDICT: gone"
-bash -c 'trap "echo term > \"$0\"; exit 0" TERM; while :; do sleep 0.2; done' "$S/term.flag" & polite=$!; started="$started $polite"
-bash -c 'trap "" TERM; while :; do sleep 0.2; done' & deaf=$!; started="$started $deaf"; sleep 0.5
+bash -c 'trap "echo term > \"$0\"; exit 0" TERM; while [ "$SECONDS" -lt 300 ]; do sleep 0.2; done' "$S/term.flag" & polite=$!; started="$started $polite"
+bash -c 'trap "" TERM; while [ "$SECONDS" -lt 300 ]; do sleep 0.2; done' & deaf=$!; started="$started $deaf"; sleep 0.5
 polite_start="$(started_at "$polite")"
 o="$(python3 "$C" stop "$polite" "${polite_start/ /   }")"; is "a start time with extra spaces is the same start time" "$(verdict "$o")" "VERDICT: stopped (pid $polite)"
 is "the signal sent is the one a process can catch" "$(cat "$S/term.flag" 2>/dev/null)" term

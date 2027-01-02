@@ -223,9 +223,13 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   for each mutation, so start it in the background; run both after any change to
                            #   the script or its tests; a test that a signal stopped is KILLED, which is no
                            #   result: run that mutation again, and a signal that stops only one command inside
-                           #   a test is not seen); a test that
-                           #   the harness stops its test runs when it is interrupted and tells a stopped test
-                           #   from a failed one; fuzz-branches.py, which builds random branches and bases and
+                           #   a test is not seen; it removes each test's folder when the test has ended, also
+                           #   when TERM, INT, or HUP ends the run or the reader of its output has gone, and keeps
+                           #   the ones that its output names);
+                           #   a test that the harness stops its test runs when it is interrupted, tells a stopped
+                           #   test from a failed one, and leaves no folder of its own that its output does not
+                           #   name; fuzz-branches.py,
+                           #   which builds random branches and bases and
                            #   checks every `removable` answer against a rule of its own (run it after changing
                            #   how a branch is compared with its base), with a test that it cannot pass on
                            #   nothing or on histories it could not build, and `mutate-close-check.py --fuzz`,
@@ -234,7 +238,35 @@ Installed this way they are **user skills**, which are not namespaced, so you in
                            #   and probe-processes-names.py, which starts a process in each of fifty oddly named
                            #   folders and checks that `processes` finds every one (run it after changing how
                            #   `processes` compares a working directory, and after an update of the operating
-                           #   system or of lsof)
+                           #   system or of lsof); and five more probes and two checks of the probes themselves
+                           #   that are run by hand, tested by test-probes.sh:
+                           #   probe-processes-links.py (does `processes` find a process whose folder was
+                           #   entered, or is asked for, through a link; run it after the same changes),
+                           #   probe-ledger-boxes-text.py (do `ledger` and `boxes` read every open item,
+                           #   whatever ends a line and however the text is stored; after changing either),
+                           #   probe-boxes-github.py (does `boxes` list every box GitHub shows as an open
+                           #   checkbox where a byte-order mark stands before a box, a fence, or a comment; it
+                           #   sends its own texts to GitHub's Markdown API through gh, or reads the renderings
+                           #   kept in rendered-by-github, and refuses one whose text or file is no longer the one
+                           #   that was kept; after changing how `boxes` reads a description),
+                           #   probe-scratch-signals.py (is the temporary folder of `marked` removed, with the
+                           #   right exit, when a signal arrives at each moment of its life; after changing
+                           #   `Scratch` or the signal handling, and after a Python update),
+                           #   probe-git-language.py (does the script answer the same when git speaks another
+                           #   language; after adding a git command or a test on git's words),
+                           #   sweep-probe-signals.py (does a probe that starts processes leave one running
+                           #   when a signal arrives before a line of it; it runs the names probe or the links
+                           #   probe once for each line that ran in a first run of the functions named, which is
+                           #   a quick run as its docstring starts it, so it covers those lines and no branch
+                           #   that run did not take, it stops a run that does not end within a time limit, and
+                           #   it says `error`, not `clean`, where lsof or ps cannot be asked, does not answer in
+                           #   time, or does not show a process of the sweep's own, and where a run's PIDS file
+                           #   cannot be read whole, so it does not run on a system with neither /proc nor lsof;
+                           #   after changing how either starts or stops its processes, or handles a signal), and
+                           #   probe-names-stated.py (does the names probe count a listing as stated exactly
+                           #   where the usage text of `processes` states it; it starts nothing, and asks about
+                           #   every ordered pair of the fifty names; after changing `stated` or the names in
+                           #   that probe, or how a name from lsof is read)
 ```
 
 Contributing: enable the release guard once per clone with

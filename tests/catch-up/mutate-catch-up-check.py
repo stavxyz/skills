@@ -167,9 +167,9 @@ MUTATIONS = {
         '''        elif mode == "120000" and todo and links < 0:'''),
     "35-submodule-on-the-way-not-seen": (
         '''        if mode == "160000":
-            return "module", path''',
+            # A submodule''',
         '''        if mode == "160000" and not todo:
-            return "module", path'''),
+            # A submodule'''),
     "36-link-to-nothing-said-to-be-compared": (
         '''if way[0] in ("held", "module")))''',
         '''if way[0] in ("held", "module", "nowhere")))'''),
@@ -267,10 +267,10 @@ MUTATIONS = {
         '''        places = [name[len("heads/"):], name] if name and name.startswith("heads/") and not dst.startswith("refs/") else [name]''',
         '''        places = [name]'''),
     "62-folder-that-cannot-be-listed-read-as-empty": (
-        '''            raise Failed(f"git could not list {plain(folder) or 'the top'} in {commit[:12]} of {repo}: {first_line(err)}")''',
+        '''            raise Failed(f"git could not list {plain(folder) or 'the top'} in {commit[:12]} of {repo}: {words(repo, err, 'command')}")''',
         '''            out = ""'''),
     "63-link-on-the-way-that-cannot-be-read-leads-nowhere": (
-        '''                raise Failed(f"git could not read the link {plain(path)} in {commit[:12]} of {repo}: {first_line(err)}")''',
+        '''                raise Failed(f"git could not read the link {plain(path)} in {commit[:12]} of {repo}: {words(repo, err, 'command')}")''',
         '''                more = ""'''),
     "64-remote-that-cannot-be-fetched-not-read-where-pushed-to": (
         '''            elsewhere(remote, f"refs/heads/{ref[len(remote) + 1:]}", ref, None)
@@ -330,19 +330,18 @@ def words('''),
     "79-address-fetched-from-that-failed-said-not-to-hold-the-branch": (
         '''if fetched is not False else''',
         '''if fetched else'''),
-    "80-folder-that-is-not-committed-not-stepped-over": (
-        '''        if mode in (None, "160000"):
-            # A folder''',
-        '''        if mode in ():
-            # A folder'''),
-    "81-only-a-dot-dot-right-after-such-a-folder-steps-over-it": (
+    "80-way-that-goes-on-past-a-name-the-commit-lacks-said-to-lead-nowhere": (
+        '''        if mode is None and ".." in todo:''',
+        '''        if False:'''),
+    "81-only-a-dot-dot-right-after-a-submodule-steps-over-it": (
         '''            while depth and n < len(todo):''',
         '''            while depth and n < 1:'''),
     "82-submodule-with-a-dot-dot-after-it-not-stepped-over": (
-        '''        if mode in (None, "160000"):
-            # A folder''',
-        '''        if mode in (None,):
-            # A folder'''),
+        '''            if not depth:
+                todo = todo[n:]
+                continue
+            return "module", path, "/".join(todo)''',
+        '''            return "module", path, "/".join(todo)'''),
     "83-password-with-a-slash-in-it-not-seen": (
         '''*:[^\\x00\\n]*@|(?i''',
         '''*:[^/\\x00\\n]*@|(?i'''),
@@ -381,7 +380,7 @@ def words('''),
         '''    if moved and not differ:''',
         '''    if False:'''),
     "95-name-before-the-host-of-an-http-address-not-seen": (
-        '''|(?i:https?)://[^/\\x00\\n]*@|''',
+        '''|(?i:https?)://[^\\x00\\n]*@|''',
         '''|'''),
     "96-colon-written-percent-3a-not-seen": (
         '''|://[^/\\x00\\n]*%3[Aa][^\\x00\\n]*@", out):''',
@@ -398,15 +397,43 @@ def words('''),
     "100-way-through-more-than-forty-links-said-in-other-words": (
         '''"endless": f"leads through more than {LINKS} links",''',
         '''"endless": "leads round in a ring",'''),
-    "101-name-the-commit-holds-in-another-case-as-a-link-or-a-file-stepped-over": (
-        '''    if any(name.casefold() == part.casefold() and mode not in ("040000", "160000") for name, (mode, _) in held.items()):''',
+    # One for each fix of the ninth review round
+    "101-link-that-could-not-be-followed-read-as-nothing-changed": (
+        '''    if absent or past:''',
+        '''    if absent:'''),
+    "102-link-listed-as-going-on-past-a-name-neither-commit-holds-where-the-commits-differ": (
+        ''' and all(ends[link].get(commit) == on_past[0] for commit in commits):''',
+        ''':'''),
+    "103-path-in-neither-commit-beside-a-link-that-leads-elsewhere-is-exit-3": (
+        '''    if moved and not differ:   # as when''',
+        '''    if moved and not differ and not absent:   # as when'''),
+    "104-no-note-for-a-link-that-could-not-be-followed": (
+        '''    for link, name, rest in past:''',
+        '''    for link, name, rest in past[:0]:'''),
+    "105-gits-words-for-a-link-that-cannot-be-read-printed-as-they-are": (
+        '''raise Failed(f"git could not read the link {plain(name)} in {commit[:12]} of {repo}: {words(repo, err, 'command')}")''',
+        '''raise Failed(f"git could not read the link {plain(name)} in {commit[:12]} of {repo}: {first_line(err)}")'''),
+    "106-gits-words-for-a-link-on-the-way-that-cannot-be-read-printed-as-they-are": (
+        '''raise Failed(f"git could not read the link {plain(path)} in {commit[:12]} of {repo}: {words(repo, err, 'command')}")''',
+        '''raise Failed(f"git could not read the link {plain(path)} in {commit[:12]} of {repo}: {first_line(err)}")'''),
+    "107-line-of-gits-that-holds-a-token-in-an-address-printed": (
+        '''    if re.search(r"(?i:https?|ftps?)://[^\\s'\\"]*@", line):''',
         '''    if False:'''),
-    "102-link-in-the-checkout-that-is-not-committed-stepped-over": (
-        ''' and os.path.islink(os.path.join(top.strip(), *at, part))''',
-        ''' and False'''),
-    "103-folder-or-submodule-the-commit-holds-in-another-case-not-stepped-over": (
-        '''part.casefold() and mode not in ("040000", "160000") for''',
-        '''part.casefold() for'''),
+    "108-name-with-a-slash-in-it-before-the-host-of-an-http-address-not-seen": (
+        '''|(?i:https?)://[^\\x00\\n]*@|''',
+        '''|(?i:https?)://[^/\\x00\\n]*@|'''),
+    "109-git-may-ask-at-a-terminal": (
+        '''"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})''',
+        '''"GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"})'''),
+    "110-gits-words-printed-as-they-are-where-a-folder-is-no-repository": (
+        '''{spoken(err)}")   # no settings''',
+        '''{first_line(err)}")   # no settings'''),
+    "111-line-of-gits-that-quotes-a-credential-helper-printed": (
+        '''    if "credential helper '" in line:''',
+        '''    if False:'''),
+    "112-name-a-way-goes-on-past-named-without-its-folder": (
+        '''            return "past", path, "/".join(todo)''',
+        '''            return "past", part, "/".join(todo)'''),
 }
 
 

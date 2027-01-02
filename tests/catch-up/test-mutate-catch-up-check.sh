@@ -158,16 +158,30 @@ is "--run, stopped by a signal: nothing its suites started is left, in their gro
 # command line names a file `apart` under OUT), and sends the first signal. Each further one follows 30 ms after the
 # one before, so that some arrive while the run is at work stopping its suites (it lists every process once per suite,
 # which takes longer than that). It prints the run's exit code, or `hung` when the run gives none in 30 seconds, and
-# then stops the run and every other process whose command line names OUT, each by its number.
+# then stops the run and every other process whose command line names OUT, each by its number. When those COUNT
+# processes are not there in 30 seconds (a machine that slept in that time is enough), it sends no signal and prints
+# `not started`: the run sets its handlers only once its trees are written, so a signal before that would stop it with
+# no exit of 128 plus the number, and the case would fail for a reason that is not the run's.
 cat > "$S/send.py" <<'PYEOF'
 import os, signal, subprocess, sys, time
 out, count, signals, command = sys.argv[1], int(sys.argv[2]), sys.argv[3].split(","), sys.argv[4:]
 def found(pattern):
     said = subprocess.run(["pgrep", "-f", pattern], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
     return [int(word) for word in said.split() if word.isdigit() and int(word) != os.getpid()]
+def stop():
+    run.kill()
+    for pid in found(out):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
 run = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-until = time.time() + 30
-while len(found(out + "/[^ ]*/apart")) < count and time.time() < until:
+until = time.time() + int(os.environ.get("SEND_WAIT", "30"))
+while len(found(out + "/[^ ]*/apart")) < count:
+    if time.time() >= until:
+        print("not started")
+        stop()
+        sys.exit()
     time.sleep(0.1)
 for name in signals:
     try:
@@ -179,12 +193,7 @@ try:
     print(run.wait(timeout=30))
 except subprocess.TimeoutExpired:
     print("hung")
-    run.kill()
-    for pid in found(out):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
+    stop()
 PYEOF
 # A ps that takes 0.2 s longer is first on the run's PATH. The run lists every process once for each suite it stops, so
 # the signals after the first reach it while it is at that work on a quick machine too.
@@ -205,6 +214,14 @@ o="$(PATH="$S/slowps:$PATH" python3 "$S/send.py" "$S/sent-nohup" 4 HUP,TERM nohu
 is "--run under nohup, sent HUP and then TERM: the HUP is passed over, and it exits with 128 plus SIGTERM's number" "$o" 143
 sleep 1
 is "--run under nohup, sent HUP and then TERM: nothing its suites started is left, in their group or out of it" "$(pgrep -f "$S/sent-nohup" | wc -l | tr -d ' ')" 0
+
+# A run whose suites' processes are not there in time is sent no signal: the sender says `not started`, and stops it.
+# Here the sender waits one second, for more of them than the run ever starts.
+mkdir "$S/sent-early"
+o="$(SEND_WAIT=1 python3 "$S/send.py" "$S/sent-early" 400 TERM python3 "$M" "$S/hung" "$S/sent-early" --run 2)"
+is "--run, with its suites' processes not there in time: the sender sends no signal, and says so" "$o" "not started"
+sleep 1
+is "--run, with its suites' processes not there in time: the sender stops the run and what it started" "$(pgrep -f "$S/sent-early" | wc -l | tr -d ' ')" 0
 
 # A failing case can name a path in the scratch folder, so only a run without one removes it.
 if [[ "${CATCH_UP_TEST_KEEP:-}" == 1 ]]; then echo "the scratch folder is kept: $S"; elif [[ "$fail" -eq 0 && -d "$S" ]]; then rm -rf "$S"; fi

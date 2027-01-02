@@ -140,19 +140,21 @@ Usage:
       that: the link is one more name for it, and a change to it is a
       change to the instructions. Where a link leads is worked out in each
       of the two commits, through any folder on the way that is itself a
-      link, and from the files in the checkout only for the one thing
-      named below. Such a folder is
+      link, and from nothing in the checkout: the script reads commits.
+      Such a folder is
       compared as the link it is too: when BASE points it somewhere else,
       the file at the end reads differently though no file changed. A
-      folder on the way that the commit does not hold as one (it is not
-      committed, or is a submodule) and that a `..` further on leaves
-      again is stepped over, as the checkout steps over it. It is not
-      stepped over when the checkout goes through it to another place:
-      the commit holds its name in another case as a link or a file,
-      which a file system that ignores case opens in its place, or the
-      checkout holds a link of that name that is not committed, which is
-      the one thing read from the checkout's files. Such a link is a
-      `note` that it is not compared. A `note`
+      submodule on the way that a `..` further on leaves again is stepped
+      over, as the checkout steps over it: what the way holds between the
+      two is taken as it is written, since nothing of the submodule is
+      here to follow. A name only a checkout has (a
+      folder, a file, or a link that is not committed, or a name the
+      commit holds in another case) is not followed: what stands there is
+      not in git. A link whose way goes on past such a name, with a `..`
+      somewhere after it, is a `note` that where it leads cannot be told
+      from the commits and that it is not compared, and exit 3 when no
+      file differs and no link leads elsewhere: it may lead to a file
+      that changed. A `note`
       names each link followed, and each link it passes through; each
       one that leads into a submodule, of which the commit it is at is
       compared and no file in it; and each one that in neither commit
@@ -171,7 +173,8 @@ Usage:
       ../two/rules.md`): nothing of either place is in this repository to
       follow further. Each link that leads elsewhere gets such a note,
       however many there are. A PATH that is in
-      neither commit is a `note`, and exit 3 when no file differs: a name
+      neither commit is a `note`, and exit 3 when no file differs and no
+      link leads elsewhere: a name
       written wrong would otherwise read as "nothing changed". It prints a
       `reread` line per file that differs and is there, a `removed` line
       per file that is gone, and a `rule` line per commit on BASE's
@@ -400,11 +403,12 @@ def own_transcript():
 
 def git(repo, *args, feed=None):
     """(exit code, output, error text). A byte that is not UTF-8 is kept, so two file names never read as one.
-    Git's messages are asked for in English, because two of them are read."""
+    Git's messages are asked for in English, because two of them are read. Git may not ask at a terminal: in a
+    clone made with --filter, reading an object can start a fetch of its own, and that one would wait there."""
     try:
         p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, errors="surrogateescape",
                            input=feed, stdin=None if feed is not None else subprocess.DEVNULL,
-                           env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"})
+                           env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
     except OSError as e:
         raise Failed(f"cannot run git: {e.strerror}")
     return p.returncode, p.stdout, p.stderr.strip()
@@ -428,7 +432,7 @@ def branch_clue(repo, branch):
         raise Failed(f"cannot read branch {branch} in {repo}: that is not a branch name")
     code, out, err = git(repo, "log", "-1", "--format=%cI", ref, "--")
     if code != 0:
-        raise Failed(f"cannot read branch {branch} in {repo}: {first_line(err) if err else 'git log failed'}")
+        raise Failed(f"cannot read branch {branch} in {repo}: {words(repo, err, 'command') if err else 'git log failed'}")
     found = {"newest commit": parse_time(out.strip())}
     moves = reflog_times(repo, ref)
     if moves:
@@ -597,7 +601,7 @@ def repository(repo):
         raise Failed("usage: REPO is empty")
     code, _, err = git(repo, "rev-parse", "--git-dir")
     if code != 0:
-        raise Failed(f"cannot read {repo} as a git repository: {first_line(err)}")
+        raise Failed(f"cannot read {repo} as a git repository: {spoken(err)}")   # no settings to list: it is no repository
 
 
 def commit_of(repo, rev):
@@ -675,25 +679,46 @@ def fetch_refs(repo, remote, refspecs, seconds, final=False):
     return p.returncode, err
 
 
-def words(repo, text):
-    """The first line of TEXT, which git said of a fetch that failed, as it may be printed. Git leaves the name and
+def words(repo, text, by_hand="fetch"):
+    """The first line of TEXT, which git said of a command that failed, as it may be printed: of a fetch, or of
+    another command, which in a clone made with --filter can start a fetch of its own. Git leaves the name and
     password of an address out of most of what it says, and not of all: of a git:// address it cannot look up it says
     `unable to look up NAME:PASSWORD@HOST`, with what was written %40 as @ and the rest cut off where a %2F stood,
     and it hands ssh the same. No pattern takes every such form out. So where an address in the settings git reads
     for the repository may hold a password (a colon between :// and the first slash, written as it is or as %3A,
     which git reads as one, and an @ anywhere after it, which an address with a port and an @ in its path fits as
-    well), none of git's words are printed, and neither are they where those settings cannot be listed. A name
-    before the host of an http or https address counts as a password too, whatever the case of the scheme: a token
-    stands there as the whole credential, and git names it when it wants a password that it may not ask for
-    (`could not read Password for 'https://TOKEN@host'`). TEXT itself is read as git said it: only what is printed
-    goes through here."""
+    well), none of git's words are printed, and neither are they where those settings cannot be listed. An @ anywhere
+    after the :// of an http or https address counts as a password too, whatever the case of the scheme: a token
+    stands before the host as the whole credential, with a / in it or without one, and git names it when it wants a
+    password that it may not ask for (`could not read Password for 'https://TOKEN@host'`). An address with an @ in
+    its path fits that as well. TEXT itself is read as git said it: only what is printed goes through here, and
+    spoken() looks at that once more. BY_HAND is what the reader can run to see git's words. How git reads each form
+    named here, and what it says when it wants a password, is what tests/catch-up/probe-git-names-a-token.sh shows
+    for the git at hand."""
     code, out, _ = git(repo, "config", "--list", "-z")
     if code != 0:
         return "what git said is not printed: the settings git reads for this repository could not be listed, so whether an address in them holds a password is not known"
     # A password with a / in it is one too, though git reads it as a path.
-    if re.search(r"://[^/\x00\n]*:[^\x00\n]*@|(?i:https?)://[^/\x00\n]*@|://[^/\x00\n]*%3[Aa][^\x00\n]*@", out):
-        return "what git said is not printed, since an address in the settings git reads for this repository may hold a password: the same fetch by hand shows it"
-    return first_line(text)
+    if re.search(r"://[^/\x00\n]*:[^\x00\n]*@|(?i:https?)://[^\x00\n]*@|://[^/\x00\n]*%3[Aa][^\x00\n]*@", out):
+        return f"what git said is not printed, since an address in the settings git reads for this repository may hold a password: the same {by_hand} by hand shows it"
+    return spoken(text, by_hand)
+
+
+def spoken(text, by_hand="command"):
+    """The first line of TEXT, which git said, unless that line itself holds an http, https, ftp, or ftps address
+    with an @ in it. Git takes the name for an address from a credential.username setting or from a credential
+    helper as well, neither of which is an address in the settings, and says the same words of it (`could not read
+    Password for 'https://TOKEN@host'`, and the same for http and ftp). It also prints an https address whole when
+    the name before the host holds a /. So such a line is not printed, whatever the settings hold. An ssh address
+    holds a user name and no password, and is printed. Git also quotes the whole line of a credential helper that
+    tells it to quit (`credential helper '...' told us to quit`), and a helper's line can hold a password: a line
+    that quotes one is not printed either."""
+    line = first_line(text)
+    if re.search(r"(?i:https?|ftps?)://[^\s'\"]*@", line):
+        return f"what git said is not printed, since its own words hold a name or a token in an address: the same {by_hand} by hand shows it"
+    if "credential helper '" in line:
+        return f"what git said is not printed, since it quotes a credential helper's line, which can hold a password: the same {by_hand} by hand shows it"
+    return line
 
 
 def fetch(repo, remote, branches, seconds):
@@ -986,7 +1011,7 @@ def copies(repo, branch, base):
 def count(repo, *revs):
     code, out, err = git(repo, "rev-list", "--count", *revs, "--")
     if code != 0:
-        raise Failed(f"git rev-list failed in {repo}: {first_line(err)}")
+        raise Failed(f"git rev-list failed in {repo}: {words(repo, err, 'command')}")
     return int(out.strip())
 
 
@@ -994,7 +1019,7 @@ def on(repo, commit, base_sha):
     """Is the commit on the history of the base?"""
     code, _, err = git(repo, "merge-base", "--is-ancestor", commit, base_sha)
     if code not in (0, 1):
-        raise Failed(f"git merge-base failed in {repo}: {first_line(err)}")
+        raise Failed(f"git merge-base failed in {repo}: {words(repo, err, 'command')}")
     return code == 0
 
 
@@ -1061,7 +1086,7 @@ def changes(repo, old, new, paths=()):
     """[(status letter, file)] that differ between two commits or trees, with every name from the top of the checkout."""
     code, out, err = git(repo, "diff-tree", "-r", "--no-renames", "--name-status", "-z", old, new, "--", *paths)
     if code != 0:
-        raise Failed(f"git diff-tree failed in {repo}: {first_line(err)}")
+        raise Failed(f"git diff-tree failed in {repo}: {words(repo, err, 'command')}")
     tokens = out.split("\0")
     return list(zip(tokens[0::2], tokens[1::2]))
 
@@ -1077,7 +1102,7 @@ def uncommitted(repo, branch):
     code, out, err = git(repo, "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all",
                          "--no-renames", "--ignore-submodules=none")
     if code != 0:
-        raise Failed(f"git status failed in {repo}: {first_line(err)}")
+        raise Failed(f"git status failed in {repo}: {words(repo, err, 'command')}")
     return {entry[3:] for entry in out.split("\0") if len(entry) > 3}
 
 
@@ -1090,7 +1115,7 @@ def landings(repo, revs, paths=()):
                          "--ignore-submodules=none", "--no-color", "--no-show-signature", "--name-only", "-z",
                          "--format=%x01%H%x09%cI%x09%an%x09%s", *revs, "--", *paths)
     if code != 0:
-        raise Failed(f"git log failed in {repo}: {first_line(err)}")
+        raise Failed(f"git log failed in {repo}: {words(repo, err, 'command')}")
     found, after_header = [], False
     for token in out.split("\0"):
         if after_header and token.startswith("\n"):
@@ -1361,14 +1386,14 @@ def links_in(repo, commit, paths):
     if code == 0:
         code, out, err = git(repo, "diff-tree", "-r", "--no-renames", "--raw", "--no-abbrev", "-z", empty.strip(), commit, "--", *paths)
     if code != 0:
-        raise Failed(f"git could not list the links in {commit[:12]} of {repo}: {first_line(err)}")
+        raise Failed(f"git could not list the links in {commit[:12]} of {repo}: {words(repo, err, 'command')}")
     found, tokens = [], out.split("\0")
     for entry, name in zip(tokens[0::2], tokens[1::2]):
         fields = entry.split()
         if len(fields) == 5 and fields[1] == "120000":
             code, text, err = git(repo, "cat-file", "blob", fields[3])
             if code != 0:
-                raise Failed(f"git could not read the link {plain(name)} in {commit[:12]} of {repo}: {first_line(err)}")
+                raise Failed(f"git could not read the link {plain(name)} in {commit[:12]} of {repo}: {words(repo, err, 'command')}")
             found.append((name, text))
     return found
 
@@ -1380,7 +1405,7 @@ def folder_of(repo, commit, folder, read):
     if (commit, folder) not in read:
         code, out, err = git(repo, "ls-tree", "-z", "--end-of-options", f"{commit}:{folder}")
         if code != 0:   # "could not tell", and never "the link leads nowhere"
-            raise Failed(f"git could not list {plain(folder) or 'the top'} in {commit[:12]} of {repo}: {first_line(err)}")
+            raise Failed(f"git could not list {plain(folder) or 'the top'} in {commit[:12]} of {repo}: {words(repo, err, 'command')}")
         held = {}
         for entry in out.split("\0"):
             about, tab, name = entry.partition("\t")
@@ -1390,28 +1415,22 @@ def folder_of(repo, commit, folder, read):
     return read[(commit, folder)]
 
 
-def other_there(repo, commit, at, part, read):
-    """Whether a checkout goes through a name that the commit lacks in the folder AT, and does not step over it: the
-    commit holds the name in another case as a link or a file, which a file system that ignores case opens in its
-    place, or the checkout holds a link of that name that is not committed. The second is read from the checkout's
-    files, since no commit says what stands there uncommitted."""
-    held = folder_of(repo, commit, "/".join(at), read)
-    if any(name.casefold() == part.casefold() and mode not in ("040000", "160000") for name, (mode, _) in held.items()):
-        return True
-    code, top, _ = git(repo, "rev-parse", "--show-toplevel")
-    return code == 0 and bool(top.strip()) and os.path.islink(os.path.join(top.strip(), *at, part))
-
-
 def lead(repo, commit, link, text, read, via):
-    """Where a link leads in one commit, worked out from the commit's own folders, and from the checkout's only for
-    what other_there() asks, as (kind, place, the rest of the way): ("held", path, "") for a file, folder, or link
+    """Where a link leads in one commit, worked out from the commit's own folders and from nothing in the checkout,
+    as (kind, place, the rest of the way): ("held", path, "") for a file, folder, or link
     the commit holds; ("module", path, rest) when the way goes into a submodule, of which this repository holds a
     commit's id and nothing else, with what the way holds after the submodule, as it is written; ("outside", None,
     rest) when it leaves the repository, with the way from the repository's top as it is written, which begins
     with .., or with the full path a link holds; ("nowhere", path, "") for a path inside the repository that the
-    commit does not hold; and ("endless", None, "") when the way passes through more than LINKS links, as it does
-    when links lead to each other. The rest is all that tells a link moved from one file of a submodule to another,
-    or from one place outside the repository to another: nothing of either is here to compare.
+    commit does not hold; ("past", name, rest) when the way reaches a name the commit does not hold and has a ..
+    somewhere after it, with the rest as it is written; and ("endless", None, "") when the way passes through more
+    than LINKS links, as it does when links lead to each other. The rest is all that tells a link moved from one
+    file of a submodule to another, or from one place outside the repository to another: nothing of either is here
+    to compare.
+    A way that goes on past a name the commit does not hold is not followed further. What a checkout has at that
+    name is not in git: a folder that is not committed, which a .. leaves again, a link that is not committed, which
+    leads somewhere else, a file, or a name the commit holds in another case. No commit says which, so where the
+    link leads cannot be told, and the answer is that and no guess.
     A folder on the way that is itself a link is followed, and its path is added to VIA: the commit holds it as a
     link, and a base that points it somewhere else changes what the file at the end says without changing a file.
     A link at the end of the way is a path the commit holds: it is followed in its turn."""
@@ -1436,19 +1455,19 @@ def lead(repo, commit, link, text, read, via):
             continue
         mode, thing = folder_of(repo, commit, "/".join(at), read).get(part, (None, None))
         path = "/".join(at + [part])
-        if mode in (None, "160000"):
-            # A folder the commit does not hold as one (it is not committed, or is a submodule) is left again by a
-            # .. further on, as the checkout leaves it: what stands between the two is taken as it is written.
-            # A name the checkout goes through to another place is not such a folder.
+        if mode == "160000":
+            # A submodule is a folder in the checkout, of which this repository holds nothing. A .. further on
+            # leaves it again, as the checkout leaves it: what stands between the two is taken as it is written.
             depth, n = 1, 0
             while depth and n < len(todo):
                 depth += -1 if todo[n] == ".." else 1
                 n += 1
-            if not depth and not (mode is None and other_there(repo, commit, at, part, read)):
+            if not depth:
                 todo = todo[n:]
                 continue
-        if mode == "160000":
             return "module", path, "/".join(todo)
+        if mode is None and ".." in todo:
+            return "past", path, "/".join(todo)
         if mode == "040000":
             at = at + [part]
         elif mode == "120000" and todo:
@@ -1458,7 +1477,7 @@ def lead(repo, commit, link, text, read, via):
                 return "endless", None, ""
             code, more, err = git(repo, "cat-file", "blob", thing)
             if code != 0:   # "could not tell", and never "the link leads nowhere"
-                raise Failed(f"git could not read the link {plain(path)} in {commit[:12]} of {repo}: {first_line(err)}")
+                raise Failed(f"git could not read the link {plain(path)} in {commit[:12]} of {repo}: {words(repo, err, 'command')}")
             begun = way(more, at) if more else None
             if begun is None:
                 return ("outside", None, posixpath.join(more, *todo)) if more else ("nowhere", "/".join([path] + todo), "")
@@ -1476,7 +1495,8 @@ def followed(repo, commits, paths):
     the repository]; [(link, the path it leads to) for one that leads to nothing either commit holds]; [(link, a
     link it passes through)]; [(link, its text) for one whose way has more than LINKS links]; [(link, what lead()
     gave for it in the first of COMMITS, the same in the second) for a link the two differ on, with None where
-    the commit holds no link of that name]). A link among the
+    the commit holds no link of that name]; [(link, a name on its way that neither commit holds, the rest of the
+    way) for one that goes on past that name in both COMMITS alike]). A link among the
     instruction files is one more name for what it points at, so a change to that is a change to the
     instructions. A link is followed as either of COMMITS holds it, in that commit's own folders, and so is a link
     found where one leads. A link that leads to something in one of the commits and to nothing in the other is
@@ -1484,7 +1504,7 @@ def followed(repo, commits, paths):
     is, and is not followed as a place of its own: what is behind it was walked through, and following it would
     compare the whole folder it leads to."""
     paths, new, seen, read = list(paths), list(paths), set(), {}
-    leads, modules, outside, nowhere, through, endless, ends = [], [], [], [], [], [], {}
+    leads, modules, outside, nowhere, through, endless, past, ends = [], [], [], [], [], [], [], {}
     while new:
         found = {}
         for commit in commits:
@@ -1503,18 +1523,23 @@ def followed(repo, commits, paths):
                 if (link, place) not in leads + modules:
                     (leads if kind == "held" else modules).append((link, place))
                 places.append(spec(place))
-            kinds = [way[0] for way in ways]
+            # A way that goes on past a name the commit does not hold is listed as one only where both commits say
+            # the same of the link. Where they differ, the note of where the link leads on the base says it of each.
+            on_past, others = [way for way in ways if way[0] == "past"], [way for way in ways if way[0] != "past"]
+            if not compared and on_past and not others and all(ends[link].get(commit) == on_past[0] for commit in commits):
+                past += [(link,) + on_past[0][1:]] if (link,) + on_past[0][1:] not in past else []
+            kinds = [way[0] for way in others]
             if not compared and "outside" in kinds:
                 outside.append((link, text))
             elif not compared and "endless" in kinds:
                 endless.append((link, text))
-            elif not compared and (link, ways[0][1]) not in nowhere:
-                nowhere.append((link, ways[0][1]))
+            elif not compared and others and (link, others[0][1]) not in nowhere:
+                nowhere.append((link, others[0][1]))
         new = [place for place in dict.fromkeys(places) if place not in paths]
         paths += new
     paths += [passed for passed in dict.fromkeys(spec(passed) for _, passed in through) if passed not in paths]
     moved = [(link, at.get(commits[0]), at.get(commits[1])) for link, at in ends.items() if at.get(commits[0]) != at.get(commits[1])]
-    return tuple(paths), leads, modules, outside, nowhere, through, endless, moved
+    return tuple(paths), leads, modules, outside, nowhere, through, endless, moved, past
 
 
 def led_to(way):
@@ -1523,7 +1548,8 @@ def led_to(way):
     return {"none": "is no link", "held": f"leads to {plain(place or '')}",
             "module": f"leads into the submodule {plain(place or '')}" + (f", to {plain(rest)} there" if rest else ""),
             "outside": f"leads outside the repository, to {plain(rest)}", "endless": f"leads through more than {LINKS} links",
-            "nowhere": f"leads to {plain(place) if place else 'nothing at all'}, which the commit does not hold"}[kind]
+            "nowhere": f"leads to {plain(place) if place else 'nothing at all'}, which the commit does not hold",
+            "past": f"goes on past {plain(place or '')}, which is not in the commit, so where it leads cannot be told (its way is {plain(f'{place}/{rest}')})"}[kind]
 
 
 def cmd_rules(args):
@@ -1551,20 +1577,24 @@ def cmd_rules(args):
               "the repository, in its own case), or the base never held it (a file the branch itself adds, or one that is not committed)")
     if not on(repo, start, base_sha):
         print(f"note\t{start[:12]} is not on {base}: {base} was rewritten since, or that commit was never on it")
-    paths, leads, modules, outside, nowhere, through, endless, moved = followed(repo, (start, base_sha), paths)
+    paths, leads, modules, outside, nowhere, through, endless, moved, past = followed(repo, (start, base_sha), paths)
     for links, kind, said, rest in (
             (leads, "to", "which is compared as well", "are followed to what they point at"),
             (through, "that passes through the link", "which is compared as well", "pass through another link"),
             (modules, "into the submodule", "of which the commit it is at is compared, and what is in it is not", "lead into a submodule"),
             (outside, "to", f"outside the repository: what is there is not on {base}, and is not compared", "point outside the repository"),
-            (nowhere, "to", "which neither commit holds (a file that is not committed, or a link that leads nowhere): it is not compared",
-             "lead to what neither commit holds"),
+            (nowhere, "to", "which neither commit holds: it is not compared", "lead to what neither commit holds"),
             (endless, "to", f"by way of more than {LINKS} links, so its end is not looked for (links that lead to each other have none): it is not compared",
              f"pass through more than {LINKS} links")):
         for link, place in links[:SHOWN]:
             print(f"note\t{plain(link)} is a link {kind} {plain(place) or 'nothing at all'}, {said}")
         if len(links) > SHOWN:
             print(f"note\t{len(links) - SHOWN} more link(s) {rest}, and are not listed")
+    # What a checkout has at a name that no commit holds is not in git, so such a link is followed no further. Each
+    # gets its note, however many there are: the note is all that names the file to read by hand.
+    for link, name, rest in past:
+        print(f"note\t{plain(link)} is a link that goes on past {plain(name)}, which neither commit holds (its way is {plain(f'{name}/{rest}')}): "
+              "what a checkout has at that name is not in git, so where the link leads cannot be told from the commits, and it is not compared")
     # The notes above name where a link leads in either commit. Where the two differ, this one says which is which.
     # Each such link gets one, however many there are: a link with no such note is read as one that leads where it led.
     for link, old, new in moved:
@@ -1583,8 +1613,10 @@ def cmd_rules(args):
         return 1
     if commits:
         print(f"note\t{len(commits)} commit(s) changed the repository's instructions and left them as they were")
-    if absent:
-        raise Failed(f"no instruction file that was read differs on {base}, and {len(absent)} path(s) given are in neither commit: {named(absent)}")
+    if absent or past:   # "as they were" is not known of a name written wrong, nor of a link that could not be followed
+        raise Failed(f"no instruction file that was read differs on {base}, and " + ", and ".join(
+            ([f"{len(absent)} path(s) given are in neither commit: {named(absent)}"] if absent else [])
+            + ([f"where {len(past)} link(s) lead could not be told from the commits: {named([link for link, _, _ in past])}"] if past else [])))
     print(f"VERDICT: the repository's instructions on {base} are as they were")
     return 0
 

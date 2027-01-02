@@ -209,7 +209,8 @@ Installed this way they are **user skills**, which are not namespaced, so you in
 │       └── SKILL.md
 └── tests/                 # dev-only, not part of the installed plugin
     ├── scratch-left.sh    # runs each test script given with a temp folder of its own, and says what the run left
-    │                      #   there (run it after changing how a test makes or removes its scratch folder: the
+    │                      #   there, with a failing test's whole output (run it after changing how a test makes or
+    │                      #   removes its scratch folder: the
     │                      #   tests of catch-up remove theirs when every case passes, and keep it when
     │                      #   CATCH_UP_TEST_KEEP=1 is set); test-scratch-left.sh tests it
     ├── validate/          # automated tests for check-citations.py and check-currency.sh; test-reviewer-template.sh,
@@ -255,7 +256,16 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   them), and which place a fetch reads for an address that url.<base>.insteadOf rewrites, and
     │                      #   probe-recipe-depth.sh DIR tries SKILL.md's copy of the base from a full, a shallow, and a
     │                      #   blobless checkout (both offline: run them after a git update, since the design rests on
-    │                      #   what they print); mutate-catch-up-check.py WORKTREE OUT --run JOBS writes a copy of the
+    │                      #   what they print); probe-link-leads.sh DIR runs rules on every pair of places a link among
+    │                      #   the instructions can lead to, at the starting point and on the base, and checks the note
+    │                      #   of where it leads and the exit (run it after changing how the script follows a link);
+    │                      #   probe-git-names-a-token.sh [--port-9] DIR [GIT...] prints what git says of a name, a
+    │                      #   password, or a token in an address, and checks that the script withholds each such line
+    │                      #   and each such form of address (run it after a git update, and after changing what the
+    │                      #   script prints of git's words; it contacts nothing, and with --port-9 it also asks git
+    │                      #   for an address through a proxy setting at this machine's own port 9, where nothing
+    │                      #   should listen, to read what git says of a name with a slash in it);
+    │                      #   mutate-catch-up-check.py WORKTREE OUT --run JOBS writes a copy of the
     │                      #   script for each of its mutations (a fault a review found the tests did not notice, or
     │                      #   one fix undone), runs the tests on each, and says which were caught (run it after
     │                      #   changing catch-up-check.py or its tests); test-mutate-catch-up-check.sh tests that script

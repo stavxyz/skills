@@ -102,6 +102,8 @@ It exits 0 when it saw nothing that stops the session, 1 when it saw something t
 
 The sources for the table are the pages quoted above and two manual pages read on macOS 26.6.2 on 2027-01-01. `pmset(1)`: "sleep - system sleep timer (value in minutes, or 0 to disable)", "-g (with no argument) will display the settings currently in use", and "Whenever processes override any system power settings, pmset will list those processes and their power assertions in -g and -g assertions." `caffeinate(8)`: "caffeinate creates the assertions directly, and those assertions will persist until caffeinate exits."
 
+The variables are the ones that each program's own documentation names, read on the same day: `tmux(1)` ("tmux also initialises the TMUX variable"), `screen(1)` ("the $STY environment variable"), the zellij documentation page `integration.html` (`ZELLIJ` "gets set to 0 inside a zellij session"), and `ssh(1)` (`SSH_CONNECTION` "Identifies the client and server ends of the connection", and `SSH_TTY`).
+
 What the script does not decide, and says so in its output or its header:
 
 - A laptop's lid. The settings it reads are about the sleep timer. On one machine, the power log (`pmset -g log`) of 2026-12-31 has the line "Entering Sleep state due to 'Clamshell Sleep'". That is an observation of one machine. The script prints a note that the lid is not checked.

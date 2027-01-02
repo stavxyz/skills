@@ -56,7 +56,7 @@ Write the batch as plain text and, where Step 2 set a schedule, end the turn wit
 2. **Until when, and how reachable.** Ask for a return time and whether a phone reaches them. Say that you will send a phone notification for two things only (Step 6), and that a notification for a permission prompt comes from Claude Code's own setting, which this skill does not control.
 3. **The questions ahead**, each in one line with your recommendation. Say that the recommendation is what you will do if no answer comes, where it can be undone.
 4. **The standing answers**, with the defaults said out loud:
-   - Pull requests: unless told otherwise, you will land, through `land-pr`, the pull requests of this project that are ready. Name the ones in view. The user may narrow this to a list, or to none.
+   - Pull requests: unless told otherwise, you will land, through `land-pr`, this session's own pull requests that are not drafts: the ones it opened, and the ones the user gave it to work on. Name them. The user may widen this by naming other pull requests or by saying all of the project's, narrow it to a list, or say none. The default never covers a pull request that another person or another session wrote.
    - Deploys, messages to people, and spending: nothing, unless they name it now.
 5. **What needs their hands now.** Each secret and each approval that only the user can give, with the step that needs it. A session cannot hold a secret through the night, so the step itself is run now, while they are there.
 6. **The permission mode**, if you cannot tell which one this session is in: a command that raises a prompt waits all night, so ask whether prompts are on. UNVERIFIED: whether a session is told its own mode.

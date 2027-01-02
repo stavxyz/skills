@@ -1,6 +1,6 @@
 ---
 name: land-pr
-description: Use when the user asks to merge, land, or ship one or more pull requests, in words like "merge PR #N once green and fully polished", "merge #N and #M, do the post-merge checks, notify the peers, and work out what is next", or a bare "merge it" for a PR in this conversation. Also use when polish-pr has just blessed a PR and was not run with --no-land.
+description: 'Use when the user asks to merge, land, or ship one or more pull requests, in words like "merge PR #N once green and fully polished", "merge #N and #M, do the post-merge checks, notify the peers, and work out what is next", or a bare "merge it" for a PR in this conversation. Also use when polish-pr has just blessed a PR and was not run with --no-land.'
 disable-model-invocation: false
 ---
 

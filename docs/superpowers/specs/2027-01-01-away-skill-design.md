@@ -95,6 +95,7 @@ One question: will this session still be running, on a machine that is still awa
 | `pmset -g` fails, or prints no `sleep` line | sleep could not be read | could not tell |
 | `sleep 0` | the system sleep timer is off | nothing seen |
 | `sleep N` with `(sleep prevented by ...)` | sleep is held off now by the named processes, for as long as they run | nothing seen, with a note |
+| `sleep N` with other words in brackets | the words, and that the script does not know them | could not tell |
 | `sleep N` and nothing holding it off | the machine sleeps after N idle minutes | will stop |
 
 It exits 0 when it saw nothing that stops the session, 1 when it saw something that will (each on a line of its own), and 3 when it could not tell or was called wrongly. A line that it will stop outranks a line that it could not tell. Its last line starts with `VERDICT:`.
@@ -109,6 +110,8 @@ What the script does not decide, and says so in its output or its header:
 - Whether the machine is shut down or restarted, and whether the network stays up.
 - Permissions, secrets, and the allow list. A script cannot see what the night's commands will be, whether an approval will lapse, or which mode the session is in.
 - Git state. That is `close-check.py unpushed`, from the `wrap-up` skill.
+
+On macOS 26.6.2 on 2027-01-01, with eighteen holders, `pmset -g` ended the `sleep` line with no closing bracket and with the last name cut. The test's last case, which reads the machine's own `pmset -g`, found it. The script reads such a line, leaves the last name out, and says that the list was cut short.
 
 `pmset -g assertions` is not read. `pmset -g` already names the processes that hold sleep off, on the `sleep` line, and one command is one less thing to parse.
 
@@ -135,4 +138,6 @@ The questions to the user, the standing answers, the look ahead through the queu
 
 ## Testing
 
-`tests/away/test-away-check.sh` runs the script with a stand-in `pmset` first on `PATH` and a set environment. It covers every line the script can print, a `pmset` that fails, a `pmset` whose output has no `sleep` line, a missing `pmset`, and a wrong argument, under `/bin/bash` 3.2 and a current bash, and with the script under Python 3.9 and a current Python 3.
+`tests/away/test-away-check.sh` runs the script with a stand-in `pmset` first on `PATH` and a set environment. It covers every line the script can print, a `pmset` that fails, a `pmset` whose output has no `sleep` line, a missing `pmset`, and a wrong argument, under `/bin/bash` 3.2 and a current bash, and with the script under Python 3.9 and a current Python 3. It compares the whole of the script's output in each case. Its last case is the one thing read from the machine it runs on: where there is a real `pmset`, the script must find a `sleep` line in its output that it can read.
+
+`tests/away/mutate-away-check.py` breaks a copy of the script one behaviour at a time and runs a copy of the test against each, as `mutate-close-check.py` does for `wrap-up`.

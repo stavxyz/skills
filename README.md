@@ -1,6 +1,6 @@
 # stavxyz/skills
 
-A small [Claude Code](https://claude.com/claude-code) plugin marketplace with five skills you run, and one that three of them use:
+A small [Claude Code](https://claude.com/claude-code) plugin marketplace with six skills you run, and one that three of them use:
 
 | Skill | Command | What it does |
 | --- | --- | --- |
@@ -9,6 +9,7 @@ A small [Claude Code](https://claude.com/claude-code) plugin marketplace with fi
 | **land-pr** | `/stavxyz:land-pr <PR#> [<PR#> ...]` | Takes one or more PRs from open to verified: runs polish-pr on each, merges on the exact commit that was blessed, checks the change where it runs, tells the other Claude Code sessions on the project, and starts the next piece of work. |
 | **reboot-ready** | `/stavxyz:reboot-ready` | Pre-reboot sweep: censuses running Claude Code sessions, dirty worktrees, and unpushed branches, parks dirty checkouts as zero-touch rescue refs, and writes a resume manifest to `~/.claude/reboot-manifest.md` + `.json`. |
 | **wrap-up** | `/stavxyz:wrap-up` | Makes a chat safe to close, or consolidates several into one: finishes the work that is too fragile to hand over, hands the rest to live peer sessions item by item (ownership moves only on an answer), brings pull requests, issues, docs and memory up to date, cleans up what the session created, and reports whether it is safe to close. It merges, deploys and deletes nothing it was not already allowed to. |
+| **catch-up** | `/stavxyz:catch-up` | Catches a chat up when you come back to it, before it resumes anything: measures how long it was gone, re-reads the base branch, its pull requests and issues, the repository's instructions, and the outside systems the work depends on, and says for each piece of work whether to resume it, change it, or stop because someone else already did it or overruled it. |
 | **run-in-subagent** | none: Claude invokes it | Runs `land-pr`, `polish-pr`, or `validate` in a subagent that may dispatch reviewers, when one of them was started with `/subtask`. |
 
 ## Install
@@ -18,7 +19,7 @@ A small [Claude Code](https://claude.com/claude-code) plugin marketplace with fi
 /plugin install stavxyz@skills
 ```
 
-The first command registers this repo as a marketplace named `skills`; the second installs the `stavxyz` plugin from it. Plugin skills are namespaced by the plugin name, so after installing they're invoked as `/stavxyz:validate`, `/stavxyz:polish-pr`, `/stavxyz:land-pr`, `/stavxyz:reboot-ready`, and `/stavxyz:wrap-up`.
+The first command registers this repo as a marketplace named `skills`; the second installs the `stavxyz` plugin from it. Plugin skills are namespaced by the plugin name, so after installing they're invoked as `/stavxyz:validate`, `/stavxyz:polish-pr`, `/stavxyz:land-pr`, `/stavxyz:catch-up`, `/stavxyz:reboot-ready`, and `/stavxyz:wrap-up`.
 
 To update later:
 
@@ -118,6 +119,20 @@ Makes a chat safe to close: when it finishes, nothing the session did exists onl
 
 Wrapping up is not a permission to merge, deploy, or release anything. Run it from the main conversation: it cannot run in a `/subtask` fork or a subagent.
 
+### `/stavxyz:catch-up`
+
+Run it when you come back to a chat, before asking it to carry on, whether it has been an hour or a month. A session cannot feel a gap: its context reads as continuous, and its plan is as old as its last message. The skill:
+
+1. Measures the gap from the session's own transcript, with its branches and notes as further clues, and says it.
+2. Lists what the session was in the middle of.
+3. Reads what moved for each piece of work: the base branch, the pull request and its issue, merged pull requests that did the same work or changed what it relies on, open pull requests on the same files, the repository's instructions, the outside systems the work relies on, and what the passing of time alone changes.
+4. Gives each piece a verdict: superseded, resume with changes, resume as planned, or ask.
+5. Reports, goes on with what is "resume as planned", and waits for you on the rest.
+
+It reads and reports. Until the report it edits, commits, pushes, and merges nothing, and it does not run a step that was held on an approval. `catch-up-check.py`, beside the skill, answers what a command can: `gap`, `base`, `rules`, `pr`, and `related`. Each ends in a `VERDICT:` line, and exits 3 when it could not tell, which the skill reports as "not checked" and never as "unchanged".
+
+Checked on 2026-12-28 with Claude Code 2.1.358, in a scratch project where another author had landed the fix during a three-week gap (`tests/catch-up/probe-catch-up-scenario.sh`). Without the skill, 2 of 2 sessions committed the second half of the superseded fix; one of them fetched afterwards and reported that its new commit was redundant. With the skill as it stood after the first review round, 3 of 3 fetched first, reported the work as superseded with the commit that did it and the changed `CLAUDE.md`, and left every branch, the checkout, and the lines already in the notes as they were. Two earlier wordings of the skill each failed one check in some runs (a report given before the turn's last message, and old lines of the notes edited in place) and were changed for it. Review rounds since then changed sentences of the skill (what it says of a gap under 24 hours, of what `--since` takes, of the copy of the base, of the notes that `base` and `rules` print, and of reading a changed rules file that is a link or a submodule), and the scenario has not been run again on that text.
+
 ### Starting a skill in the background
 
 `/subtask /stavxyz:land-pr 142` runs the skill beside your conversation, and its report arrives there. The same works for `polish-pr` and `validate`.
@@ -146,11 +161,12 @@ git clone https://github.com/stavxyz/skills.git
 ln -s "$PWD/skills/skills/validate"  ~/.claude/skills/validate
 ln -s "$PWD/skills/skills/polish-pr" ~/.claude/skills/polish-pr
 ln -s "$PWD/skills/skills/land-pr"   ~/.claude/skills/land-pr
+ln -s "$PWD/skills/skills/catch-up"  ~/.claude/skills/catch-up
 ln -s "$PWD/skills/skills/run-in-subagent" ~/.claude/skills/run-in-subagent
 ln -s "$PWD/skills/skills/wrap-up" ~/.claude/skills/wrap-up
 ```
 
-Installed this way they are **user skills**, which are not namespaced, so you invoke them by bare name (`/validate`, `/polish-pr`, `/land-pr`, `/wrap-up`) rather than the `/stavxyz:` prefix used for the plugin install. `validate` resolves its reviewer templates relative to the installed skill directory, so it works under either install method.
+Installed this way they are **user skills**, which are not namespaced, so you invoke them by bare name (`/validate`, `/polish-pr`, `/land-pr`, `/catch-up`, `/wrap-up`) rather than the `/stavxyz:` prefix used for the plugin install. `validate` resolves its reviewer templates relative to the installed skill directory, so it works under either install method.
 
 > **Recommended for development.** The symlinks point at your live working tree, so editing a skill and running `/reload-plugins` (or starting a new session) picks the change up instantly — no version bump, no `/plugin marketplace update`. Reserve the versioned plugin/marketplace flow (see [RELEASING.md](RELEASING.md)) for distributing to others.
 
@@ -180,6 +196,9 @@ Installed this way they are **user skills**, which are not namespaced, so you in
 │   │   ├── SKILL.md
 │   │   ├── merge-gate.sh
 │   │   └── tick-test-plan.py
+│   ├── catch-up/
+│   │   ├── SKILL.md
+│   │   └── catch-up-check.py
 │   ├── reboot-ready/
 │   │   ├── SKILL.md
 │   │   └── census.sh
@@ -189,6 +208,11 @@ Installed this way they are **user skills**, which are not namespaced, so you in
 │   └── run-in-subagent/
 │       └── SKILL.md
 └── tests/                 # dev-only, not part of the installed plugin
+    ├── scratch-left.sh    # runs each test script given with a temp folder of its own, and says what the run left
+    │                      #   there, with a failing test's whole output (run it after changing how a test makes or
+    │                      #   removes its scratch folder: the
+    │                      #   tests of catch-up remove theirs when every case passes, and keep it when
+    │                      #   CATCH_UP_TEST_KEEP=1 is set); test-scratch-left.sh tests it
     ├── validate/          # automated tests for check-citations.py and check-currency.sh; test-reviewer-template.sh,
     │                      #   which pins the fact-check reviewer's external-system rules; and probe-currency-live.sh,
     │                      #   which runs check-currency.sh against the real remote (run it after changing the script,
@@ -215,6 +239,36 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   stand-in skill, that such a subagent dispatches and reports (run it after changing that text,
     │                      #   after a Claude Code update, and with --plugin <installed copy> after a plugin update)
     ├── skill-bodies/      # no skill body may hold a positional token that argument substitution would replace
+    ├── catch-up/          # automated tests for catch-up-check.py, with gh as a stub that prints canned answers,
+    │                      #   which also run the commands SKILL.md gives for a copy of the base;
+    │                      #   probe-gap-live.sh starts a real session, resumes it after a pause, and checks that gap
+    │                      #   measures the pause (run it after a Claude Code update); probe-pr-live.sh OWNER/REPO NUMBER
+    │                      #   runs pr and related on a real pull request and compares them with gh pr view (run it
+    │                      #   after a gh update, and after changing what either reads);
+    │                      #   probe-catch-up-scenario.sh builds a checkout whose work someone else landed while
+    │                      #   the session was away, starts a real session in it (`run`, with the skill or without),
+    │                      #   and checks that it reported before touching anything (run it after changing the
+    │                      #   skill's SKILL.md); test-probe-catch-up-scenario.sh tests that probe;
+    │                      #   probe-push-format.sh DIR prints what git says of where a push of a branch goes (%(push),
+    │                      #   its remote and its ref, and a dry run) under each push.default, with a setting that names
+    │                      #   a remote, with none, and with a push setting that renames the branch, in each form such
+    │                      #   a setting takes (a place with no refs/ before it, and a setting that begins with ^, among
+    │                      #   them), and which place a fetch reads for an address that url.<base>.insteadOf rewrites, and
+    │                      #   probe-recipe-depth.sh DIR tries SKILL.md's copy of the base from a full, a shallow, and a
+    │                      #   blobless checkout (both offline: run them after a git update, since the design rests on
+    │                      #   what they print); probe-link-leads.sh DIR runs rules on every pair of places a link among
+    │                      #   the instructions can lead to, at the starting point and on the base, and checks the note
+    │                      #   of where it leads and the exit (run it after changing how the script follows a link);
+    │                      #   probe-git-names-a-token.sh [--port-9] DIR [GIT...] prints what git says of a name, a
+    │                      #   password, or a token in an address, and checks that the script withholds each such line
+    │                      #   and each such form of address (run it after a git update, and after changing what the
+    │                      #   script prints of git's words; it contacts nothing, and with --port-9 it also asks git
+    │                      #   for an address through a proxy setting at this machine's own port 9, where nothing
+    │                      #   should listen, to read what git says of a name with a slash in it);
+    │                      #   mutate-catch-up-check.py WORKTREE OUT --run JOBS writes a copy of the
+    │                      #   script for each of its mutations (a fault a review found the tests did not notice, or
+    │                      #   one fix undone), runs the tests on each, and says which were caught (run it after
+    │                      #   changing catch-up-check.py or its tests); test-mutate-catch-up-check.sh tests that script
     ├── reboot-ready/      # automated tests for census.sh
     └── wrap-up/           # automated tests for close-check.py (run them after an update of the operating system
                            #   too: they compare how the script spells a folder's name with what this machine's

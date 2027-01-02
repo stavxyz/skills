@@ -123,7 +123,7 @@ Wrapping up is not a permission to merge, deploy, or release anything. Run it fr
 
 For the moment you leave the keyboard and want the sessions to keep working. It has three parts.
 
-1. **Before you go**, in about a minute of your time: it looks through the queued work, checks the session and the machine, sets a scheduled prompt that starts the next turn, and puts one batch to you. The batch holds what will stop the session and the fix, until when you are away and whether a phone reaches you, each question the work will raise with a recommendation, and the standing answers. Unless you say otherwise, the session's own pull requests that are not drafts are landed through `land-pr` (name other pull requests, or say all of the project's, to widen that), and nothing is deployed, sent to a person, or spent. A step that needs a secret or an approval of yours is run while you are still there.
+1. **Before you go**, in about a minute of your time: it looks through the queued work, checks the session and the machine, sets a scheduled prompt that starts the next turn, and puts one batch to you. The batch holds what will stop the session and the fix, until when you are away and whether a phone reaches you, each question the work will raise with a recommendation, and the standing answers. Unless you say otherwise, the session's own pull requests that are not drafts are landed through `land-pr` (name other pull requests, or say all of the project's, to widen that), new work that the session starts for itself stays a draft, and nothing is deployed, sent to a person, or spent. A step that needs a secret or an approval of yours is run while you are still there.
 2. **While you are away**: no question is asked and waited on. A choice that can be undone is made and written down with its undo, a gate that was not approved is prepared and parked, a blocked item is parked and the next one taken, and finished work is pushed as it goes. After the work you named, the session lands what is ready and covered, polishes open pull requests, fixes small diagnosed issues, and then starts the next piece of work that the open issues name. A phone notification is sent for two things only: harm in production that is happening now, and a session with nothing left that it can do without you.
 3. **When you are back**: one report, in this order: waiting on you, decided without you (with the undo for each), done (merged, deployed, and verified as three words), and stopped.
 
@@ -238,7 +238,9 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     ├── away/              # automated tests for away-check.py (run them after an update of macOS too: the last
     │                      #   case reads this machine's own `pmset -g`), and mutate-away-check.py, which breaks
     │                      #   the script one behaviour at a time and checks that the tests notice (one run of
-    │                      #   the tests for each change, so start it in the background)
+    │                      #   the tests for each change, so start it in the background), and scenario-paper.md,
+    │                      #   an exercise on paper for the skill's text: give it to a fresh subagent as it is and
+    │                      #   to another with the skill loaded, and compare (the design document has the answers)
     └── wrap-up/           # automated tests for close-check.py (run them after an update of the operating system
                            #   too: they compare how the script spells a folder's name with what this machine's
                            #   lsof prints); mutate-close-check.py, which breaks the script

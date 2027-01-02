@@ -24,7 +24,7 @@ This skill asks the user questions before they go, stays for the whole absence, 
 
 `away-check.py` sits beside this file (`$CLAUDE_PLUGIN_ROOT/skills/away/away-check.py` under the plugin install). It answers one question: will this session still be running, on a machine that is still awake, once the user has gone? It reads the environment and the power settings, changes nothing, and ends with a `VERDICT:` line. It exits 0 when it saw nothing that stops the session, 1 when it saw something that will, and 3 when it could not tell. If `$CLAUDE_PLUGIN_ROOT` is unset (a symlink install), use the `away-check.py` beside this SKILL.md.
 
-It does not look at permissions, secrets, git, the network, or a laptop's lid. Those are yours, in the steps below.
+Sleep is read on macOS only: on another system it says that it could not tell. It does not look at permissions, secrets, git, the network, or a laptop's lid. Those are yours, in the steps below.
 
 ## Before the user goes
 
@@ -56,7 +56,7 @@ Write the batch as plain text and, where Step 2 set a schedule, end the turn wit
 2. **Until when, and how reachable.** Ask for a return time and whether a phone reaches them. Say that you will send a phone notification for two things only (Step 6), and that a notification for a permission prompt comes from Claude Code's own setting, which this skill does not control.
 3. **The questions ahead**, each in one line with your recommendation. Say that the recommendation is what you will do if no answer comes, where it can be undone.
 4. **The standing answers**, with the defaults said out loud:
-   - Pull requests: unless told otherwise, you will land, through `land-pr`, this session's own pull requests that are not drafts: the ones it opened, and the ones the user gave it to work on. Name them. The user may widen this by naming other pull requests or by saying all of the project's, narrow it to a list, or say none. The default never covers a pull request that another person or another session wrote.
+   - Pull requests: unless told otherwise, you will land, through `land-pr`, this session's own pull requests that are not drafts: the ones it opened or was given to work on, the ones it will open for the work the user named, and the ones it will open for small diagnosed issues. Name the ones in view, and say what a merge sets off in this repository (a deploy to production, a release). The user may widen this by naming other pull requests or by saying all of the project's, narrow it to a list, or say none. The default never covers a pull request that another person or another session wrote, new work that this session starts for itself (item 5 of the order of work), or a fix for harm in production (Step 6).
    - Deploys, messages to people, and spending: nothing, unless they name it now.
 5. **What needs their hands now.** Each secret and each approval that only the user can give, with the step that needs it. A session cannot hold a secret through the night, so the step itself is run now, while they are there.
 6. **The permission mode**, if you cannot tell which one this session is in: a command that raises a prompt waits all night, so ask whether prompts are on. UNVERIFIED: whether a session is told its own mode.
@@ -115,7 +115,7 @@ The order of work:
 2. Land, with `land-pr <number> --no-next`, each pull request that a standing answer covers and that is not a draft. Whether it is ready to merge is that skill's to decide: it polishes the pull request and applies its own gate. `--no-next` keeps the choice of what comes next here. Run it in this conversation and not in a fork: a fork that you start does not carry the user's standing answer. Where `land-pr` would stop and ask, park that pull request for the report.
 3. Polish each other open pull request of yours with `polish-pr <number> --no-land`.
 4. Fix small open issues that are already diagnosed, several to a branch where they belong together, each branch with a pull request.
-5. Start the next piece of work that the project's open issues name, on a branch, with a pull request opened at the first commit. Before taking anything in items 3 to 5, check that no other session is working in the same files.
+5. Start the next piece of work that the project's open issues name, on a branch, with a pull request opened as a draft at the first commit. It stays a draft: the default standing answer does not cover work that you chose for yourself. Before taking anything in items 3 to 5, check that no other session is working in the same files.
 
 If an installed skill is missing, do by hand what you can of its item without merging, and say so in the report.
 
@@ -123,7 +123,7 @@ If an installed skill is missing, do by hand what you can of its item without me
 
 Send a notification for these, and for nothing else:
 
-1. **Harm in production that is happening now:** something live is broken or losing data, whether or not this session caused it. Say what is broken and what you have done.
+1. **Harm in production that is happening now:** something live is broken or losing data, whether or not this session caused it. Say what is broken and what you have done. A fix or a revert for it is prepared as a pull request and parked, unless a standing answer of the user's names it: the notification is how the user learns that it is waiting.
 2. **This session is fully stuck:** every queued item is blocked or parked, and nothing in the order of work is left that you can do without the user.
 
 One notification for each such event, in one line under 200 characters that starts with what the user would act on. Never for a question, a finished task, or a gate reached: those wait for the report. If the session has a notification tool (`PushNotification` is one), use it. If it has none, or the user said that no phone reaches them, write the event at the top of the ledger and go on with what is left. UNVERIFIED: which notification tool another user's session has. The documentation says that a push can reach a phone when Remote Control is active, and says nothing of a phone without it.

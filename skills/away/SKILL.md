@@ -32,17 +32,18 @@ The user's time is the scarce thing here: about a minute, in one batch. Do Steps
 
 ### Step 1: look before you ask
 
-1. **The queue.** List the work the user has named, in their order. If a ledger of an earlier absence exists, read it first.
+1. **The queue.** List the work the user has named, in their order. If this conversation names the ledger of an earlier absence of this session, read it first.
 2. **The questions ahead.** Go through each queued item and write down every question it will raise and every gate it will reach (a merge, a deploy, a send, a spend), each with your recommendation.
 3. **The session and the machine.** Run `away-check.py`, and keep every line it prints.
 4. **What exists only on this disk.** Run `close-check.py unpushed <repository>` from the `wrap-up` skill (`$CLAUDE_PLUGIN_ROOT/skills/wrap-up/close-check.py`, or the file in the `wrap-up` folder beside this skill's folder) for each repository the work touches. Push what is yours to push. If the `wrap-up` skill is not installed, say so in Step 3 and read `git status` and `git log --branches --not --remotes` yourself.
 5. **The way to the remote.** For each repository the night will push to, run one `git fetch <remote>` and one `git push --dry-run <remote> <branch>`, which sends nothing. If either asks for an approval or is refused, that goes in Step 3: an approval that a key agent holds can run out in the night, and only the user can say how long theirs lasts.
 
-### Step 2: set what will start the next turn
+### Step 2: start the ledger, and set what will start the next turn
 
 Do this before Step 3, so that an unanswered batch does not end the night.
 
-- If the session has a tool that schedules a prompt (`CronCreate` is one; load it first if it is listed as a deferred tool), choose the path of the ledger (Step 4) and schedule a recurring prompt, every 10 to 15 minutes, that says: the user is away under the `away` skill; if the ledger at that path exists, read it and take the next item without asking, and if it does not, go on from Step 4 of the skill. A prompt that comes due during a turn waits for the turn to end, and such a task fires only while the session's process is running.
+- **Start the ledger.** It is a file on disk, outside the checkout and outside any folder that gets cleaned up: `~/.claude/away/<the repository folder's name>-<date>-<time>.md`, unless the user named another place. Write it now, with the time (read from `date`) and the queue. If writing it raises a prompt, the user is still there to answer it.
+- If the session has a tool that schedules a prompt (`CronCreate` is one; load it first if it is listed as a deferred tool), schedule a recurring prompt, every 10 to 15 minutes, that says: the user is away under the `away` skill; read the ledger at its path (give the path) and take the next item without asking, and if it holds no standing answers yet, go on from Step 4 of the skill. Where the tool takes a one-time prompt as well, set one with the same words for about three minutes after the batch: an unanswered batch then costs three minutes of the night and not fifteen. A prompt that comes due during a turn waits for the turn to end, and such a task fires only while the session's process is running.
 - If the call is refused, do what the refusal says, and if that needs the user, it goes in Step 3.
 - If there is no such tool, say so at the top of the batch in Step 3, and do not end the turn there: nothing would start the next one. Go on with Step 4 on the defaults, take the user's answers when they arrive, and from then on do not end a turn while work is queued.
 
@@ -50,7 +51,7 @@ UNVERIFIED: which scheduling tool another user's session has, and whether a sess
 
 ### Step 3: one batch, as the last message of the turn
 
-Write the batch as plain text and, where Step 2 set a schedule, end the turn with it. Do not put it in a question dialog: a dialog waits for an answer, and the user may already be gone. The user may see only the last message of a turn, so nothing follows it. It holds, shortest first:
+Write the batch as plain text and, where Step 2 set a schedule, end the turn with it. Ending the turn here is not stopping: the wait is the user's minute to answer, and the prompt of Step 2 ends it. Do not put it in a question dialog: a dialog waits for an answer, and the user may already be gone. The user may see only the last message of a turn, so nothing follows it. It holds, in this order:
 
 1. **What will stop this session, and the fix.** Every `will stop` and `could not tell` line from `away-check.py`, a remote that asked for an approval, and a missing scheduling tool. For a session that came in over ssh outside a multiplexer, the fix is the user's: background the session, or start it again inside `tmux`. For a machine that will sleep, the user decides whether to keep it awake: on macOS, `caffeinate -i` holds idle sleep off for as long as it runs, by its manual page. Pass on the script's notes where they apply: a laptop whose lid will be closed, and sleep that is held off only while some other process runs.
 2. **Until when, and how reachable.** Ask for a return time and whether a phone reaches them. Say that you will send a phone notification for two things only (Step 6), and that a notification for a permission prompt comes from Claude Code's own setting, which this skill does not control.
@@ -58,14 +59,14 @@ Write the batch as plain text and, where Step 2 set a schedule, end the turn wit
 4. **The standing answers**, with the defaults said out loud:
    - Pull requests: unless told otherwise, you will land, through `land-pr`, this session's own pull requests that are not drafts: the ones it opened or was given to work on, the ones it will open for the work the user named, and the ones it will open for small diagnosed issues. Name the ones in view, and say what a merge sets off in this repository (a deploy to production, a release). The user may widen this by naming other pull requests or by saying all of the project's, narrow it to a list, or say none. The default never covers a pull request that another person or another session wrote, new work that this session starts for itself (item 5 of the order of work), or a fix for harm in production (Step 6).
    - Deploys, messages to people, and spending: nothing, unless they name it now.
-5. **What needs their hands now.** Each secret and each approval that only the user can give, with the step that needs it. A session cannot hold a secret through the night, so the step itself is run now, while they are there.
+5. **What needs their hands now.** Each secret and each approval that only the user can give, with the step that needs it. A session cannot hold a secret through the night, so the step itself is run now, while they are there. A step that cannot be run yet, because it waits on something that has not happened (a merge, a deploy), cannot be done this way: say so, recommend leaving it for the return, and offer the other choice, which is that the user stays until it can be run.
 6. **The permission mode**, if you cannot tell which one this session is in: a command that raises a prompt waits all night, so ask whether prompts are on. UNVERIFIED: whether a session is told its own mode.
 
 ### Step 4: when the answer comes, or the scheduled prompt fires without one
 
 1. If the user answered, run every step from item 5 of the batch now, and run `away-check.py` again if they changed something.
 2. If the prompt fired and no answer came, the user is gone. Take each recommendation that can be undone, park each question that cannot, and use the defaults of item 4.
-3. **Write the ledger**, a file on disk that is not in a folder that gets cleaned up: the time the user left (read from `date`), the return time, how they can be reached, each standing answer in the user's own words, the queue in order, and empty lists for decisions, parked items, and stops. The standing answers are read from this file from now on: a conversation that is compacted can lose the message that gave them.
+3. **Fill in the ledger** that Step 2 started: the time the user left (read from `date`), the return time, how they can be reached, each standing answer in the user's own words (a default is written down as a default), the queue in order, and empty lists for decisions, parked items, and stops. The standing answers are read from this file from now on: a conversation that is compacted can lose the message that gave them.
 4. **Tell the other sessions** (the next section).
 5. **Confirm, as the last message of a turn:** who was told and when, the ledger's path, the standing answers as recorded, and what will start the next turn. Work goes on in the turn after.
 
@@ -126,7 +127,7 @@ Send a notification for these, and for nothing else:
 1. **Harm in production that is happening now:** something live is broken or losing data, whether or not this session caused it. Say what is broken and what you have done. A fix or a revert for it is prepared as a pull request and parked, unless a standing answer of the user's names it: the notification is how the user learns that it is waiting.
 2. **This session is fully stuck:** every queued item is blocked or parked, and nothing in the order of work is left that you can do without the user.
 
-One notification for each such event, in one line under 200 characters that starts with what the user would act on. Never for a question, a finished task, or a gate reached: those wait for the report. If the session has a notification tool (`PushNotification` is one), use it. If it has none, or the user said that no phone reaches them, write the event at the top of the ledger and go on with what is left. UNVERIFIED: which notification tool another user's session has. The documentation says that a push can reach a phone when Remote Control is active, and says nothing of a phone without it.
+One notification for each such event, in one line under 200 characters that starts with what the user would act on. Send it when you see the event, before you prepare anything, and say in it what the user will find waiting (a revert that needs their merge, say): no second line follows for the same event. Never for a question, a finished task, or a gate reached: those wait for the report. If the session has a notification tool (`PushNotification` is one), use it. If it has none, or the user said that no phone reaches them, write the event at the top of the ledger and go on with what is left. UNVERIFIED: which notification tool another user's session has. The documentation says that a push can reach a phone when Remote Control is active, and says nothing of a phone without it.
 
 ## When the user returns
 

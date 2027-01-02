@@ -5,7 +5,8 @@ Usage:
   tests/away/mutate-away-check.py [REPO]
       REPO is the repository to read, and by default the one this file is in.
       One run of the test for each change and one for the script as it is:
-      53 runs took 15 minutes on 2027-01-01, so start it in the background.
+      A run of the test took 22 and 38 seconds on 2027-01-01, and there are
+      75 runs, so start it in the background.
       Run it after any change to the script or its test.
 
 It first checks that each change listed below matches the script exactly
@@ -60,8 +61,8 @@ CHANGES = [
     ("a closed stdout is not looked for", "if sys.stdout is None:", "if False:"),
     ("the sleep line is not anchored", 'r"^[ \\t]*sleep', 'r"sleep'),
     ("a tab before or after the word sleep is not read", 'r"^[ \\t]*sleep[ \\t]+', 'r"^ *sleep +'),
-    ("a timer of more than two digits is not read", "(\\d+)", "(\\d{1,2})"),
-    ("lines are not read one by one", ", re.M)", ")"),
+    ("a timer of more than two digits is not read", "([0-9]+)[ \\t]*", "([0-9]{1,2})[ \\t]*"),
+    ("lines are not read one by one", '?$", re.M)', '?$")'),
     ("a timer of one minute reads as off", "if minutes == 0:", "if minutes <= 1:"),
     ("a timer that is off reads as on", "if minutes == 0:", "if minutes < 0:"),
     ("an empty bracket reads as no bracket", "if raw is None:", "if not raw:"),
@@ -85,6 +86,32 @@ CHANGES = [
     ("an argument is ignored", "if len(argv) > 1:", "if len(argv) > 9:"),
     ("a usage error exits 0", "print(\"VERDICT: error (usage)\")\n        return 3", "print(\"VERDICT: error (usage)\")\n        return 0"),
     ("pmset's stderr is passed on", "stderr=subprocess.DEVNULL", "stderr=None"),
+    ("the words for an error of the script's own are others", 'print("VERDICT: error (the script met an error of its own, which stderr names)")',
+     'print("VERDICT: error")'),
+    ("only an OSError of the script's own exits 3", "except Exception as e:   # Python exits 1", "except OSError as e:   # Python exits 1"),
+    ("pmset is given one second", "timeout=PMSET_SECONDS)", "timeout=1)"),
+    ("a name that begins with powerd counts as powerd", "if name != DISPLAY_HOLDER]", "if not name.startswith(DISPLAY_HOLDER)]"),
+    ("the first of several sleep lines is read", "if len(found) > 1:", "if False:"),
+    ("the display's timer is looked for on the first line only", '([0-9]+)", re.M)', '([0-9]+)")'),
+    ("the display's timer is not read", "if display and int(display.group(1)) == 0:", "if False:"),
+    ("a display timer that is on reads as off", "if display and int(display.group(1)) == 0:", "if display and int(display.group(1)) >= 0:"),
+    ("no line for the display's timer reads as a timer that is off", "if display and int(display.group(1)) == 0:",
+     "if not display or int(display.group(1)) == 0:"),
+    ("the note on powerd is left out where the display's timer is off", "that hold ends\"), POWERD_NOTE, LID]", "that hold ends\"), LID]"),
+    ("stdout is not flushed before the exit", "    if sys.stdout is not None:\n", "    if False:\n"),
+    ("a reader of stdout that has gone exits 0", "code = 3   # the reader of stdout has gone", "code = 0   # the reader of stdout has gone"),
+    ("Python's own flush as it exits is left to fail", "os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())", "pass"),
+    ("sudo outranks CLAUDE_JOB_DIR", 'if env.get("CLAUDE_JOB_DIR"):', 'if env.get("CLAUDE_JOB_DIR") and not env.get(SUDO):'),
+    ("STY is named before TMUX", '("TMUX", "STY", "ZELLIJ")', '("STY", "TMUX", "ZELLIJ")'),
+    ("ZELLIJ is named before STY", '("TMUX", "STY", "ZELLIJ")', '("TMUX", "ZELLIJ", "STY")'),
+    ("pmset is given twice the time the line names", "timeout=PMSET_SECONDS)", "timeout=PMSET_SECONDS * 2)"),
+    ("no line is printed for an error of the script's own",
+     '            print("VERDICT: error (the script met an error of its own, which stderr names)")\n', ""),
+    ("a cut name that reads powerd is kept", "if not whole and len(holders) > 1:",
+     "if not whole and len(holders) > 1 and holders[-1] != DISPLAY_HOLDER:"),
+    ("the sleep line may end in other words", '(.*))?$", re.M)', '(.*))?", re.M)'),
+    ("a digit of another script is read", "([0-9]+)[ \\t]*", "(\\d+)[ \\t]*"),
+    ("the lid's note is left out where powerd alone holds sleep off", 'only while the display is on"), LID]', 'only while the display is on")]'),
 ]
 
 

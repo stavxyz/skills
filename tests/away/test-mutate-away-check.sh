@@ -19,6 +19,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TOOL="$ROOT/tests/away/mutate-away-check.py"
 S="$(mktemp -d "${TMPDIR:-/tmp}/mutate-away-test.XXXXXX")" || exit 1
+S="$(cd "$S" && pwd)"   # macOS sets a TMPDIR that ends in a slash, which leaves two here, and the tool prints its paths with one
 trap 'rm -rf "$S"' EXIT
 pass=0; fail=0
 is() { if [[ "$2" == "$3" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL: %s\n  want [%s]\n  got  [%s]\n' "$1" "$3" "$2"; fi; }

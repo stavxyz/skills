@@ -22,9 +22,9 @@ What it reads, and what each gives:
                                 and that `su -` can have dropped the variables.
   no `pmset` on PATH            could not tell: sleep was not checked. Only
                                 macOS is read, and that is not a pass.
-  `pmset -g` cannot be run, fails, gives no answer in 5 seconds, or prints no
-  `sleep` line, or prints one with words this script does not know
-                                could not tell.
+  `pmset -g` cannot be run, fails, gives no answer in 5 seconds, prints no
+  `sleep` line or more than one, or prints one with words this script does
+  not know                      could not tell.
   `sleep 0`                     ok: the system sleep timer is off.
   `sleep N (sleep prevented by powerd)`
                                 will stop: on one machine (macOS 26.6.2,
@@ -32,6 +32,10 @@ What it reads, and what each gives:
                                 name "Powerd - Prevent sleep while display is
                                 on", and the power log shows it let go when
                                 the display turned off.
+  the same, with `displaysleep 0`
+                                could not tell: the display's own timer is
+                                off, so this script cannot tell when the
+                                display goes off and powerd lets go.
   `sleep N (sleep prevented by NAMES)`
                                 could not tell: sleep is held off now, and
                                 `pmset -g` gives the holders' names and not
@@ -66,6 +70,7 @@ What it does not look at, so a pass here says nothing of it:
     `autodetach` is off, and zellij detaches when its terminal is closed
     unless `on_force_close` is "quit". Those settings are not read, and
     neither is whether the system ends a user's processes at logout.
+  - A timer written in digits other than 0 to 9: such a line is not read.
   - A laptop's lid. On one machine the power log (`pmset -g log`) gave
     "Entering Sleep state due to 'Clamshell Sleep'" seven times on four
     dates, from 2026-12-26 to 2026-12-31. That is one machine, and the note
@@ -81,8 +86,9 @@ What it does not look at, so a pass here says nothing of it:
 
 Exit: 0 when it saw nothing that stops the session, 1 when it saw something
 that will (each on a line of its own), and 3 when it could not tell, was
-given an argument, or met an error of its own. A `will stop` line outranks a
-`could not tell` line. The last line of stdout starts with `VERDICT:`.
+given an argument, or met an error of its own. A reader of stdout that has
+gone is such an error: the verdict was not read. A `will stop` line outranks
+a `could not tell` line. The last line of stdout starts with `VERDICT:`.
 """
 import os
 import re
@@ -93,14 +99,16 @@ import sys
 MULTIPLEXERS = ("TMUX", "STY", "ZELLIJ")
 SSH = ("SSH_CONNECTION", "SSH_TTY")
 SUDO = "SUDO_USER"
-SLEEP_LINE = re.compile(r"^[ \t]*sleep[ \t]+(\d+)[ \t]*(?:\((.*))?$", re.M)
+SLEEP_LINE = re.compile(r"^[ \t]*sleep[ \t]+([0-9]+)[ \t]*(?:\((.*))?$", re.M)
+DISPLAY_LINE = re.compile(r"^[ \t]*displaysleep[ \t]+([0-9]+)", re.M)
 HELD = "sleep prevented by "
 DISPLAY_HOLDER = "powerd"
 PMSET_SECONDS = 5
-LID = ("note", "a laptop's lid is not checked, and a closed lid has been seen to put a laptop to sleep")
+LID = ("note", "a laptop's lid and its power source are not checked: a closed lid has been seen to put a laptop to sleep,"
+       " and `pmset -g` gives the settings in use now, which can differ on battery")
 HOLD_NOTE = ("note", "a hold on sleep ends when its process lets go of it, ends, or reaches a time limit,"
         " and `pmset -g assertions` lists each hold")
-POWERD_NOTE = ("note", f"{DISPLAY_HOLDER} was seen to hold sleep off only while the display is on")
+POWERD_NOTE = ("note", f"{DISPLAY_HOLDER} was seen on one machine to hold sleep off only while the display is on")
 
 
 def first_set(names, env):
@@ -138,10 +146,12 @@ def sleep_lines():
         return [("could not tell", f"sleep: pmset -g could not be run ({e.strerror})")]
     if ran.returncode != 0:
         return [("could not tell", f"sleep: pmset -g exited {ran.returncode}")]
-    found = SLEEP_LINE.search(ran.stdout)
+    found = list(SLEEP_LINE.finditer(ran.stdout))
     if not found:
         return [("could not tell", "sleep: pmset -g printed no sleep line that this script can read")]
-    minutes, raw = int(found.group(1)), found.group(2)
+    if len(found) > 1:
+        return [("could not tell", f"sleep: pmset -g printed {len(found)} sleep lines, and this script reads one")]
+    minutes, raw = int(found[0].group(1)), found[0].group(2)
     if minutes == 0:
         return [("ok", "sleep: the system sleep timer is off (pmset -g: sleep 0)"), LID]
     if raw is None:
@@ -158,8 +168,13 @@ def sleep_lines():
         return [("could not tell", f"sleep: pmset -g gave `sleep {minutes} ({raw}`, which this script does not know")]
     others = [name for name in holders if name != DISPLAY_HOLDER]
     if whole and not others:
+        display = DISPLAY_LINE.search(ran.stdout)
+        if display and int(display.group(1)) == 0:
+            return [("could not tell", f"sleep: the timer is {minutes} minute(s), only {DISPLAY_HOLDER} holds sleep off"
+                     " now, and the display's own timer is off (pmset -g: displaysleep 0), so this script cannot tell"
+                     " when the display goes off and that hold ends"), POWERD_NOTE, LID]
         return [("will stop", f"sleep: the timer is {minutes} minute(s), and only {DISPLAY_HOLDER} holds sleep off"
-                 " now, which was seen to do so only while the display is on"), LID]
+                 " now, which was seen on one machine to do so only while the display is on"), LID]
     cut = "" if whole else ", in a list that pmset cut short"
     lines = [("could not tell", f"sleep: the timer is {minutes} minute(s), and sleep is held off now by"
               f" {', '.join(others or holders)}{cut}: pmset -g does not say for how long"), HOLD_NOTE]
@@ -201,4 +216,17 @@ if __name__ == "__main__":
             print("VERDICT: error (the script met an error of its own, which stderr names)")
         except Exception:   # nothing can be printed, and the exit still says that it could not tell
             pass
+    if sys.stdout is not None:
+        try:
+            sys.stdout.flush()
+        except Exception as e:
+            code = 3   # the reader of stdout has gone, so the verdict was not read, and that is no pass
+            try:
+                print(f"away-check.py: error: {type(e).__name__}: {e}", file=sys.stderr)
+            except Exception:
+                pass
+            try:   # Python flushes once more as it exits, and exits 120 if that fails too
+                os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            except Exception:
+                pass
     sys.exit(code)

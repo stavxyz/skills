@@ -239,8 +239,9 @@ Installed this way they are **user skills**, which are not namespaced, so you in
     │                      #   case reads this machine's own `pmset -g`), and mutate-away-check.py, which breaks
     │                      #   the script one behaviour at a time and checks that the tests notice (one run of
     │                      #   the tests for each change, so start it in the background), and scenario-paper.md,
-    │                      #   an exercise on paper for the skill's text: give it to a fresh subagent as it is and
-    │                      #   to another with the skill loaded, and compare (the design document has the answers)
+    │                      #   an exercise on paper for the skill's text: give it to subagents with the prompts in
+    │                      #   scenario-paper-prompts.md (without the skill, with the command typed, and with the
+    │                      #   skill loaded by the session), and compare (the design document has the answers)
     └── wrap-up/           # automated tests for close-check.py (run them after an update of the operating system
                            #   too: they compare how the script spells a folder's name with what this machine's
                            #   lsof prints); mutate-close-check.py, which breaks the script
